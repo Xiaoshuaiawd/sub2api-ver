@@ -62,6 +62,39 @@ func TestLoadTimezonePrecedence(t *testing.T) {
 	}
 }
 
+func TestValidateIntelligentAPIKeySchedulerSettings(t *testing.T) {
+	for _, test := range []struct {
+		name string
+		set  func(*Config)
+	}{
+		{name: "negative rollout", set: func(c *Config) { value := -1; c.Gateway.OpenAIScheduler.IntelligentAPIKeyRolloutPercent = &value }},
+		{name: "error rate over one", set: func(c *Config) { value := 1.2; c.Gateway.OpenAIScheduler.IntelligentAPIKeyMaxErrorRate = &value }},
+		{name: "invalid model latency", set: func(c *Config) {
+			c.Gateway.OpenAIScheduler.IntelligentAPIKeyTTFTLimitsMs = map[string]int{"model-a": -1}
+		}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			resetViperWithJWTSecret(t)
+			cfg, err := Load()
+			require.NoError(t, err)
+			test.set(cfg)
+			require.ErrorContains(t, cfg.Validate(), "intelligent_apikey")
+		})
+	}
+}
+
+func TestLoadIntelligentAPIKeyZeroRolloutIsNotTreatedAsMissing(t *testing.T) {
+	resetViperWithJWTSecret(t)
+	viper.Set("gateway.openai_scheduler.intelligent_apikey_rollout_percent", 0)
+	viper.Set("gateway.openai_scheduler.intelligent_apikey_exploration_percent", 0)
+	cfg, err := Load()
+	require.NoError(t, err)
+	require.NotNil(t, cfg.Gateway.OpenAIScheduler.IntelligentAPIKeyRolloutPercent)
+	require.Zero(t, *cfg.Gateway.OpenAIScheduler.IntelligentAPIKeyRolloutPercent)
+	require.NotNil(t, cfg.Gateway.OpenAIScheduler.IntelligentAPIKeyExplorationPercent)
+	require.Zero(t, *cfg.Gateway.OpenAIScheduler.IntelligentAPIKeyExplorationPercent)
+}
+
 func TestLoadServerTimingConfig(t *testing.T) {
 	t.Run("disabled by default", func(t *testing.T) {
 		resetViperWithJWTSecret(t)

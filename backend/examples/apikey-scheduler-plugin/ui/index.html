@@ -1,0 +1,73 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>智能 APIKEY 调度</title>
+  <style>
+    :root { color-scheme: light dark; --bg:#f5f7fc; --surface:#fff; --text:#172033; --muted:#59657a; --line:#dce2ed; --accent:#5357d8; --accent-soft:#ececff; --good:#146c4c; --bad:#a12e3b; }
+    @media (prefers-color-scheme: dark) { :root { --bg:#11151f; --surface:#1c2330; --text:#f3f5fb; --muted:#aab5c8; --line:#384252; --accent:#999bff; --accent-soft:#2d3057; --good:#71d9ad; --bad:#ff9aa4; } }
+    * { box-sizing:border-box; }
+    body { margin:0; background:var(--bg); color:var(--text); font:16px/1.5 -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif; }
+    main { max-width:760px; margin:0 auto; padding:24px; }
+    header { margin-bottom:20px; }
+    .eyebrow { color:var(--accent); font-size:12px; font-weight:750; letter-spacing:.12em; text-transform:uppercase; }
+    h1 { margin:6px 0 8px; font-size:26px; line-height:1.25; letter-spacing:-.025em; }
+    p { margin:0; color:var(--muted); }
+    .card { padding:24px; border:1px solid var(--line); border-radius:18px; background:var(--surface); box-shadow:0 8px 30px rgba(30,40,80,.06); }
+    .field + .field { margin-top:24px; }
+    label { display:block; font-weight:650; margin-bottom:8px; }
+    .hint { display:block; margin-top:7px; color:var(--muted); font-size:14px; }
+    select, input { display:block; width:100%; min-height:46px; padding:10px 12px; border:1px solid var(--line); border-radius:10px; background:var(--surface); color:var(--text); font:inherit; }
+    :is(select,input,button):focus-visible { outline:3px solid var(--accent); outline-offset:2px; }
+    .mode-note { display:flex; gap:10px; margin-top:18px; padding:14px; border-radius:12px; background:var(--accent-soft); color:var(--text); font-size:14px; }
+    .dot { width:8px; height:8px; border-radius:50%; background:var(--accent); flex:none; margin-top:7px; }
+    .actions { display:flex; align-items:center; gap:16px; flex-wrap:wrap; margin-top:26px; }
+    button { min-height:46px; padding:10px 20px; border:0; border-radius:10px; background:var(--accent); color:#fff; font:inherit; font-weight:700; cursor:pointer; transition:transform .18s ease,filter .18s ease; }
+    button:hover { filter:brightness(1.08); transform:translateY(-1px); }
+    button:active { transform:translateY(0); }
+    button:disabled { opacity:.55; cursor:wait; transform:none; }
+    #status { min-height:24px; color:var(--muted); font-size:14px; }
+    #status[data-tone="good"] { color:var(--good); }
+    #status[data-tone="bad"] { color:var(--bad); }
+    @media (max-width:600px) { main { padding:16px; } .card { padding:18px; } h1 { font-size:23px; } }
+    @media (prefers-reduced-motion:reduce) { button { transition:none; } }
+  </style>
+</head>
+<body>
+  <main>
+    <header>
+      <div class="eyebrow">Routing Policy / APIKEY</div>
+      <h1>智能调度策略</h1>
+      <p>核心负责账号准入和故障隔离。此插件只在同一优先级、健康可用的账号之间调整顺序。</p>
+    </header>
+    <section class="card" aria-labelledby="settings-heading">
+      <h2 id="settings-heading" style="font-size:18px;margin:0 0 20px">策略设置</h2>
+      <div class="field">
+        <label for="mode">运行模式</label>
+        <select id="mode">
+          <option value="shadow">影子模式：沿用核心智能排序</option>
+          <option value="active">生效模式：应用插件排序</option>
+        </select>
+        <small class="hint">首次部署建议保持影子模式，核对价格和延迟数据后再启用。</small>
+      </div>
+      <div class="field">
+        <label for="near-cost">价格接近阈值（%）</label>
+        <input id="near-cost" type="number" min="0" max="50" step="0.5" inputmode="decimal" value="5" aria-describedby="near-cost-help">
+        <small id="near-cost-help" class="hint">当两个上游的预计成本差在此范围内，优先选择首字更快的账号。范围 0–50%。</small>
+      </div>
+      <div class="field">
+        <label for="snapshot-ms">排序快照有效期（毫秒）</label>
+        <input id="snapshot-ms" type="number" min="500" max="10000" step="100" inputmode="numeric" value="5000" aria-describedby="snapshot-ms-help">
+        <small id="snapshot-ms-help" class="hint">有效期越短，越快反映新健康数据；也会增加插件计算次数。范围 500–10000 毫秒。</small>
+      </div>
+      <div class="mode-note"><span class="dot" aria-hidden="true"></span><span id="mode-note">当前为影子模式：插件不覆盖核心智能调度的排序。</span></div>
+      <div class="actions">
+        <button id="save" type="button">保存设置</button>
+        <span id="status" role="status" aria-live="polite">正在读取配置…</span>
+      </div>
+    </section>
+  </main>
+  <script src="app.js" defer></script>
+</body>
+</html>

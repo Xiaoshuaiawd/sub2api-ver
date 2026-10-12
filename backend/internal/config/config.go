@@ -1402,6 +1402,16 @@ func (w GatewayOpenAIWSSchedulerScoreWeights) IsValid() bool {
 
 // GatewayOpenAISchedulerConfig OpenAI 高级调度器配置。
 type GatewayOpenAISchedulerConfig struct {
+	// IntelligentAPIKeyEnabled enables cost-aware APIKEY ordering after hard eligibility checks.
+	// It defaults to false and can be disabled immediately to restore legacy ordering.
+	IntelligentAPIKeyEnabled            bool           `mapstructure:"intelligent_apikey_enabled"`
+	IntelligentAPIKeyMinSamples         int            `mapstructure:"intelligent_apikey_min_samples"`
+	IntelligentAPIKeyMaxErrorRate       *float64       `mapstructure:"intelligent_apikey_max_error_rate"`
+	IntelligentAPIKeyMaxTTFTP95Ms       int            `mapstructure:"intelligent_apikey_max_ttft_p95_ms"`
+	IntelligentAPIKeyTTFTLimitsMs       map[string]int `mapstructure:"intelligent_apikey_ttft_limits_ms"`
+	IntelligentAPIKeyNearCostPercent    *float64       `mapstructure:"intelligent_apikey_near_cost_percent"`
+	IntelligentAPIKeyExplorationPercent *int           `mapstructure:"intelligent_apikey_exploration_percent"`
+	IntelligentAPIKeyRolloutPercent     *int           `mapstructure:"intelligent_apikey_rollout_percent"`
 	// StickyEscapeEnabled: 是否允许 session_hash sticky 在账号健康度劣化时临时逃逸
 	StickyEscapeEnabled bool `mapstructure:"sticky_escape_enabled"`
 	// StickyEscapeTTFTMs: TTFT EWMA 超过该阈值时跳过 sticky
@@ -2652,6 +2662,15 @@ func setEnvReachableDefaults() {
 	viper.SetDefault("gateway.openai_scheduler.sticky_escape_enabled", true)
 	viper.SetDefault("gateway.openai_scheduler.sticky_escape_error_rate", 0.0)
 	viper.SetDefault("gateway.openai_scheduler.sticky_escape_ttft_ms", 0)
+	viper.SetDefault("gateway.openai_scheduler.intelligent_apikey_enabled", false)
+	viper.SetDefault("gateway.openai_scheduler.intelligent_apikey_min_samples", 0)
+	viper.SetDefault("gateway.openai_scheduler.intelligent_apikey_max_ttft_p95_ms", 0)
+	// Pointer fields distinguish an omitted setting from an explicit zero. Bind
+	// their environment keys without installing a zero-valued default.
+	_ = viper.BindEnv("gateway.openai_scheduler.intelligent_apikey_max_error_rate")
+	_ = viper.BindEnv("gateway.openai_scheduler.intelligent_apikey_near_cost_percent")
+	_ = viper.BindEnv("gateway.openai_scheduler.intelligent_apikey_exploration_percent")
+	_ = viper.BindEnv("gateway.openai_scheduler.intelligent_apikey_rollout_percent")
 
 	// server.trusted_proxies and security.forwarded_client_ip_headers are the
 	// other exception: load() distinguishes explicit configuration from absence
@@ -3613,6 +3632,30 @@ func (c *Config) Validate() error {
 	}
 	if c.Gateway.OpenAIScheduler.StickyEscapeErrorRate < 0 || c.Gateway.OpenAIScheduler.StickyEscapeErrorRate > 1 {
 		return fmt.Errorf("gateway.openai_scheduler.sticky_escape_error_rate must be between 0 and 1")
+	}
+	smart := c.Gateway.OpenAIScheduler
+	if smart.IntelligentAPIKeyMinSamples < 0 || smart.IntelligentAPIKeyMinSamples > 10000 {
+		return fmt.Errorf("gateway.openai_scheduler.intelligent_apikey_min_samples must be between 0 and 10000")
+	}
+	if value := smart.IntelligentAPIKeyMaxErrorRate; value != nil && (*value < 0 || *value > 1 || math.IsNaN(*value) || math.IsInf(*value, 0)) {
+		return fmt.Errorf("gateway.openai_scheduler.intelligent_apikey_max_error_rate must be between 0 and 1")
+	}
+	if smart.IntelligentAPIKeyMaxTTFTP95Ms < 0 || smart.IntelligentAPIKeyMaxTTFTP95Ms > 120000 {
+		return fmt.Errorf("gateway.openai_scheduler.intelligent_apikey_max_ttft_p95_ms must be between 0 and 120000")
+	}
+	for model, limit := range smart.IntelligentAPIKeyTTFTLimitsMs {
+		if strings.TrimSpace(model) == "" || limit <= 0 || limit > 120000 {
+			return fmt.Errorf("gateway.openai_scheduler.intelligent_apikey_ttft_limits_ms requires non-empty models and limits in 1..120000")
+		}
+	}
+	if value := smart.IntelligentAPIKeyNearCostPercent; value != nil && (*value < 0 || *value > 50 || math.IsNaN(*value) || math.IsInf(*value, 0)) {
+		return fmt.Errorf("gateway.openai_scheduler.intelligent_apikey_near_cost_percent must be between 0 and 50")
+	}
+	if value := smart.IntelligentAPIKeyExplorationPercent; value != nil && (*value < 0 || *value > 10) {
+		return fmt.Errorf("gateway.openai_scheduler.intelligent_apikey_exploration_percent must be between 0 and 10")
+	}
+	if value := smart.IntelligentAPIKeyRolloutPercent; value != nil && (*value < 0 || *value > 100) {
+		return fmt.Errorf("gateway.openai_scheduler.intelligent_apikey_rollout_percent must be between 0 and 100")
 	}
 	if c.Gateway.MaxLineSize < 0 {
 		return fmt.Errorf("gateway.max_line_size must be non-negative")

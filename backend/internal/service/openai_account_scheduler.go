@@ -85,6 +85,8 @@ type OpenAIAccountScheduleRequest struct {
 	PreviousResponseCanMove bool
 	UseUpstreamTokenCost    bool
 	RequestedModel          string
+	Endpoint                string
+	APIKeyID                int64
 	RequiredTransport       OpenAIUpstreamTransport
 	RequiredCapability      OpenAIEndpointCapability
 	RequiredImageCapability OpenAIImagesCapability
@@ -96,6 +98,7 @@ type OpenAIAccountScheduleRequest struct {
 
 type OpenAIAccountScheduleDecision struct {
 	Layer               string
+	PolicyReason        string
 	StickyPreviousHit   bool
 	StickySessionHit    bool
 	CandidateCount      int
@@ -480,6 +483,7 @@ func (s *defaultOpenAIAccountScheduler) Select(
 	if selection != nil && selection.Account != nil {
 		decision.SelectedAccountID = selection.Account.ID
 		decision.SelectedAccountType = selection.Account.Type
+		decision.PolicyReason = selection.PolicyReason
 		if req.StickyWeighted {
 			if req.StickyPreviousAccountID > 0 && selection.Account.ID == req.StickyPreviousAccountID {
 				decision.StickyPreviousHit = true
@@ -654,14 +658,16 @@ func (s *defaultOpenAIAccountScheduler) shouldEscapeStickyAccount(accountID int6
 }
 
 type openAIAccountCandidateScore struct {
-	account   *Account
-	loadInfo  *AccountLoadInfo
-	loadKnown bool
-	score     float64
-	priority  int
-	errorRate float64
-	ttft      float64
-	hasTTFT   bool
+	account                   *Account
+	policyReason              string
+	loadInfo                  *AccountLoadInfo
+	loadKnown                 bool
+	selectionConcurrencyLimit int
+	score                     float64
+	priority                  int
+	errorRate                 float64
+	ttft                      float64
+	hasTTFT                   bool
 }
 
 type openAIAccountCandidateHeap []openAIAccountCandidateScore
@@ -904,6 +910,17 @@ func (s *defaultOpenAIAccountScheduler) buildOpenAIAccountLoadPlan(
 	}
 	if len(candidates) == 0 {
 		plan.selectionOrder = s.buildOpenAISelectionOrder(req, plan)
+		return plan
+	}
+	if s.shouldApplyIntelligentAPIKeyPolicy(req, candidates) {
+		plan.topK = s.service.openAIWSLBTopKForRequest(ctx)
+		if plan.topK <= 0 {
+			plan.topK = 1
+		}
+		if plan.topK > len(candidates) {
+			plan.topK = len(candidates)
+		}
+		s.applyAPIKeyPolicyOrder(ctx, req, &plan, time.Now())
 		return plan
 	}
 
@@ -1185,12 +1202,13 @@ func (s *defaultOpenAIAccountScheduler) tryAcquireOpenAISelectionOrderWithBudget
 		if candidate.account == nil {
 			continue
 		}
-		if candidate.loadKnown && candidate.account.Concurrency > 0 &&
-			candidate.loadInfo.CurrentConcurrency >= candidate.account.Concurrency {
+		limit := openAISelectionConcurrencyLimit(candidate, candidate.account)
+		if candidate.loadKnown && limit > 0 &&
+			candidate.loadInfo.CurrentConcurrency >= limit {
 			continue
 		}
 
-		result, attempted, acquireErr := s.tryAcquireOpenAIAccountSlot(ctx, candidate.account.ID, candidate.account.Concurrency, budget)
+		result, attempted, acquireErr := s.tryAcquireOpenAIAccountSlot(ctx, candidate.account.ID, limit, budget)
 		if !attempted {
 			break
 		}
@@ -1221,9 +1239,10 @@ func (s *defaultOpenAIAccountScheduler) tryAcquireOpenAISelectionOrderWithBudget
 			continue
 		}
 
-		if fresh.Concurrency != candidate.account.Concurrency {
+		freshLimit := openAISelectionConcurrencyLimit(candidate, fresh)
+		if freshLimit != limit {
 			release(result)
-			result, attempted, acquireErr = s.tryAcquireOpenAIAccountSlot(ctx, fresh.ID, fresh.Concurrency, budget)
+			result, attempted, acquireErr = s.tryAcquireOpenAIAccountSlot(ctx, fresh.ID, freshLimit, budget)
 			if !attempted {
 				continue
 			}
@@ -1238,9 +1257,10 @@ func (s *defaultOpenAIAccountScheduler) tryAcquireOpenAISelectionOrderWithBudget
 			_ = s.service.bindOpenAIStickySessionDuringSelection(ctx, req.GroupID, req.SessionHash, fresh.ID)
 		}
 		return attachSelectionProfitGate(ctx, &AccountSelectionResult{
-			Account:     fresh,
-			Acquired:    true,
-			ReleaseFunc: result.ReleaseFunc,
+			Account:      fresh,
+			PolicyReason: candidate.policyReason,
+			Acquired:     true,
+			ReleaseFunc:  result.ReleaseFunc,
 		}), compactBlocked, nil
 	}
 	return nil, compactBlocked, nil
@@ -1701,8 +1721,9 @@ func (s *defaultOpenAIAccountScheduler) finishLoadBalanceSelectionFallback(
 				continue
 			}
 			if budget != nil && budget.limited {
-				knownFull := candidate.loadKnown && candidate.account.Concurrency > 0 &&
-					candidate.loadInfo.CurrentConcurrency >= candidate.account.Concurrency
+				limit := openAISelectionConcurrencyLimit(candidate, candidate.account)
+				knownFull := candidate.loadKnown && limit > 0 &&
+					candidate.loadInfo.CurrentConcurrency >= limit
 				if budget.wasAttempted(candidate.account.ID) != wantAttempted || knownFull != wantKnownFull {
 					continue
 				}
@@ -1723,10 +1744,11 @@ func (s *defaultOpenAIAccountScheduler) finishLoadBalanceSelectionFallback(
 				continue
 			}
 			return attachSelectionProfitGate(ctx, &AccountSelectionResult{
-				Account: fresh,
+				Account:      fresh,
+				PolicyReason: candidate.policyReason,
 				WaitPlan: &AccountWaitPlan{
 					AccountID:      fresh.ID,
-					MaxConcurrency: fresh.Concurrency,
+					MaxConcurrency: openAISelectionConcurrencyLimit(candidate, fresh),
 					Timeout:        cfg.FallbackWaitTimeout,
 					MaxWaiting:     cfg.FallbackMaxWaiting,
 				},
@@ -2131,7 +2153,40 @@ func (s *OpenAIGatewayService) SelectAccountWithSchedulerForCapability(
 	if len(platformOverride) > 0 {
 		platform = platformOverride[0]
 	}
+	endpoint := string(requiredCapability)
+	if endpoint == "" {
+		endpoint = "responses"
+	}
+	if len(platformOverride) > 1 && strings.TrimSpace(platformOverride[1]) != "" {
+		endpoint = strings.TrimSpace(platformOverride[1])
+	}
+	ctx = context.WithValue(ctx, apiKeyScheduleEndpointContextKey{}, endpoint)
 	return s.selectAccountWithScheduler(ctx, groupID, previousResponseID, sessionHash, requestedModel, excludedIDs, requiredTransport, requiredCapability, "", requireCompact, platform, previousResponseCanMove, useUpstreamTokenCost)
+}
+
+type apiKeyScheduleEndpointContextKey struct{}
+type apiKeyScheduleIdentityContextKey struct{}
+
+func WithOpenAIAPIKeySchedulerIdentity(ctx context.Context, apiKeyID int64) context.Context {
+	if apiKeyID <= 0 {
+		return ctx
+	}
+	return context.WithValue(ctx, apiKeyScheduleIdentityContextKey{}, apiKeyID)
+}
+
+func apiKeyScheduleIdentityFromContext(ctx context.Context) int64 {
+	id, _ := ctx.Value(apiKeyScheduleIdentityContextKey{}).(int64)
+	return id
+}
+
+func apiKeyScheduleEndpointFromContext(ctx context.Context, capability OpenAIEndpointCapability) string {
+	if endpoint, ok := ctx.Value(apiKeyScheduleEndpointContextKey{}).(string); ok && endpoint != "" {
+		return endpoint
+	}
+	if capability != "" {
+		return string(capability)
+	}
+	return "responses"
 }
 
 func (s *OpenAIGatewayService) SelectAccountWithSchedulerForImages(
@@ -2463,6 +2518,8 @@ func (s *OpenAIGatewayService) selectAccountWithSchedulerOnce(
 		PreviousResponseCanMove: previousResponseCanMove,
 		UseUpstreamTokenCost:    useUpstreamTokenCost,
 		RequestedModel:          requestedModel,
+		Endpoint:                apiKeyScheduleEndpointFromContext(ctx, requiredCapability),
+		APIKeyID:                apiKeyScheduleIdentityFromContext(ctx),
 		RequiredTransport:       requiredTransport,
 		RequiredCapability:      requiredCapability,
 		RequiredImageCapability: requiredImageCapability,
@@ -2513,10 +2570,28 @@ func (s *OpenAIGatewayService) isOpenAIAccountTransportCompatible(account *Accou
 }
 
 func (s *OpenAIGatewayService) ReportOpenAIAccountScheduleResult(account *Account, model string, success bool, firstTokenMs *int, observedErr ...error) bool {
+	return s.ReportOpenAIAccountScheduleResultForEndpoint(account, model, "all", success, firstTokenMs, observedErr...)
+}
+
+func (s *OpenAIGatewayService) ReportOpenAIAccountScheduleResultForEndpoint(account *Account, model, endpoint string, success bool, firstTokenMs *int, observedErr ...error) bool {
 	if account == nil {
 		return false
 	}
+	endpoint = strings.TrimSpace(endpoint)
+	if endpoint == "" {
+		endpoint = "all"
+	}
 	accountID := account.ID
+	if account.IsOpenAIApiKey() && s.cfg != nil && s.cfg.Gateway.OpenAIScheduler.IntelligentAPIKeyEnabled && s.openaiAPIKeyScheduleHealth != nil {
+		var outcomeErr error
+		if len(observedErr) > 0 {
+			outcomeErr = observedErr[0]
+		}
+		s.openaiAPIKeyScheduleHealth.ObserveAt(accountID, model, endpoint, APIKeyScheduleOutcome{
+			Success: success, FirstTokenMs: firstTokenMs, Err: outcomeErr,
+		}, time.Now())
+		s.maybeFlushAPIKeyScheduleMetrics()
+	}
 	healthTripped := false
 	if s != nil && s.rateLimitService != nil {
 		if success {
@@ -2539,8 +2614,23 @@ func (s *OpenAIGatewayService) ReportOpenAIAccountScheduleResult(account *Accoun
 
 // ObserveOpenAIAccountHealthFailure records failures that cannot reach the
 // scheduler-result path, for example after semantic response bytes were sent.
-func (s *OpenAIGatewayService) ObserveOpenAIAccountHealthFailure(ctx context.Context, account *Account, observedErr error) bool {
-	if s == nil || s.rateLimitService == nil || account == nil || observedErr == nil {
+func (s *OpenAIGatewayService) ObserveOpenAIAccountHealthFailure(ctx context.Context, account *Account, observedErr error, models ...string) bool {
+	if s == nil || account == nil || observedErr == nil {
+		return false
+	}
+	if account.IsOpenAIApiKey() && s.cfg != nil && s.cfg.Gateway.OpenAIScheduler.IntelligentAPIKeyEnabled && s.openaiAPIKeyScheduleHealth != nil {
+		model := ""
+		endpoint := "all"
+		if len(models) > 0 {
+			model = models[0]
+		}
+		if len(models) > 1 && strings.TrimSpace(models[1]) != "" {
+			endpoint = strings.TrimSpace(models[1])
+		}
+		s.openaiAPIKeyScheduleHealth.ObserveAt(account.ID, model, endpoint, APIKeyScheduleOutcome{Err: observedErr}, time.Now())
+		s.maybeFlushAPIKeyScheduleMetrics()
+	}
+	if s.rateLimitService == nil {
 		return false
 	}
 	return s.rateLimitService.ObserveOpenAIAPIKeyHealthFailure(ctx, account, observedErr)

@@ -33,10 +33,14 @@
         "additionalProperties": false,
         "required": ["id", "platform", "account_type"],
         "properties": {
-          "id": { "const": "openai.oauth.outbound_transport.v1" },
+          "id": { "enum": ["openai.oauth.outbound_transport.v1", "openai.apikey.routing_policy.v1"] },
           "platform": { "const": "openai" },
-          "account_type": { "const": "oauth" }
-        }
+          "account_type": { "enum": ["oauth", "apikey"] }
+        },
+        "oneOf": [
+          { "properties": { "id": { "const": "openai.oauth.outbound_transport.v1" }, "account_type": { "const": "oauth" } } },
+          { "properties": { "id": { "const": "openai.apikey.routing_policy.v1" }, "account_type": { "const": "apikey" } } }
+        ]
       }
     },
     "runtimes": {

@@ -60,6 +60,10 @@ type PluginManager struct {
 	reconcileCancel    context.CancelFunc
 	reconcileDone      chan struct{}
 	route              atomic.Pointer[pluginRoute]
+	policyRoute        atomic.Pointer[pluginRoute]
+	policySnapshotMu   sync.Mutex
+	policySnapshots    map[string]*pluginPolicySnapshot
+	policyRefreshCount atomic.Int64
 }
 
 func NewPluginManager(repo PluginRepository, encryptor SecretEncryptor, cfg *config.Config, hostInfo PluginHostInfo, kvStore PluginKVStore) *PluginManager {
@@ -107,6 +111,9 @@ func (m *PluginManager) Start(ctx context.Context) error {
 	if err := m.reconcileOnce(reconcileCtx); err != nil {
 		slog.Warn("plugin_initial_reconcile_failed", "error", err)
 	}
+	if err := m.reconcilePolicyOnce(reconcileCtx); err != nil {
+		slog.Warn("plugin_policy_initial_reconcile_failed", "error", err)
+	}
 	return nil
 }
 
@@ -131,6 +138,7 @@ func (m *PluginManager) Stop() {
 	}
 	m.runtimes = make(map[int64]*pluginRuntime)
 	m.route.Store(nil)
+	m.policyRoute.Store(nil)
 	m.started = false
 	m.mu.Unlock()
 	m.operationMu.Unlock()
@@ -259,6 +267,9 @@ func (m *PluginManager) reconcileLoop(ctx context.Context, done chan struct{}) {
 			if err := m.reconcileOnce(ctx); err != nil && !errors.Is(err, context.Canceled) {
 				slog.Warn("plugin_reconcile_failed", "error", err)
 			}
+			if err := m.reconcilePolicyOnce(ctx); err != nil && !errors.Is(err, context.Canceled) {
+				slog.Warn("plugin_policy_reconcile_failed", "error", err)
+			}
 		}
 	}
 }
@@ -299,7 +310,7 @@ func (m *PluginManager) reconcileOnce(ctx context.Context) error {
 				return fmt.Errorf("恢复超时插件状态: %w", err)
 			}
 		}
-		runtimes := m.detachAllRuntimes()
+		runtimes := m.detachOAuthRuntime()
 		for _, runtime := range runtimes {
 			runtime.drain(10 * time.Second)
 		}
@@ -370,6 +381,9 @@ func (m *PluginManager) reconcileOnce(ctx context.Context) error {
 	m.mu.Lock()
 	stale := make([]*pluginRuntime, 0, len(m.runtimes))
 	for id, candidate := range m.runtimes {
+		if policy := m.policyRoute.Load(); policy != nil && policy.pluginID == id && policy.runtime == candidate {
+			continue
+		}
 		if candidate != runtime {
 			candidate.draining.Store(true)
 			stale = append(stale, candidate)
@@ -412,16 +426,35 @@ func (m *PluginManager) detachAllRuntimes() []*pluginRuntime {
 		delete(m.runtimes, id)
 	}
 	m.route.Store(nil)
+	m.policyRoute.Store(nil)
 	return runtimes
+}
+
+func (m *PluginManager) detachOAuthRuntime() []*pluginRuntime {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	route := m.route.Load()
+	m.route.Store(nil)
+	if route == nil || route.runtime == nil {
+		return nil
+	}
+	if policy := m.policyRoute.Load(); policy != nil && policy.runtime == route.runtime {
+		return nil
+	}
+	delete(m.runtimes, route.pluginID)
+	route.runtime.draining.Store(true)
+	return []*pluginRuntime{route.runtime}
 }
 
 func (m *PluginManager) publishUnavailableRoute(pluginID int64, rollout int, message string) {
 	m.mu.Lock()
-	stale := make([]*pluginRuntime, 0, len(m.runtimes))
-	for id, runtime := range m.runtimes {
-		runtime.draining.Store(true)
-		stale = append(stale, runtime)
-		delete(m.runtimes, id)
+	stale := make([]*pluginRuntime, 0, 1)
+	if current := m.route.Load(); current != nil && current.runtime != nil {
+		if policy := m.policyRoute.Load(); policy == nil || policy.runtime != current.runtime {
+			current.runtime.draining.Store(true)
+			stale = append(stale, current.runtime)
+			delete(m.runtimes, current.pluginID)
+		}
 	}
 	m.route.Store(&pluginRoute{pluginID: pluginID, rolloutPercent: rollout, unavailable: message})
 	m.mu.Unlock()
@@ -564,15 +597,24 @@ func (m *PluginManager) Enable(ctx context.Context, id int64, acceptUntested boo
 	if err != nil {
 		return nil, err
 	}
-	if active := m.route.Load(); active != nil && active.pluginID != id {
+	wantsOAuth := false
+	wantsPolicy := false
+	for _, capability := range installation.Manifest.Capabilities {
+		wantsOAuth = wantsOAuth || capability.ID == PluginCapabilityOpenAIOAuthOutbound
+		wantsPolicy = wantsPolicy || capability.ID == PluginCapabilityOpenAIAPIKeyPolicy
+	}
+	if active := m.route.Load(); wantsOAuth && active != nil && active.pluginID != id {
 		return nil, errors.New("OpenAI OAuth 出站能力已有启用插件，请先停用当前插件")
 	}
-	if installation.State == PluginStateEnabled && hasEnabledOpenAIBinding(installation.Bindings) {
+	if active := m.policyRoute.Load(); wantsPolicy && active != nil && active.pluginID != id {
+		return nil, errors.New("OpenAI APIKEY 调度能力已有启用插件，请先停用当前插件")
+	}
+	if installation.State == PluginStateEnabled && (hasEnabledOpenAIBinding(installation.Bindings) || hasEnabledAPIKeyPolicyBinding(installation.Bindings)) {
 		installation.Compatibility = EvaluatePluginCompatibility(installation.Manifest, m.hostInfo)
 		m.mu.Lock()
 		runtime := m.runtimes[id]
 		m.mu.Unlock()
-		installation.RuntimeHealthy = runtime != nil && !runtime.client.Exited()
+		installation.RuntimeHealthy = runtime != nil && runtime.client != nil && !runtime.client.Exited()
 		if installation.RuntimeHealthy {
 			return installation, nil
 		}
@@ -604,6 +646,9 @@ func (m *PluginManager) Enable(ctx context.Context, id int64, acceptUntested boo
 		cancel()
 		if hasEnabledOpenAIBinding(originalBindings) {
 			m.route.Store(&pluginRoute{pluginID: id, rolloutPercent: bindingRollout(originalBindings), unavailable: err.Error()})
+		}
+		if hasEnabledAPIKeyPolicyBinding(originalBindings) {
+			m.policyRoute.Store(&pluginRoute{pluginID: id, rolloutPercent: bindingRolloutFor(originalBindings, PluginCapabilityOpenAIAPIKeyPolicy), unavailable: err.Error()})
 		}
 		return nil, errors.Join(err, stateErr)
 	}
@@ -1023,6 +1068,10 @@ func (m *PluginManager) prepareRuntime(ctx context.Context, installation *Plugin
 		runtime.kill()
 		return nil, err
 	}
+	if err := validateSchedulingPolicyRuntime(ctx, installation.Manifest, runtime.info, runtime); err != nil {
+		runtime.kill()
+		return nil, err
+	}
 	return runtime, nil
 }
 
@@ -1031,11 +1080,18 @@ func (m *PluginManager) publishRuntimeLocked(installation *PluginInstallation, r
 		old.kill()
 	}
 	m.runtimes[installation.ID] = runtime
-	m.route.Store(&pluginRoute{
-		pluginID:       installation.ID,
-		runtime:        runtime,
-		rolloutPercent: bindingRollout(installation.Bindings),
-	})
+	if hasEnabledOpenAIBinding(installation.Bindings) {
+		m.route.Store(&pluginRoute{
+			pluginID: installation.ID, runtime: runtime,
+			rolloutPercent: bindingRolloutFor(installation.Bindings, PluginCapabilityOpenAIOAuthOutbound),
+		})
+	}
+	if hasEnabledAPIKeyPolicyBinding(installation.Bindings) {
+		m.policyRoute.Store(&pluginRoute{
+			pluginID: installation.ID, runtime: runtime,
+			rolloutPercent: bindingRolloutFor(installation.Bindings, PluginCapabilityOpenAIAPIKeyPolicy),
+		})
+	}
 }
 
 func (m *PluginManager) newRuntime(ctx context.Context, installation *PluginInstallation) (*pluginRuntime, error) {
@@ -1101,6 +1157,9 @@ func (m *PluginManager) removeRuntimeLocked(id int64) *pluginRuntime {
 	if route := m.route.Load(); route != nil && route.pluginID == id {
 		m.route.Store(nil)
 	}
+	if route := m.policyRoute.Load(); route != nil && route.pluginID == id {
+		m.policyRoute.Store(nil)
+	}
 	return runtime
 }
 
@@ -1145,6 +1204,25 @@ func hasEnabledOpenAIBinding(bindings []PluginBinding) bool {
 		}
 	}
 	return false
+}
+
+func hasEnabledAPIKeyPolicyBinding(bindings []PluginBinding) bool {
+	for _, binding := range bindings {
+		if binding.Enabled && binding.Capability == PluginCapabilityOpenAIAPIKeyPolicy &&
+			binding.Platform == PlatformOpenAI && binding.AccountType == AccountTypeAPIKey {
+			return true
+		}
+	}
+	return false
+}
+
+func bindingRolloutFor(bindings []PluginBinding, capability string) int {
+	for _, binding := range bindings {
+		if binding.Capability == capability {
+			return binding.RolloutPercent
+		}
+	}
+	return 100
 }
 
 func bindingRollout(bindings []PluginBinding) int {

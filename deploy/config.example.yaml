@@ -423,6 +423,19 @@ gateway:
       upstream_cost: 0.0
   # OpenAI 高级调度器补充配置
   openai_scheduler:
+    # OpenAI APIKEY 智能调度：同一人工优先级内先排除明显故障，再考虑上游倍率和首字速度。
+    # 默认关闭；开启后先异步采集健康指标。管理员再开启「高级调度器」才会应用智能排序。
+    # 插件可在健康候选内进一步排序，插件不可用时退回内置智能策略。
+    intelligent_apikey_enabled: false
+    # 0 = 只采集指标；确认后按 1 → 5 → 25 → 100 逐步放量。
+    intelligent_apikey_rollout_percent: 0
+    intelligent_apikey_min_samples: 20
+    intelligent_apikey_max_error_rate: 0.03
+    intelligent_apikey_max_ttft_p95_ms: 15000
+    # 可按实际上游模型覆写首字 p95 上限；例如推理模型允许更长首字。
+    intelligent_apikey_ttft_limits_ms: {}
+    intelligent_apikey_near_cost_percent: 5
+    intelligent_apikey_exploration_percent: 1
     # 是否允许 session_hash sticky 在账号健康度恶化时临时逃逸；false 可一键回退旧行为
     sticky_escape_enabled: true
     # TTFT EWMA 超过该阈值（毫秒）时跳过 sticky，默认 15s，避免轻微抖动就逃逸

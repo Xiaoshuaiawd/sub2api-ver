@@ -484,6 +484,15 @@ type OpenAIGatewayService struct {
 	openaiWSPassthroughDialer      openAIWSClientDialer
 	openaiWSSessionPreemptions     openAIWSSessionPreemptRegistry
 	openaiAccountStats             *openAIAccountRuntimeStats
+	openaiAPIKeyScheduleHealth     *apiKeyScheduleHealthStore
+	apiKeyScheduleMetrics          APIKeyScheduleMetricsCache
+	apiKeyMetricsFlushAt           atomic.Int64
+	apiKeyMetricsFlushing          atomic.Bool
+	apiKeyMetricsFlushScheduled    atomic.Bool
+	apiKeyMetricsRefreshAt         atomic.Int64
+	apiKeyMetricsRefreshing        atomic.Bool
+	apiKeyMetricsReadMu            sync.Mutex
+	apiKeyMetricsReadSet           map[APIKeyScheduleMetricIdentity]struct{}
 	openaiModelTransient           *openAIAccountModelTransientState
 	openaiProxyStreamCircuit       *openAIProxyStreamCircuit
 	openaiProxyStreamFailOpenLogAt atomic.Int64
@@ -577,6 +586,14 @@ func NewOpenAIGatewayService(
 		responseHeaderFilter:  compileResponseHeaderFilter(cfg),
 		codexSnapshotThrottle: newAccountWriteThrottle(openAICodexSnapshotPersistMinInterval),
 		openaiModelTransient:  newOpenAIAccountModelTransientState(openAIModelTransientDefaultMax),
+	}
+	if cfg != nil && cfg.Gateway.OpenAIScheduler.IntelligentAPIKeyEnabled {
+		svc.openaiAPIKeyScheduleHealth = newAPIKeyScheduleHealthStore(apiKeyScheduleDefaultKeys)
+		if rateLimitService != nil {
+			if metrics, ok := rateLimitService.tempUnschedCache.(APIKeyScheduleMetricsCache); ok {
+				svc.apiKeyScheduleMetrics = metrics
+			}
+		}
 	}
 	if rateLimitService != nil {
 		rateLimitService.SetAccountRuntimeBlocker(svc)

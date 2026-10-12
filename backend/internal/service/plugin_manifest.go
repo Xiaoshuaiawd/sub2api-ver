@@ -16,6 +16,7 @@ import (
 
 const (
 	PluginCapabilityOpenAIOAuthOutbound = "openai.oauth.outbound_transport.v1"
+	PluginCapabilityOpenAIAPIKeyPolicy  = pluginv1.SchedulingPolicyCapability
 	PluginStateDisabled                 = "disabled"
 	PluginStateStarting                 = "starting"
 	PluginStateEnabled                  = "enabled"
@@ -168,10 +169,17 @@ func (m PluginManifest) Validate() error {
 	if len(m.Capabilities) == 0 {
 		return errors.New("插件必须声明至少一个能力")
 	}
+	hasPolicy, hasOAuth := false, false
 	for _, capability := range m.Capabilities {
-		if capability.ID != PluginCapabilityOpenAIOAuthOutbound || capability.Platform != PlatformOpenAI || capability.AccountType != AccountTypeOAuth {
-			return fmt.Errorf("初期仅支持能力 %s", PluginCapabilityOpenAIOAuthOutbound)
+		if capability.Platform != PlatformOpenAI || !(capability.ID == PluginCapabilityOpenAIOAuthOutbound && capability.AccountType == AccountTypeOAuth ||
+			capability.ID == PluginCapabilityOpenAIAPIKeyPolicy && capability.AccountType == AccountTypeAPIKey) {
+			return fmt.Errorf("不支持的插件能力: %s/%s/%s", capability.ID, capability.Platform, capability.AccountType)
 		}
+		hasPolicy = hasPolicy || capability.ID == PluginCapabilityOpenAIAPIKeyPolicy
+		hasOAuth = hasOAuth || capability.ID == PluginCapabilityOpenAIOAuthOutbound
+	}
+	if hasPolicy && hasOAuth {
+		return errors.New("APIKEY 调度策略与 OAuth 出站传输需分别安装为独立插件")
 	}
 	runtimeEntry, ok := m.Runtimes[m.RuntimeKey()]
 	if !ok || !safePluginRelativePath(runtimeEntry.Path) {

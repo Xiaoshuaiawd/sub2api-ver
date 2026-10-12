@@ -29,6 +29,8 @@ type pluginRuntime struct {
 	installation *PluginInstallation
 	client       *hcplugin.Client
 	api          pluginv1.TransportPluginClient
+	policy       pluginv1.SchedulingPolicyClient
+	info         *pluginv1.GetInfoResponse
 	inFlight     atomic.Int64
 	draining     atomic.Bool
 	done         chan struct{}
@@ -80,6 +82,7 @@ func startPluginRuntime(ctx context.Context, installation *PluginInstallation, s
 		installation: installation,
 		client:       client,
 		api:          api,
+		policy:       transportClient.Policy,
 		done:         make(chan struct{}),
 	}
 	infoCtx, cancel := context.WithTimeout(ctx, startTimeout)
@@ -94,6 +97,7 @@ func startPluginRuntime(ctx context.Context, installation *PluginInstallation, s
 		runtime.kill()
 		return nil, errors.New("插件运行时信息与已校验清单不一致")
 	}
+	runtime.info = info
 	health, err := api.Health(infoCtx, &pluginv1.HealthRequest{})
 	if err != nil || !health.Healthy {
 		runtime.kill()
@@ -106,6 +110,43 @@ func startPluginRuntime(ctx context.Context, installation *PluginInstallation, s
 	// 老插件不实现 InitHostServices（返回 Unimplemented），此处静默跳过，绝不阻断启动。
 	offerPluginHostServices(ctx, installation, api, transportClient.Broker, hostServices, startTimeout)
 	return runtime, nil
+}
+
+func (r *pluginRuntime) rankSchedulingCandidates(ctx context.Context, request *pluginv1.SchedulingBatchRequest) (*pluginv1.SchedulingBatchResponse, error) {
+	if r == nil || r.policy == nil {
+		return nil, errors.New("插件未提供调度策略能力")
+	}
+	return r.policy.RankBatch(ctx, request)
+}
+
+func validateSchedulingPolicyRuntime(ctx context.Context, manifest PluginManifest, info *pluginv1.GetInfoResponse, runtime *pluginRuntime) error {
+	hasPolicy := false
+	for _, capability := range manifest.Capabilities {
+		hasPolicy = hasPolicy || capability.ID == PluginCapabilityOpenAIAPIKeyPolicy
+	}
+	if !hasPolicy {
+		return nil
+	}
+	declared := false
+	if info != nil {
+		for _, capability := range info.Capabilities {
+			declared = declared || capability == PluginCapabilityOpenAIAPIKeyPolicy
+		}
+	}
+	if !declared || runtime == nil || runtime.policy == nil {
+		return errors.New("插件运行时未声明 APIKEY 调度能力")
+	}
+	probe := &pluginv1.SchedulingBatchRequest{Model: "__policy_probe__", Candidates: []pluginv1.SchedulingCandidate{{AccountID: 1}}}
+	probeCtx, cancel := context.WithTimeout(ctx, 500*time.Millisecond)
+	defer cancel()
+	response, err := runtime.rankSchedulingCandidates(probeCtx, probe)
+	if err != nil {
+		return fmt.Errorf("插件未实现调度策略 RPC: %w", err)
+	}
+	if _, valid := validatePluginPolicyOrder(response, probe.Candidates); !valid {
+		return errors.New("插件调度策略 RPC 返回无效结果")
+	}
+	return nil
 }
 
 // offerPluginHostServices 在 go-plugin broker 上启动一个宿主服务实例，并通过
