@@ -440,9 +440,8 @@ async function handleFileSelected(event: Event): Promise<void> {
 
 function currentRollout(plugin: PluginInstallation): number {
   return (
-    plugin.bindings.find(
-      (binding) => binding.capability === "openai.oauth.outbound_transport.v1",
-    )?.rollout_percent || 100
+    (plugin.bindings.find((binding) => binding.enabled) || plugin.bindings[0])
+      ?.rollout_percent || 100
   );
 }
 

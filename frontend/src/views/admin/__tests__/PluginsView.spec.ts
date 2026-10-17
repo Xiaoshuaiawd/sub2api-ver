@@ -155,6 +155,23 @@ describe('管理员插件页二次验证', () => {
     expect(enablePlugin).toHaveBeenCalledWith(7, 100, false)
   })
 
+  it('显示 APIKEY 调度插件实际的灰度比例', async () => {
+    listPlugins.mockResolvedValue([{
+      ...plugin,
+      bindings: [{
+        ...plugin.bindings[0],
+        capability: 'openai.apikey.routing_policy.v1',
+        account_type: 'apikey',
+        rollout_percent: 25,
+      }],
+    }])
+    const wrapper = mountView()
+    await flushPromises()
+
+    expect((wrapper.get('input[type="range"]').element as HTMLInputElement).value).toBe('25')
+    expect(wrapper.text()).toContain('25%')
+  })
+
   it.each([7, 8])('keeps the latest session when reopening configuration for plugin %s', async (id) => {
     let resolveOld!: (session: PluginUISession) => void
     createUISession.mockReturnValueOnce(new Promise<PluginUISession>((resolve) => { resolveOld = resolve }))
