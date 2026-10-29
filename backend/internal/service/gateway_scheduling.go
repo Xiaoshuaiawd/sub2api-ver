@@ -1525,7 +1525,7 @@ func (s *GatewayService) getSchedulableAccount(ctx context.Context, accountID in
 	if err != nil || account == nil {
 		return account, err
 	}
-	if s.isAccountBlockedBySchedulingThreshold(ctx, account) {
+	if !intelligenceRoutingAllowsAccount(ctx, account) || s.isAccountBlockedBySchedulingThreshold(ctx, account) {
 		return nil, nil
 	}
 	// Sticky / non-list selection must honor free soft-gate (same as listSchedulableAccounts).
@@ -1546,7 +1546,7 @@ func (s *GatewayService) filterAccountsBySchedulingThreshold(ctx context.Context
 
 	filtered := accounts[:0]
 	for i := range accounts {
-		if s.isAccountBlockedBySchedulingThreshold(ctx, &accounts[i]) {
+		if !intelligenceRoutingAllowsAccount(ctx, &accounts[i]) || s.isAccountBlockedBySchedulingThreshold(ctx, &accounts[i]) {
 			continue
 		}
 		filtered = append(filtered, accounts[i])

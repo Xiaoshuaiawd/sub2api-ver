@@ -81,6 +81,14 @@
         <p class="input-hint">{{ t('admin.accounts.notesHint') }}</p>
       </div>
 
+      <div class="rounded-lg border border-gray-200 p-3 dark:border-dark-600">
+        <label class="flex cursor-pointer items-center gap-2 text-sm">
+          <input v-model="intelligenceRoutingEnabled" type="checkbox" data-testid="intelligence-routing-enabled" />
+          <span>{{ t('admin.accounts.intelligenceRouting') }}</span>
+        </label>
+        <p class="input-hint">{{ t('admin.accounts.intelligenceRoutingHint') }}</p>
+      </div>
+
       <!-- Platform Selection - Segmented Control Style -->
       <div>
         <label class="input-label">{{ t('admin.accounts.platform') }}</label>
@@ -5727,6 +5735,7 @@ const resetForm = () => {
   step.value = 1
   form.name = ''
   form.notes = ''
+  intelligenceRoutingEnabled.value = false
   form.platform = 'anthropic'
   form.type = 'oauth'
   form.credentials = {}
@@ -6619,6 +6628,7 @@ const handleGrokImportSSO = async (ssoInput: string) => {
       proxy_id: form.proxy_id,
       group_ids: form.group_ids,
       credentials,
+      extra: withAccountExtraSettings(),
       concurrency: form.concurrency,
       load_factor: form.load_factor ?? undefined,
       priority: form.priority,
