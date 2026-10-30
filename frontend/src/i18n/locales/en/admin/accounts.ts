@@ -83,7 +83,7 @@ export default {
       notesPlaceholder: 'Enter notes',
       notesHint: 'Notes are optional',
       intelligenceRouting: 'Qualified for intelligence tests',
-      intelligenceRoutingHint: 'When enabled, this account only handles detected candy tests, pelican-on-a-bicycle and Qin Shi Huang driving a tank animations, and ModelTrace fingerprint requests. Ordinary requests are not assigned to it.',
+      intelligenceRoutingHint: 'When enabled, this account only handles detected candy tests, 2D/3D SVG images or animations, and ModelTrace fingerprint requests. Ordinary creative requests with the same format may also match.',
       allPlatforms: 'All Platforms',
       allTypes: 'All Types',
       allStatus: 'All Status',
