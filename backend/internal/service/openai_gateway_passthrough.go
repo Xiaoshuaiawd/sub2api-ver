@@ -2228,6 +2228,7 @@ func (s *OpenAIGatewayService) handleStreamingResponsePassthrough(
 				clientDisconnected = true
 				logger.LegacyPrintf("service.openai_gateway", "[OpenAI passthrough] Client disconnected during streaming, continue draining upstream for usage: account=%d", account.ID)
 			} else {
+				gatewayOutputLine(c, line)
 				clientOutputStarted = true
 				flushPending = true
 				if line == "" {

@@ -27,7 +27,16 @@ func (s *GeminiMessagesCompatService) ForwardAsChatCompletions(
 	c *gin.Context,
 	account *Account,
 	body []byte,
-) (*ForwardResult, error) {
+) (monitoredResult *ForwardResult, monitoredErr error) {
+	beginGatewayForward(c, account)
+	resetGeminiProtocolObservation(c)
+	defer func() {
+		observeGeminiForward(c, account, monitoredResult, monitoredErr)
+		if monitoredResult != nil {
+			observeGatewayUsage(c, monitoredResult.Usage.InputTokens, monitoredResult.Usage.OutputTokens, monitoredResult.Usage.CacheReadInputTokens, monitoredResult.Usage.CacheCreationInputTokens)
+		}
+	}()
+
 	startTime := time.Now()
 
 	var ccReq apicompat.ChatCompletionsRequest
@@ -243,11 +252,12 @@ func (s *GeminiMessagesCompatService) forwardClaudeBodyAsChatCompletions(
 		usage = streamRes.usage
 		firstTokenMs = streamRes.firstTokenMs
 	} else if useUpstreamStream {
-		collected, usageObj, err := collectGeminiSSE(resp.Body, account.Type == AccountTypeOAuth)
+		collected, usageObj, _, err := collectGeminiSSEObserved(resp.Body, account.Type == AccountTypeOAuth, func(rawBytes []byte) { observeGeminiSemanticFrame(c, rawBytes) })
 		if err != nil {
 			return nil, s.writeChatCompletionsError(c, http.StatusBadGateway, "upstream_error", "Failed to read upstream stream")
 		}
 		collectedBytes, _ := json.Marshal(collected)
+		observeGeminiSemanticFrame(c, collectedBytes)
 		chatResp, usageObj2, err := geminiResponseToChatCompletions(collected, originalModel, collectedBytes, usageObj)
 		if err != nil {
 			return nil, s.writeChatCompletionsError(c, http.StatusBadGateway, "upstream_error", "Failed to parse upstream response")
@@ -449,6 +459,7 @@ func (s *GeminiMessagesCompatService) handleChatCompletionsNonStreamingResponseF
 		}
 	}
 
+	observeGeminiSemanticFrame(c, respBody)
 	var geminiResp map[string]any
 	if err := json.Unmarshal(respBody, &geminiResp); err != nil {
 		return nil, s.writeChatCompletionsError(c, http.StatusBadGateway, "upstream_error", "Failed to parse upstream response")
@@ -612,6 +623,7 @@ func (s *GeminiMessagesCompatService) handleChatCompletionsStreamingResponseFrom
 
 					var geminiResp map[string]any
 					if err := json.Unmarshal(rawBytes, &geminiResp); err == nil {
+						observeGeminiSemanticFrame(c, rawBytes)
 						if firstChunk {
 							firstChunk = false
 							ms := int(time.Since(startTime).Milliseconds())

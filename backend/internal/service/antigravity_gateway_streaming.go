@@ -49,6 +49,7 @@ type antigravityClientWriter struct {
 	flusher          http.Flusher
 	disconnected     bool
 	prefix           string // 日志前缀，标识来源方法
+	observeOutput    func(string)
 	beforeFirstWrite func()
 }
 
@@ -67,6 +68,9 @@ func (cw *antigravityClientWriter) Write(p []byte) bool {
 		return false
 	}
 	cw.flusher.Flush()
+	if cw.observeOutput != nil {
+		cw.observeOutput(string(p))
+	}
 	return true
 }
 
@@ -81,6 +85,9 @@ func (cw *antigravityClientWriter) Fprintf(format string, args ...any) bool {
 		return false
 	}
 	cw.flusher.Flush()
+	if cw.observeOutput != nil {
+		cw.observeOutput(fmt.Sprintf(format, args...))
+	}
 	return true
 }
 
@@ -214,6 +221,7 @@ func (s *AntigravityGatewayService) handleGeminiStreamingResponse(c *gin.Context
 	lastDataAt := time.Now()
 
 	cw := newAntigravityClientWriter(c.Writer, flusher, "antigravity gemini")
+	attachGatewayWriterObservation(c, cw)
 
 	// 仅发送一次错误事件，避免多次写入导致协议混乱
 	errorEventSent := false
@@ -1120,6 +1128,7 @@ func (s *AntigravityGatewayService) handleClaudeStreamingResponse(c *gin.Context
 	lastDataAt := time.Now()
 
 	cw := newAntigravityClientWriter(c.Writer, flusher, "antigravity claude")
+	attachGatewayWriterObservation(c, cw)
 
 	// 仅发送一次错误事件，避免多次写入导致协议混乱
 	errorEventSent := false

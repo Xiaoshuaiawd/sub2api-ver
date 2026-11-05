@@ -157,6 +157,7 @@ func (s *GatewayService) handleBedrockStreamingResponse(
 					logger.LegacyPrintf("service.gateway", "[Bedrock] Client disconnected during streaming, continue draining for usage: account=%d", account.ID)
 				} else {
 					flusher.Flush()
+					gatewayOutputLine(c, string(sseData))
 				}
 			}
 

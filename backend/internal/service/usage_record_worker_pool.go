@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
+	"github.com/Wei-Shaw/sub2api/internal/observability"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/logger"
 	"github.com/alitto/pond/v2"
 	"go.uber.org/zap"
@@ -162,7 +163,14 @@ func (p *UsageRecordWorkerPool) Submit(task UsageRecordTask) UsageRecordSubmitMo
 		return UsageRecordSubmitModeDroppedStopped
 	}
 
+	var submittedAt time.Time
+	if observability.Active() {
+		submittedAt = time.Now()
+	}
 	_, ok := p.pool.TrySubmit(func() {
+		if !submittedAt.IsZero() {
+			observability.Observe("sub2api_usage_queue_wait_seconds", time.Since(submittedAt).Seconds())
+		}
 		p.execute(task)
 	})
 	if ok {
@@ -330,11 +338,18 @@ func (p *UsageRecordWorkerPool) execute(task UsageRecordTask) {
 
 	defer func() {
 		if recovered := recover(); recovered != nil {
+			observability.Add("sub2api_usage_tasks_total", 1, "panic")
 			logger.L().With(
 				zap.String("component", "service.usage_record_worker_pool"),
 				zap.Any("panic", recovered),
 			).Error("usage_record.task_panic")
+			return
 		}
+		outcome := "completed"
+		if ctx.Err() != nil {
+			outcome = "deadline"
+		}
+		observability.Add("sub2api_usage_tasks_total", 1, outcome)
 	}()
 
 	task(ctx)

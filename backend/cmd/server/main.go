@@ -18,7 +18,9 @@ import (
 	_ "github.com/Wei-Shaw/sub2api/ent/runtime"
 	"github.com/Wei-Shaw/sub2api/internal/config"
 	"github.com/Wei-Shaw/sub2api/internal/handler"
+	"github.com/Wei-Shaw/sub2api/internal/observability"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/logger"
+	"github.com/Wei-Shaw/sub2api/internal/server"
 	"github.com/Wei-Shaw/sub2api/internal/server/middleware"
 	"github.com/Wei-Shaw/sub2api/internal/setup"
 	"github.com/Wei-Shaw/sub2api/internal/web"
@@ -143,6 +145,9 @@ func runMainServer() {
 		log.Println("⚠️  WARNING: Running in SIMPLE mode - billing and quota checks are DISABLED")
 	}
 
+	if err := observability.Initialize(observability.Config{Enabled: cfg.Metrics.Enabled, MaxSeriesPerMetric: cfg.Metrics.MaxSeriesPerMetric, IDAllowlist: cfg.Metrics.IDAllowlist}, Version, Commit); err != nil {
+		log.Printf("Monitoring disabled: %v", err)
+	}
 	buildInfo := handler.BuildInfo{
 		Version:   Version,
 		BuildType: BuildType,
@@ -152,7 +157,20 @@ func runMainServer() {
 	if err != nil {
 		log.Fatalf("Failed to initialize application: %v", err)
 	}
-	defer app.Cleanup()
+	app.Monitoring.Start()
+	monitoring, monitoringErr := server.StartMonitoring(cfg.Metrics, app.Monitoring.Ready)
+	if monitoringErr != nil {
+		log.Printf("Monitoring listener unavailable: %v", monitoringErr)
+	}
+	defer func() {
+		// Keep metrics available while business workers drain and dependencies close.
+		monitoring.Drain()
+		app.Cleanup()
+		app.Monitoring.Stop()
+		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		defer cancel()
+		_ = monitoring.Shutdown(ctx)
+	}()
 	if app.PluginManager != nil {
 		if err := app.PluginManager.Start(context.Background()); err != nil {
 			log.Printf("Plugin manager started in degraded state: %v", err)
@@ -175,6 +193,7 @@ func runMainServer() {
 		}
 	}()
 
+	monitoring.SetReady()
 	log.Printf("Server started on %s", app.Server.Addr)
 
 	// 等待中断信号
@@ -182,6 +201,7 @@ func runMainServer() {
 	signal.Notify(quit, syscall.SIGINT, syscall.SIGTERM)
 	<-quit
 
+	monitoring.Drain()
 	log.Println("Shutting down server...")
 
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)

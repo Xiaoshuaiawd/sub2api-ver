@@ -909,6 +909,25 @@ redis:
   enable_tls: false
 
 # =============================================================================
+# Prometheus Monitoring (Optional; independent from Ops)
+# Prometheus 指标独立于 Ops，Docker 接入见 deploy/monitoring/README.md。
+# 不要将指标端口发布到公网；容器内使用 0.0.0.0:9091 并仅加入监控网络。
+# =============================================================================
+metrics:
+  enabled: false
+  listen_address: "127.0.0.1:9091"
+  bearer_token_file: ""
+  # 每个指标族标签组合的上限；Histogram 还会展开 bucket/sum/count。
+  max_series_per_metric: 1024
+  # 分组/渠道/账号精细计数的稳定 ID 白名单；其他 ID 统一归为 other。
+  id_allowlist: []
+  sample_interval_seconds: 5
+  cluster_snapshots_enabled: true
+  cluster_interval_seconds: 30
+  # Redis 是生产硬依赖时保持 true；仅在确认降级策略允许时改为 false。
+  redis_required: true
+
+# =============================================================================
 # Ops Monitoring (Optional)
 # 运维监控 (可选)
 # =============================================================================

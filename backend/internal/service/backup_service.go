@@ -776,6 +776,9 @@ func (s *BackupService) StartBackup(ctx context.Context, triggeredBy string, exp
 
 // executeBackup 后台执行备份（独立于 HTTP context）
 func (s *BackupService) executeBackup(record *BackupRecord, objectStore BackupObjectStore, s3Cfg *BackupS3Config) {
+	finishObservation := observeBackgroundJob("backup")
+	observedSuccess := false
+	defer func() { finishObservation(observedSuccess) }()
 	ctx, cancel := context.WithTimeout(s.bgCtx, 30*time.Minute)
 	defer cancel()
 
@@ -812,6 +815,8 @@ func (s *BackupService) executeBackup(record *BackupRecord, objectStore BackupOb
 	record.FinishedAt = time.Now().Format(time.RFC3339)
 	if err := s.saveRecord(context.Background(), record); err != nil {
 		logger.LegacyPrintf("service.backup", "[Backup] 保存备份记录失败: %v", err)
+	} else {
+		observedSuccess = true
 	}
 }
 

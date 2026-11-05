@@ -1,0 +1,28 @@
+# Merge with the EXISTING business compose and its original project/env.
+# This never declares or replaces business volumes. Requires newly built app image.
+services:
+  sub2api:
+    environment:
+      METRICS_ENABLED: "true"
+      METRICS_LISTEN_ADDRESS: "0.0.0.0:9091"
+      METRICS_ID_ALLOWLIST: ${METRICS_ID_ALLOWLIST:-}
+      METRICS_MAX_SERIES_PER_METRIC: ${METRICS_MAX_SERIES_PER_METRIC:-1024}
+      METRICS_SAMPLE_INTERVAL_SECONDS: ${METRICS_SAMPLE_INTERVAL_SECONDS:-5}
+      METRICS_CLUSTER_SNAPSHOTS_ENABLED: ${METRICS_CLUSTER_SNAPSHOTS_ENABLED:-true}
+      METRICS_CLUSTER_INTERVAL_SECONDS: ${METRICS_CLUSTER_INTERVAL_SECONDS:-30}
+      METRICS_REDIS_REQUIRED: ${METRICS_REDIS_REQUIRED:-true}
+    networks:
+      monitoring:
+        aliases: [sub2api]
+  postgres:
+    networks:
+      monitoring:
+        aliases: [postgres]
+  redis:
+    networks:
+      monitoring:
+        aliases: [redis]
+networks:
+  monitoring:
+    external: true
+    name: ${MONITORING_NETWORK:-sub2api-monitoring}

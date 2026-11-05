@@ -566,6 +566,7 @@ func (s *GatewayService) handleStreamingResponseAnthropicAPIKeyPassthrough(
 					resetKeepaliveTimer()
 					inPartialEvent = false
 				} else {
+					gatewayOutputLine(c, line)
 					inPartialEvent = true
 				}
 			}

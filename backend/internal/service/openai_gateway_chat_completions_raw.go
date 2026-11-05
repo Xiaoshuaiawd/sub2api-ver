@@ -334,6 +334,7 @@ func (s *OpenAIGatewayService) streamRawChatCompletions(
 					)
 					return
 				}
+				gatewayOutputLine(c, pending)
 			}
 			pendingLines = pendingLines[:0]
 			clientOutputStarted = true
@@ -344,6 +345,9 @@ func (s *OpenAIGatewayService) streamRawChatCompletions(
 				zap.Error(werr),
 				zap.String("request_id", requestID),
 			)
+		}
+		if !clientDisconnected {
+			gatewayOutputLine(c, line)
 		}
 	}
 

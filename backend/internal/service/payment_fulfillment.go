@@ -16,6 +16,7 @@ import (
 	dbent "github.com/Wei-Shaw/sub2api/ent"
 	"github.com/Wei-Shaw/sub2api/ent/paymentauditlog"
 	"github.com/Wei-Shaw/sub2api/ent/paymentorder"
+	"github.com/Wei-Shaw/sub2api/internal/observability"
 	"github.com/Wei-Shaw/sub2api/internal/payment"
 	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
 )
@@ -36,9 +37,22 @@ type paymentFulfillmentLease struct {
 
 // --- Payment Notification & Fulfillment ---
 
-func (s *PaymentService) HandlePaymentNotification(ctx context.Context, n *payment.PaymentNotification, pk string) error {
+func (s *PaymentService) HandlePaymentNotification(ctx context.Context, n *payment.PaymentNotification, pk string) (returnedErr error) {
 	if n.Status != payment.NotificationStatusSuccess {
 		return nil
+	}
+	if observability.Active() {
+		defer func() {
+			recovered := recover()
+			result := "success"
+			if returnedErr != nil || recovered != nil {
+				result = "failed"
+			}
+			observability.Add("sub2api_payment_webhooks_total", 1, pk, result)
+			if recovered != nil {
+				panic(recovered)
+			}
+		}()
 	}
 	// Look up order by out_trade_no (the external order ID we sent to the provider)
 	order, err := s.entClient.PaymentOrder.Query().Where(paymentorder.OutTradeNo(n.OrderID)).Only(ctx)
@@ -246,6 +260,7 @@ func (s *PaymentService) ExecuteBalanceFulfillment(ctx context.Context, oid int6
 		return nil
 	}
 	if err := s.doBalance(ctx, o, lease); err != nil {
+		observability.Add("sub2api_payment_fulfillments_total", 1, o.OrderType, "failed")
 		s.markFailed(ctx, oid, lease, err)
 		return err
 	}
@@ -426,6 +441,7 @@ func (s *PaymentService) markCompleted(ctx context.Context, o *dbent.PaymentOrde
 		})
 		s.dispatchPaymentFulfillmentNotification(o, auditAction)
 	}
+	observability.Add("sub2api_payment_fulfillments_total", 1, o.OrderType, "completed")
 	return nil
 }
 
@@ -541,6 +557,7 @@ func (s *PaymentService) ExecuteSubscriptionFulfillment(ctx context.Context, oid
 		return nil
 	}
 	if err := s.doSub(ctx, o, lease); err != nil {
+		observability.Add("sub2api_payment_fulfillments_total", 1, o.OrderType, "failed")
 		s.markFailed(ctx, oid, lease, err)
 		return err
 	}

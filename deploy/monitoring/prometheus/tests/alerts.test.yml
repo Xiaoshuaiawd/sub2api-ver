@@ -1,0 +1,259 @@
+rule_files:
+  - ../rules/recording.yml
+  - ../rules/alerts.yml
+evaluation_interval: 30s
+tests:
+  - name: amplification_uses_semantic_ws_and_http_attempts
+    interval: 1m
+    input_series:
+      - series: 'sub2api_gateway_requests_total{cluster="production",endpoint="responses",transport="websocket",outcome="success"}'
+        values: '0+1x10'
+      - series: 'sub2api_upstream_forward_results_total{cluster="production",endpoint="responses",outcome="success"}'
+        values: '0+1x10'
+      - series: 'sub2api_upstream_forward_results_total{cluster="production",endpoint="responses",outcome="upstream_error"}'
+        values: '0+1x10'
+      - series: 'sub2api_upstream_attempts_total{cluster="production",endpoint="other",outcome="http_success"}'
+        values: '0+100x10'
+    promql_expr_test:
+      - expr: sub2api:gateway_attempt_amplification:rate5m
+        eval_time: 5m
+        exp_samples:
+          - labels: 'sub2api:gateway_attempt_amplification:rate5m{cluster="production"}'
+            value: 2
+  - name: high_volume_errors
+    interval: 30s
+    input_series:
+      - series: 'sub2api_gateway_requests_total{cluster="production",endpoint="chat_completions",outcome="success"}'
+        values: '0+180x40'
+      - series: 'sub2api_gateway_requests_total{cluster="production",endpoint="chat_completions",outcome="upstream_error"}'
+        values: '0+20x40'
+    alert_rule_test:
+      - eval_time: 12m
+        alertname: GatewayHighErrorRate
+        exp_alerts:
+          - exp_labels: {cluster: production, severity: critical}
+            exp_annotations:
+              summary: "五分钟至少100个有效请求且错误率超过5%"
+              runbook_url: "docs/observability/runbooks/alerts.md#gatewayhigherrorrate"
+  - name: low_volume_errors_suppressed
+    interval: 30s
+    input_series:
+      - series: 'sub2api_gateway_requests_total{cluster="production",endpoint="chat_completions",outcome="success"}'
+        values: '0+0x40'
+      - series: 'sub2api_gateway_requests_total{cluster="production",endpoint="chat_completions",outcome="upstream_error"}'
+        values: '0+1x40'
+    alert_rule_test:
+      - eval_time: 12m
+        alertname: GatewayHighErrorRate
+        exp_alerts: []
+  - name: zero_traffic_no_error_alert
+    interval: 30s
+    input_series:
+      - series: 'sub2api_gateway_requests_total{cluster="production",endpoint="chat_completions",outcome="success"}'
+        values: '0+0x40'
+      - series: 'sub2api_gateway_requests_total{cluster="production",endpoint="chat_completions",outcome="upstream_error"}'
+        values: '0+0x40'
+    alert_rule_test:
+      - eval_time: 12m
+        alertname: GatewayHighErrorRate
+        exp_alerts: []
+  - name: counter_reset_recovers
+    interval: 30s
+    input_series:
+      - series: 'sub2api_gateway_requests_total{cluster="production",endpoint="chat_completions",outcome="success"}'
+        values: '0+180x12 0+180x30'
+      - series: 'sub2api_gateway_requests_total{cluster="production",endpoint="chat_completions",outcome="upstream_error"}'
+        values: '0+20x12 0+20x30'
+    alert_rule_test:
+      - eval_time: 18m
+        alertname: GatewayHighErrorRate
+        exp_alerts:
+          - exp_labels: {cluster: production, severity: critical}
+            exp_annotations:
+              summary: "五分钟至少100个有效请求且错误率超过5%"
+              runbook_url: "docs/observability/runbooks/alerts.md#gatewayhigherrorrate"
+  - name: transient_down_suppressed
+    interval: 30s
+    input_series:
+      - series: 'up{job="sub2api",instance="app:9091",cluster="production"}'
+        values: '1 0 0 1+0x10'
+    alert_rule_test:
+      - eval_time: 3m
+        alertname: Sub2APITargetDown
+        exp_alerts: []
+  - name: down_recovers
+    interval: 30s
+    input_series:
+      - series: 'up{job="sub2api",instance="app:9091",cluster="production"}'
+        values: '0+0x6 1+0x10'
+    alert_rule_test:
+      - eval_time: 5m
+        alertname: Sub2APITargetDown
+        exp_alerts: []
+  - name: healthy_no_error_series
+    interval: 30s
+    input_series:
+      - series: 'sub2api_gateway_requests_total{cluster="production",endpoint="chat_completions",outcome="success"}'
+        values: '0+200x40'
+    alert_rule_test:
+      - eval_time: 12m
+        alertname: GatewayHighErrorRate
+        exp_alerts: []
+  - name: cold_start_and_no_data_are_not_healthy_ratio
+    interval: 30s
+    input_series:
+      - series: 'sub2api_gateway_requests_total{cluster="cold",outcome="success"}'
+        values: '0+0x20'
+    promql_expr_test:
+      - expr: 'sub2api:gateway_error_ratio:rate5m'
+        eval_time: 5m
+        exp_samples: []
+      - expr: 'sub2api:gateway_attempt_amplification:rate5m'
+        eval_time: 5m
+        exp_samples: []
+  - name: missing_target_detected
+    interval: 30s
+    input_series: []
+    alert_rule_test:
+      - eval_time: 3m
+        alertname: Sub2APITargetMissing
+        exp_alerts:
+          - exp_labels: {job: sub2api, severity: critical}
+            exp_annotations:
+              summary: "应用 target 清单为空或未加载"
+              runbook_url: "docs/observability/runbooks/alerts.md#sub2apitargetmissing"
+  - name: billing_drop_is_real_event
+    interval: 30s
+    input_series:
+      - series: 'sub2api_usage_tasks_dropped_total{cluster="production",reason="queue_full"}'
+        values: '0+0x3 1+0x6'
+    alert_rule_test:
+      - eval_time: 3m
+        alertname: BillingTasksDropped
+        exp_alerts:
+          - exp_labels: {cluster: production, severity: critical}
+            exp_annotations:
+              summary: "用量计费任务被丢弃；排查队列和停机顺序"
+              runbook_url: "docs/observability/runbooks/alerts.md#billingtasksdropped"
+  - name: stale_payment_snapshot_is_not_current_inventory
+    interval: 30s
+    input_series:
+      - series: 'sub2api_payment_oldest_unfulfilled_seconds{cluster="production",instance="app"}'
+        values: '900+0x20'
+      - series: 'sub2api_cluster_snapshot_last_success_timestamp_seconds{cluster="production",instance="app",component="payments"}'
+        values: '0+0x20'
+    alert_rule_test:
+      - eval_time: 8m
+        alertname: BillingUnfulfilledPayments
+        exp_alerts: []
+  - name: fast_burn
+    interval: 1m
+    input_series:
+      - series: 'sub2api_gateway_requests_total{cluster="production",endpoint="chat_completions",outcome="success"}'
+        values: '0+98x400'
+      - series: 'sub2api_gateway_requests_total{cluster="production",endpoint="chat_completions",outcome="upstream_error"}'
+        values: '0+2x400'
+    alert_rule_test:
+      - eval_time: 65m
+        alertname: GatewaySLOBurnFast
+        exp_alerts:
+          - exp_labels: {cluster: production, severity: critical}
+            exp_annotations:
+              summary: "文本可用性错误预算快速消耗（99.9%候选目标，5m/1h）"
+              runbook_url: "docs/observability/runbooks/alerts.md#gatewaysloburnfast"
+  - name: slow_burn
+    interval: 1m
+    input_series:
+      - series: 'sub2api_gateway_requests_total{cluster="production",endpoint="chat_completions",outcome="success"}'
+        values: '0+99x400'
+      - series: 'sub2api_gateway_requests_total{cluster="production",endpoint="chat_completions",outcome="upstream_error"}'
+        values: '0+1x400'
+    alert_rule_test:
+      - eval_time: 365m
+        alertname: GatewaySLOBurnSlow
+        exp_alerts:
+          - exp_labels: {cluster: production, severity: warning}
+            exp_annotations:
+              summary: "文本可用性错误预算快速消耗（99.9%候选目标，30m/6h）"
+              runbook_url: "docs/observability/runbooks/alerts.md#gatewaysloburnslow"
+  - name: low_volume_burn_suppressed
+    interval: 1m
+    input_series:
+      - series: 'sub2api_gateway_requests_total{cluster="production",endpoint="chat_completions",outcome="upstream_error"}'
+        values: '0+1x400'
+    alert_rule_test:
+      - eval_time: 365m
+        alertname: GatewaySLOBurnFast
+        exp_alerts: []
+      - eval_time: 365m
+        alertname: GatewaySLOBurnSlow
+        exp_alerts: []
+  - name: good_only_traffic_has_zero_ratio_not_missing
+    interval: 1m
+    input_series:
+      - series: 'sub2api_gateway_requests_total{cluster="good",endpoint="chat_completions",outcome="success"}'
+        values: '0+100x400'
+      - series: 'sub2api_upstream_channel_forward_results_total{cluster="good",channel_id="other",outcome="success"}'
+        values: '0+100x400'
+    promql_expr_test:
+      - expr: 'sub2api:gateway_error_ratio:rate5m'
+        eval_time: 365m
+        exp_samples:
+          - labels: '{__name__="sub2api:gateway_error_ratio:rate5m",cluster="good"}'
+            value: 0
+      - expr: 'sub2api:gateway_error_ratio:rate1h'
+        eval_time: 365m
+        exp_samples:
+          - labels: '{__name__="sub2api:gateway_error_ratio:rate1h",cluster="good"}'
+            value: 0
+      - expr: 'sub2api:gateway_error_ratio:rate30m'
+        eval_time: 365m
+        exp_samples:
+          - labels: '{__name__="sub2api:gateway_error_ratio:rate30m",cluster="good"}'
+            value: 0
+      - expr: 'sub2api:gateway_error_ratio:rate6h'
+        eval_time: 365m
+        exp_samples:
+          - labels: '{__name__="sub2api:gateway_error_ratio:rate6h",cluster="good"}'
+            value: 0
+      - expr: 'sub2api:channel_forward_error_ratio:rate5m'
+        eval_time: 365m
+        exp_samples:
+          - labels: '{__name__="sub2api:channel_forward_error_ratio:rate5m",channel_id="other",cluster="good"}'
+            value: 0
+  - name: missing_and_idle_channel_are_not_healthy
+    interval: 1m
+    input_series:
+      - series: 'sub2api_upstream_channel_forward_results_total{cluster="idle",channel_id="other",outcome="success"}'
+        values: '0+0x20'
+    promql_expr_test:
+      - expr: 'sub2api:channel_forward_error_ratio:rate5m'
+        eval_time: 10m
+        exp_samples: []
+      - expr: 'sub2api:gateway_error_ratio:rate5m'
+        eval_time: 10m
+        exp_samples: []
+  - name: gemini_errors_enter_text_slo
+    interval: 30s
+    input_series:
+      - series: 'sub2api_gateway_requests_total{cluster="production",endpoint="generate_content",platform="gemini",outcome="success"}'
+        values: '0+180x40'
+      - series: 'sub2api_gateway_requests_total{cluster="production",endpoint="generate_content",platform="gemini",outcome="upstream_error"}'
+        values: '0+20x40'
+    alert_rule_test:
+      - eval_time: 12m
+        alertname: GatewayHighErrorRate
+        exp_alerts:
+          - exp_labels: {cluster: production, severity: critical}
+            exp_annotations:
+              summary: "五分钟至少100个有效请求且错误率超过5%"
+              runbook_url: "docs/observability/runbooks/alerts.md#gatewayhigherrorrate"
+  - name: normal_value_normalization_does_not_page
+    interval: 30s
+    input_series:
+      - series: 'sub2api_metrics_label_overflow_total{cluster="production",metric="custom_provider",reason="value"}'
+        values: '0+100x20'
+    alert_rule_test:
+      - eval_time: 5m
+        alertname: MetricsLabelOverflow
+        exp_alerts: []

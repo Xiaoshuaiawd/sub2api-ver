@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/Wei-Shaw/sub2api/internal/observability"
 	"io"
 	"log/slog"
 	"net/http"
@@ -271,7 +272,22 @@ func (r *pluginRuntime) kill() {
 	}
 }
 
-func (r *pluginRuntime) roundTrip(ctx context.Context, request *http.Request, proxyURL string, account *Account) (*http.Response, error) {
+func (r *pluginRuntime) roundTrip(ctx context.Context, request *http.Request, proxyURL string, account *Account) (response *http.Response, returnedErr error) {
+	if observability.Active() {
+		started := time.Now()
+		defer func() {
+			recovered := recover()
+			result := "success"
+			if returnedErr != nil || recovered != nil {
+				result = "failed"
+			}
+			observability.Add("sub2api_plugin_rpc_total", 1, result)
+			observability.Observe("sub2api_plugin_rpc_duration_seconds", time.Since(started).Seconds())
+			if recovered != nil {
+				panic(recovered)
+			}
+		}()
+	}
 	if request == nil || request.URL == nil || account == nil {
 		return nil, errors.New("插件出站请求参数不完整")
 	}

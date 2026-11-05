@@ -41,7 +41,14 @@ func WithForwardGeminiSession(groupID int64, sessionHash string) ForwardGeminiOp
 	}
 }
 
-func (s *AntigravityGatewayService) ForwardGemini(ctx context.Context, c *gin.Context, account *Account, originalModel string, action string, stream bool, body []byte, isStickySession bool, options ...ForwardGeminiOption) (*ForwardResult, error) {
+func (s *AntigravityGatewayService) ForwardGemini(ctx context.Context, c *gin.Context, account *Account, originalModel string, action string, stream bool, body []byte, isStickySession bool, options ...ForwardGeminiOption) (monitoredResult *ForwardResult, monitoredErr error) {
+	beginGatewayForward(c, account)
+	defer func() {
+		observeGatewayForward(c, account, monitoredErr, monitoredResult != nil, monitoredResult != nil && monitoredResult.ClientDisconnect)
+		if monitoredResult != nil {
+			observeGatewayUsage(c, monitoredResult.Usage.InputTokens, monitoredResult.Usage.OutputTokens, monitoredResult.Usage.CacheReadInputTokens, monitoredResult.Usage.CacheCreationInputTokens)
+		}
+	}()
 	beginUpstreamResponseModelObservation(c)
 	startTime := time.Now()
 	forwardOpts := forwardGeminiOptions{}

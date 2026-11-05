@@ -70,7 +70,14 @@ func (s *OpenAIGatewayService) forwardAsChatCompletions(
 	promptCacheKey string,
 	defaultMappedModel string,
 	compatPromptCacheTenantIsolated bool,
-) (*OpenAIForwardResult, error) {
+) (monitoredResult *OpenAIForwardResult, monitoredErr error) {
+	beginGatewayForward(c, account)
+	defer func() {
+		observeGatewayForward(c, account, monitoredErr, monitoredResult != nil && monitoredResult.SucceededForScheduling(), monitoredResult != nil && monitoredResult.ClientDisconnect)
+		if monitoredResult != nil {
+			observeGatewayUsage(c, monitoredResult.Usage.InputTokens, monitoredResult.Usage.OutputTokens, monitoredResult.Usage.CacheReadInputTokens, monitoredResult.Usage.CacheCreationInputTokens)
+		}
+	}()
 	rememberOpenCodeInboundBody(c, body)
 	beginUpstreamResponseModelObservation(c)
 	ClearActualOpenAIUpstreamEndpoint(c)
@@ -875,6 +882,8 @@ func (s *OpenAIGatewayService) handleChatStreamingResponse(
 								zap.String("request_id", requestID),
 							)
 							break
+						} else {
+							gatewayOutputFrame(c, pending)
 						}
 					}
 					pendingSSE = pendingSSE[:0]
@@ -889,6 +898,8 @@ func (s *OpenAIGatewayService) handleChatStreamingResponse(
 						zap.String("request_id", requestID),
 					)
 					break
+				} else {
+					gatewayOutputFrame(c, sse)
 				}
 			}
 		}
@@ -928,6 +939,8 @@ func (s *OpenAIGatewayService) handleChatStreamingResponse(
 								zap.String("request_id", requestID),
 							)
 							break
+						} else {
+							gatewayOutputFrame(c, pending)
 						}
 					}
 					pendingSSE = pendingSSE[:0]
@@ -942,6 +955,8 @@ func (s *OpenAIGatewayService) handleChatStreamingResponse(
 						zap.String("request_id", requestID),
 					)
 					break
+				} else {
+					gatewayOutputFrame(c, sse)
 				}
 			}
 		}
@@ -958,6 +973,8 @@ func (s *OpenAIGatewayService) handleChatStreamingResponse(
 							zap.String("request_id", requestID),
 						)
 						break
+					} else {
+						gatewayOutputFrame(c, pending)
 					}
 				}
 				pendingSSE = pendingSSE[:0]

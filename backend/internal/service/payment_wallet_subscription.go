@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"math"
@@ -13,6 +14,7 @@ import (
 	dbent "github.com/Wei-Shaw/sub2api/ent"
 	"github.com/Wei-Shaw/sub2api/ent/paymentorder"
 	dbuser "github.com/Wei-Shaw/sub2api/ent/user"
+	"github.com/Wei-Shaw/sub2api/internal/observability"
 	"github.com/Wei-Shaw/sub2api/internal/payment"
 	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
 	"github.com/google/uuid"
@@ -41,6 +43,7 @@ func (s *PaymentService) existingWalletSubscriptionOrder(ctx context.Context, cl
 	if order.Status != OrderStatusCompleted {
 		return nil, infraerrors.Conflict("WALLET_PURCHASE_IN_PROGRESS", "wallet purchase is being processed")
 	}
+	observability.Add("sub2api_wallet_purchases_total", 1, "replayed")
 	return walletSubscriptionResponse(order), nil
 }
 
@@ -54,7 +57,22 @@ func walletSubscriptionResponse(order *dbent.PaymentOrder) *CreateOrderResponse 
 
 // A wallet purchase has no external provider callback. Balance, receipt, and
 // subscription entitlement therefore commit together in one transaction.
-func (s *PaymentService) createWalletSubscriptionOrder(ctx context.Context, req CreateOrderRequest, cfg *PaymentConfig) (*CreateOrderResponse, error) {
+func (s *PaymentService) createWalletSubscriptionOrder(ctx context.Context, req CreateOrderRequest, cfg *PaymentConfig) (response *CreateOrderResponse, returnedErr error) {
+	if observability.Active() {
+		defer func() {
+			recovered := recover()
+			if returnedErr != nil || recovered != nil {
+				result := "failed"
+				if errors.Is(returnedErr, ErrInsufficientBalance) {
+					result = "insufficient"
+				}
+				observability.Add("sub2api_wallet_purchases_total", 1, result)
+			}
+			if recovered != nil {
+				panic(recovered)
+			}
+		}()
+	}
 	if req.OrderType != payment.OrderTypeSubscription {
 		return nil, infraerrors.BadRequest("INVALID_ORDER_TYPE", "wallet can only purchase a subscription")
 	}
@@ -164,6 +182,9 @@ func (s *PaymentService) createWalletSubscriptionOrder(ctx context.Context, req 
 	if err := tx.Commit(); err != nil {
 		return nil, fmt.Errorf("commit wallet purchase: %w", err)
 	}
+	observability.Add("sub2api_wallet_purchases_total", 1, "committed")
+	observability.Add("sub2api_payment_orders_total", 1, "subscription", "wallet", "completed")
+	observability.Add("sub2api_payment_fulfillments_total", 1, "subscription", "completed")
 	if err := s.invalidatePaymentSubscriptionGroupCaches(req.UserID, groupIDs); err != nil {
 		slog.Warn("wallet purchase subscription cache invalidation failed", "order_id", order.ID, "error", err)
 	}

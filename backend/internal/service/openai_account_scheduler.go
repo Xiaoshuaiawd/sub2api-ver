@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"github.com/Wei-Shaw/sub2api/internal/observability"
 	"hash/fnv"
 	"log/slog"
 	"math"
@@ -383,10 +384,22 @@ func (s *defaultOpenAIAccountScheduler) Select(
 	ctx context.Context,
 	req OpenAIAccountScheduleRequest,
 ) (selection *AccountSelectionResult, decision OpenAIAccountScheduleDecision, err error) {
+	start := time.Now()
 	if s != nil && s.service != nil && s.service.openAIGroupRequiresPrivacySet(ctx, req.GroupID) {
 		req.RequirePrivacySet = true
 	}
-	start := time.Now()
+	defer func() {
+		outcome := "unavailable"
+		switch {
+		case ctx.Err() == context.Canceled:
+			outcome = "client_cancel"
+		case err != nil:
+			outcome = "error"
+		case selection != nil:
+			outcome = "selected"
+		}
+		observability.Observe("sub2api_scheduler_selection_duration_seconds", time.Since(start).Seconds(), observability.GatewayPlatform(req.Platform), outcome)
+	}()
 	// 命名返回值保证 defer 写入的耗时同时返回给调用方。
 	defer func() {
 		decision.LatencyMs = time.Since(start).Milliseconds()

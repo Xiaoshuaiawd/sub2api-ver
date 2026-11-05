@@ -1127,6 +1127,9 @@ func (s *GatewayService) handleStreamingResponse(ctx context.Context, resp *http
 							// 否则会漏计当前事件携带的 usage 导致少计费。后续写入由
 							// clientDisconnected 守卫跳过。
 						} else {
+							for _, semanticLine := range strings.Split(block, "\n") {
+								gatewayOutputLine(c, semanticLine)
+							}
 							flusher.Flush()
 							lastDataAt = time.Now()
 							resetKeepaliveTimer()

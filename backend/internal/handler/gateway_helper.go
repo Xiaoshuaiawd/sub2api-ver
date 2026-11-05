@@ -3,7 +3,9 @@ package handler
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"github.com/Wei-Shaw/sub2api/internal/observability"
 	"math/rand/v2"
 	"net/http"
 	"strings"
@@ -358,9 +360,18 @@ func (h *ConcurrencyHelper) waitForSlotWithPing(c *gin.Context, slotType string,
 }
 
 // waitForSlotWithPingTimeout waits for a concurrency slot with a custom timeout.
-func (h *ConcurrencyHelper) waitForSlotWithPingTimeout(c *gin.Context, slotType string, id int64, maxConcurrency int, timeout time.Duration, isStream bool, streamStarted *bool, tryImmediate bool) (func(), error) {
+func (h *ConcurrencyHelper) waitForSlotWithPingTimeout(c *gin.Context, slotType string, id int64, maxConcurrency int, timeout time.Duration, isStream bool, streamStarted *bool, tryImmediate bool) (monitoredRelease func(), monitoredErr error) {
 	ctx, cancel := context.WithTimeout(c.Request.Context(), timeout)
 	defer cancel()
+	startedObservation := time.Now()
+	defer func() {
+		outcome := observability.ConcurrencyOutcome(ctx, monitoredErr, monitoredRelease != nil)
+		var concurrencyErr *ConcurrencyError
+		if errors.As(monitoredErr, &concurrencyErr) && concurrencyErr.IsTimeout {
+			outcome = "timeout"
+		}
+		observability.ObserveQueueWait(ctx, slotType, startedObservation, outcome)
+	}()
 
 	acquireSlot := func() (*service.AcquireResult, error) {
 		if slotType == "user" {

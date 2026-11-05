@@ -864,6 +864,7 @@ func (s *TokenRefreshService) refreshWithRetryWithRateGate(
 		var err error
 		shortCircuit := false
 		credentialsPersisted := false
+		var finishLegacyObservation func(bool)
 
 		// 优先使用统一 API（带分布式锁 + DB 重读保护）
 		if s.refreshAPI != nil && executor != nil {
@@ -899,6 +900,7 @@ func (s *TokenRefreshService) refreshWithRetryWithRateGate(
 				releaseRate, err = acquireRate(attemptCtx)
 			}
 			if err == nil {
+				finishLegacyObservation = observeBackgroundJob("oauth_refresh")
 				newCredentials, err = refresher.Refresh(attemptCtx, account)
 			}
 			if releaseRate != nil {
@@ -928,6 +930,9 @@ func (s *TokenRefreshService) refreshWithRetryWithRateGate(
 			if credentialsPersisted {
 				s.postRefreshStateSyncWithCleanup(ctx, account)
 			}
+		}
+		if finishLegacyObservation != nil {
+			finishLegacyObservation(err == nil && credentialsPersisted)
 		}
 		if shortCircuit {
 			return err

@@ -65,7 +65,20 @@ const DefaultUpstreamResponseReadMaxBytes int64 = 128 * 1024 * 1024
 // 可通过 gateway.models_list_read_max_bytes 配置项覆盖。
 const DefaultModelsListReadMaxBytes int64 = 8 * 1024 * 1024
 
+type MetricsConfig struct {
+	ClusterSnapshotsEnabled bool     `mapstructure:"cluster_snapshots_enabled"`
+	RedisRequired           bool     `mapstructure:"redis_required"`
+	SampleIntervalSeconds   int      `mapstructure:"sample_interval_seconds"`
+	ClusterIntervalSeconds  int      `mapstructure:"cluster_interval_seconds"`
+	Enabled                 bool     `mapstructure:"enabled"`
+	ListenAddress           string   `mapstructure:"listen_address"`
+	BearerTokenFile         string   `mapstructure:"bearer_token_file"`
+	MaxSeriesPerMetric      int      `mapstructure:"max_series_per_metric"`
+	IDAllowlist             []string `mapstructure:"id_allowlist"`
+}
+
 type Config struct {
+	Metrics                 MetricsConfig                 `mapstructure:"metrics"`
 	Server                  ServerConfig                  `mapstructure:"server"`
 	Log                     LogConfig                     `mapstructure:"log"`
 	CORS                    CORSConfig                    `mapstructure:"cors"`
@@ -2032,6 +2045,15 @@ func configureConfigSource(setConfigFile, addConfigPath func(string)) {
 }
 
 func setDefaults() {
+	viper.SetDefault("metrics.cluster_snapshots_enabled", true)
+	viper.SetDefault("metrics.redis_required", true)
+	viper.SetDefault("metrics.sample_interval_seconds", 5)
+	viper.SetDefault("metrics.cluster_interval_seconds", 30)
+	viper.SetDefault("metrics.enabled", false)
+	viper.SetDefault("metrics.listen_address", "127.0.0.1:9091")
+	viper.SetDefault("metrics.bearer_token_file", "")
+	viper.SetDefault("metrics.max_series_per_metric", 1024)
+	viper.SetDefault("metrics.id_allowlist", []string{})
 	viper.SetDefault("run_mode", RunModeStandard)
 	viper.SetDefault("simple_mode.auto_create_default_groups", true)
 	viper.SetDefault("simple_mode_key_rate_limit_enabled", false)

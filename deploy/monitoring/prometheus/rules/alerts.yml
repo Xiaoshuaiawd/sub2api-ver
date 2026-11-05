@@ -1,0 +1,247 @@
+groups:
+  - name: sub2api-alerts
+    rules:
+      - alert: Sub2APITargetDown
+        expr: up{job="sub2api"} == 0
+        for: 2m
+        labels:
+          severity: critical
+        annotations:
+          summary: "应用抓取失败；检查进程、网络和 listener"
+          runbook_url: "docs/observability/runbooks/alerts.md#sub2apitargetdown"
+      - alert: Sub2APITargetMissing
+        expr: absent(up{job="sub2api"})
+        for: 2m
+        labels:
+          severity: critical
+        annotations:
+          summary: "应用 target 清单为空或未加载"
+          runbook_url: "docs/observability/runbooks/alerts.md#sub2apitargetmissing"
+      - alert: GatewayMetricMissing
+        expr: up{job="sub2api"} == 1 unless on(job,instance) sub2api_build_info
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "抓取成功但缺少应用 build 指标"
+          runbook_url: "docs/observability/runbooks/alerts.md#gatewaymetricmissing"
+      - alert: GatewayHighErrorRate
+        expr: sub2api:gateway_error_ratio:rate5m > 0.05 and on(cluster) (sub2api:gateway_eligible:rate5m * 300 >= 100)
+        for: 5m
+        labels:
+          severity: critical
+        annotations:
+          summary: "五分钟至少100个有效请求且错误率超过5%"
+          runbook_url: "docs/observability/runbooks/alerts.md#gatewayhigherrorrate"
+      - alert: GatewayNoTraffic
+        expr: sum by(cluster) (increase(sub2api_gateway_requests_total[15m])) == 0
+        for: 15m
+        labels:
+          severity: info
+        annotations:
+          summary: "无流量；核对预期时段和入口，不代表服务健康"
+          runbook_url: "docs/observability/runbooks/alerts.md#gatewaynotraffic"
+      - alert: PostgresUnavailable
+        expr: pg_up == 0
+        for: 2m
+        labels:
+          severity: critical
+        annotations:
+          summary: "PostgreSQL exporter 无法连接数据库"
+          runbook_url: "docs/observability/runbooks/alerts.md#postgresunavailable"
+      - alert: RedisUnavailable
+        expr: redis_up == 0
+        for: 2m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Redis exporter 无法连接 Redis"
+          runbook_url: "docs/observability/runbooks/alerts.md#redisunavailable"
+      - alert: ExporterDown
+        expr: up{job=~"postgres|redis|node|cadvisor|blackbox"} == 0
+        for: 3m
+        labels:
+          severity: warning
+        annotations:
+          summary: "基础设施 exporter 抓取失败"
+          runbook_url: "docs/observability/runbooks/alerts.md#exporterdown"
+      - alert: ReadinessProbeFailed
+        expr: probe_success{job="blackbox"} == 0
+        for: 2m
+        labels:
+          severity: critical
+        annotations:
+          summary: "就绪探测失败；检查依赖和 draining 状态"
+          runbook_url: "docs/observability/runbooks/alerts.md#readinessprobefailed"
+      - alert: RedisEvictions
+        expr: increase(redis_evicted_keys_total[5m]) > 0
+        for: 0m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Redis 正在淘汰 key，检查内存与协调 key"
+          runbook_url: "docs/observability/runbooks/alerts.md#redisevictions"
+      - alert: RedisMemoryPressure
+        expr: redis_memory_used_bytes / redis_memory_max_bytes > 0.9 and redis_memory_max_bytes > 0
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Redis 有限内存使用超过90%"
+          runbook_url: "docs/observability/runbooks/alerts.md#redismemorypressure"
+      - alert: HostDiskSpaceLow
+        expr: node_filesystem_avail_bytes{fstype!~"tmpfs|overlay|squashfs"} / node_filesystem_size_bytes < 0.1 and node_filesystem_readonly == 0
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "主机文件系统可用空间不足10%"
+          runbook_url: "docs/observability/runbooks/alerts.md#hostdiskspacelow"
+      - alert: PrometheusRuleFailures
+        expr: increase(prometheus_rule_evaluation_failures_total[5m]) > 0
+        for: 0m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Prometheus 规则执行失败"
+          runbook_url: "docs/observability/runbooks/alerts.md#prometheusrulefailures"
+      - alert: PrometheusSeriesBudget
+        expr: prometheus_tsdb_head_series > 100000
+        for: 15m
+        labels:
+          severity: warning
+        annotations:
+          summary: "活跃序列超过审查线"
+          runbook_url: "docs/observability/runbooks/alerts.md#prometheusseriesbudget"
+      - alert: PrometheusScrapeBudget
+        expr: scrape_samples_scraped{job="sub2api"} > 15000
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "应用序列超过目标预算"
+          runbook_url: "docs/observability/runbooks/alerts.md#prometheusscrapebudget"
+      - alert: AlertmanagerNotificationFailures
+        expr: increase(alertmanager_notifications_failed_total[5m]) > 0
+        for: 0m
+        labels:
+          severity: warning
+        annotations:
+          summary: "通知发送失败；默认 null receiver 不会发送"
+          runbook_url: "docs/observability/runbooks/alerts.md#alertmanagernotificationfailures"
+      - alert: MetricsLabelOverflow
+        expr: increase(sub2api_metrics_label_overflow_total{reason="series"}[5m]) > 0
+        for: 0m
+        labels:
+          severity: warning
+        annotations:
+          summary: "指标序列预算耗尽，更新被丢弃"
+          runbook_url: "docs/observability/runbooks/alerts.md#metricslabeloverflow"
+      - alert: BillingTasksDropped
+        expr: sum by(cluster) (increase(sub2api_usage_tasks_dropped_total[5m])) > 0
+        for: 0m
+        labels:
+          severity: critical
+        annotations:
+          summary: "用量计费任务被丢弃；排查队列和停机顺序"
+          runbook_url: "docs/observability/runbooks/alerts.md#billingtasksdropped"
+      - alert: BillingSettlementFailures
+        expr: sum by(cluster) (increase(sub2api_billing_settlements_total{result="failed"}[5m])) > 0
+        for: 0m
+        labels:
+          severity: critical
+        annotations:
+          summary: "真实结算提交失败；检查数据库与幂等键"
+          runbook_url: "docs/observability/runbooks/alerts.md#billingsettlementfailures"
+      - alert: BillingQueuePressure
+        expr: sub2api_usage_queue_depth / sub2api_usage_queue_capacity > 0.8 and sub2api_usage_queue_capacity > 0
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "用量队列超过80%容量"
+          runbook_url: "docs/observability/runbooks/alerts.md#billingqueuepressure"
+      - alert: BillingUnfulfilledPayments
+        expr: max by(cluster) (sub2api_payment_oldest_unfulfilled_seconds and on(cluster,instance) (time()-sub2api_cluster_snapshot_last_success_timestamp_seconds{component="payments"} < 120)) > 120
+        for: 2m
+        labels:
+          severity: critical
+        annotations:
+          summary: "已付款订单超过120秒未交付"
+          runbook_url: "docs/observability/runbooks/alerts.md#billingunfulfilledpayments"
+      - alert: ClusterSnapshotStale
+        expr: time() - sub2api_cluster_snapshot_last_success_timestamp_seconds > 120
+        for: 2m
+        labels:
+          severity: warning
+        annotations:
+          summary: "共享快照超过120秒未成功更新"
+          runbook_url: "docs/observability/runbooks/alerts.md#clustersnapshotstale"
+      - alert: ClusterSnapshotOwnerMissing
+        expr: max by(cluster) (sub2api_cluster_sampler_owner) == 0
+        for: 3m
+        labels:
+          severity: warning
+        annotations:
+          summary: "共享采样没有 owner；确认是否已启用采样"
+          runbook_url: "docs/observability/runbooks/alerts.md#clustersnapshotownermissing"
+      - alert: AuthInvalidationLag
+        expr: max by(cluster) (sub2api_auth_invalidation_oldest_age_seconds and on(cluster,instance) (time()-sub2api_cluster_snapshot_last_success_timestamp_seconds{component="auth"} < 120)) > 60
+        for: 3m
+        labels:
+          severity: warning
+        annotations:
+          summary: "鉴权失效事件传播积压超过60秒"
+          runbook_url: "docs/observability/runbooks/alerts.md#authinvalidationlag"
+      - alert: ClusterSnapshotMissing
+        expr: 'sub2api_cluster_sampler_owner == 1 unless on(cluster,instance) sub2api_cluster_snapshot_last_success_timestamp_seconds{component="accounts"}'
+        for: 3m
+        labels:
+          severity: warning
+          component: accounts
+        annotations:
+          summary: "共享采样 owner 尚未成功产生此组件快照"
+          runbook_url: "docs/observability/runbooks/alerts.md#clustersnapshotmissing"
+      - alert: ClusterSnapshotMissing
+        expr: 'sub2api_cluster_sampler_owner == 1 unless on(cluster,instance) sub2api_cluster_snapshot_last_success_timestamp_seconds{component="payments"}'
+        for: 3m
+        labels:
+          severity: warning
+          component: payments
+        annotations:
+          summary: "共享采样 owner 尚未成功产生此组件快照"
+          runbook_url: "docs/observability/runbooks/alerts.md#clustersnapshotmissing"
+      - alert: ClusterSnapshotMissing
+        expr: 'sub2api_cluster_sampler_owner == 1 unless on(cluster,instance) sub2api_cluster_snapshot_last_success_timestamp_seconds{component="jobs"}'
+        for: 3m
+        labels:
+          severity: warning
+          component: jobs
+        annotations:
+          summary: "共享采样 owner 尚未成功产生此组件快照"
+          runbook_url: "docs/observability/runbooks/alerts.md#clustersnapshotmissing"
+      - alert: ClusterSnapshotMissing
+        expr: 'sub2api_cluster_sampler_owner == 1 unless on(cluster,instance) sub2api_cluster_snapshot_last_success_timestamp_seconds{component="auth"}'
+        for: 3m
+        labels:
+          severity: warning
+          component: auth
+        annotations:
+          summary: "共享采样 owner 尚未成功产生此组件快照"
+          runbook_url: "docs/observability/runbooks/alerts.md#clustersnapshotmissing"
+      - alert: GatewaySLOBurnFast
+        expr: sub2api:gateway_burn_rate:rate5m > 14.4 and on(cluster) sub2api:gateway_burn_rate:rate1h > 14.4 and on(cluster) (sub2api:gateway_eligible:rate5m * 300 >= 100) and on(cluster) (sub2api:gateway_eligible:rate1h * 3600 >= 1000)
+        for: 2m
+        labels:
+          severity: critical
+        annotations:
+          summary: "文本可用性错误预算快速消耗（99.9%候选目标，5m/1h）"
+          runbook_url: "docs/observability/runbooks/alerts.md#gatewaysloburnfast"
+      - alert: GatewaySLOBurnSlow
+        expr: sub2api:gateway_burn_rate:rate30m > 6 and on(cluster) sub2api:gateway_burn_rate:rate6h > 6 and on(cluster) (sub2api:gateway_eligible:rate30m * 1800 >= 100) and on(cluster) (sub2api:gateway_eligible:rate6h * 21600 >= 1000)
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "文本可用性错误预算快速消耗（99.9%候选目标，30m/6h）"
+          runbook_url: "docs/observability/runbooks/alerts.md#gatewaysloburnslow"

@@ -96,9 +96,13 @@ func (s *PaymentOrderExpiryService) runOnce() {
 		return
 	}
 	defer release()
+	finishObservation := observeBackgroundJob("payment_maintenance")
+	observedSuccess := false
+	defer func() { finishObservation(observedSuccess) }()
 
 	reconcileCtx, cancel := context.WithTimeout(context.Background(), expiryCheckTimeout)
 	recovered, err := s.paymentSvc.ReconcilePendingPaymentOrders(reconcileCtx)
+	reconcileOK := err == nil
 	cancel()
 	if err != nil {
 		slog.Warn("[PaymentOrderExpiry] failed to reconcile pending payment orders", "error", err)
@@ -116,4 +120,5 @@ func (s *PaymentOrderExpiryService) runOnce() {
 	if expired > 0 {
 		slog.Info("[PaymentOrderExpiry] expired timed-out orders", "count", expired)
 	}
+	observedSuccess = reconcileOK
 }

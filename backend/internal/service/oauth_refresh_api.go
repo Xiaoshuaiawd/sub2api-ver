@@ -254,6 +254,9 @@ func (api *OAuthRefreshAPI) RefreshIfNeeded(
 	}
 
 	// 4. 执行平台特定刷新逻辑
+	finishObservation := observeBackgroundJob("oauth_refresh")
+	observedRefreshOK := false
+	defer func() { finishObservation(observedRefreshOK) }()
 	attemptedAccount := snapshotOAuthRefreshAccount(freshAccount)
 	newCredentials, refreshErr := executor.Refresh(ctx, freshAccount)
 	if ctxErr := ctx.Err(); ctxErr != nil {
@@ -365,6 +368,7 @@ func (api *OAuthRefreshAPI) RefreshIfNeeded(
 		}
 	}
 
+	observedRefreshOK = true
 	return &OAuthRefreshResult{
 		Refreshed:      true,
 		NewCredentials: newCredentials,

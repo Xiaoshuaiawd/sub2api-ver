@@ -1,0 +1,45 @@
+groups:
+  - name: sub2api-recording
+    rules:
+      - record: sub2api:gateway_completed:rate5m
+        expr: sum by (cluster) (rate(sub2api_gateway_requests_total[5m]))
+      - record: sub2api:gateway_eligible:rate5m
+        expr: sum by (cluster) (rate(sub2api_gateway_requests_total{endpoint=~"messages|responses|chat_completions|generate_content",outcome!~"business_reject|client_cancel"}[5m]))
+      - record: sub2api:gateway_bad:rate5m
+        expr: sum by (cluster) (rate(sub2api_gateway_requests_total{endpoint=~"messages|responses|chat_completions|generate_content",outcome=~"upstream_error|internal_error|capacity_reject|unclassified"}[5m]))
+      - record: sub2api:gateway_error_ratio:rate5m
+        expr: ((sub2api:gateway_bad:rate5m or on(cluster) (0 * sub2api:gateway_eligible:rate5m)) / sub2api:gateway_eligible:rate5m) and on(cluster) (sub2api:gateway_eligible:rate5m > 0)
+      - record: sub2api:gateway_attempt_amplification:rate5m
+        expr: ((sum by(cluster) (rate(sub2api_upstream_forward_results_total{endpoint=~"messages|responses|chat_completions|generate_content",outcome!~"business_reject|client_cancel"}[5m])) or on(cluster) (0 * sub2api:gateway_eligible:rate5m)) / sub2api:gateway_eligible:rate5m) and on(cluster) (sub2api:gateway_eligible:rate5m > 0)
+      - record: sub2api:gateway_eligible:rate1h
+        expr: sum by(cluster) (rate(sub2api_gateway_requests_total{endpoint=~"messages|responses|chat_completions|generate_content",outcome!~"business_reject|client_cancel"}[1h]))
+      - record: sub2api:gateway_bad:rate1h
+        expr: sum by(cluster) (rate(sub2api_gateway_requests_total{endpoint=~"messages|responses|chat_completions|generate_content",outcome=~"upstream_error|internal_error|capacity_reject|unclassified"}[1h]))
+      - record: sub2api:gateway_error_ratio:rate1h
+        expr: ((sub2api:gateway_bad:rate1h or on(cluster) (0 * sub2api:gateway_eligible:rate1h)) / sub2api:gateway_eligible:rate1h) and on(cluster) (sub2api:gateway_eligible:rate1h > 0)
+      - record: sub2api:gateway_eligible:rate30m
+        expr: sum by(cluster) (rate(sub2api_gateway_requests_total{endpoint=~"messages|responses|chat_completions|generate_content",outcome!~"business_reject|client_cancel"}[30m]))
+      - record: sub2api:gateway_bad:rate30m
+        expr: sum by(cluster) (rate(sub2api_gateway_requests_total{endpoint=~"messages|responses|chat_completions|generate_content",outcome=~"upstream_error|internal_error|capacity_reject|unclassified"}[30m]))
+      - record: sub2api:gateway_error_ratio:rate30m
+        expr: ((sub2api:gateway_bad:rate30m or on(cluster) (0 * sub2api:gateway_eligible:rate30m)) / sub2api:gateway_eligible:rate30m) and on(cluster) (sub2api:gateway_eligible:rate30m > 0)
+      - record: sub2api:gateway_eligible:rate6h
+        expr: sum by(cluster) (rate(sub2api_gateway_requests_total{endpoint=~"messages|responses|chat_completions|generate_content",outcome!~"business_reject|client_cancel"}[6h]))
+      - record: sub2api:gateway_bad:rate6h
+        expr: sum by(cluster) (rate(sub2api_gateway_requests_total{endpoint=~"messages|responses|chat_completions|generate_content",outcome=~"upstream_error|internal_error|capacity_reject|unclassified"}[6h]))
+      - record: sub2api:gateway_error_ratio:rate6h
+        expr: ((sub2api:gateway_bad:rate6h or on(cluster) (0 * sub2api:gateway_eligible:rate6h)) / sub2api:gateway_eligible:rate6h) and on(cluster) (sub2api:gateway_eligible:rate6h > 0)
+      - record: sub2api:gateway_burn_rate:rate5m
+        expr: sub2api:gateway_error_ratio:rate5m / 0.001
+      - record: sub2api:gateway_burn_rate:rate1h
+        expr: sub2api:gateway_error_ratio:rate1h / 0.001
+      - record: sub2api:gateway_burn_rate:rate30m
+        expr: sub2api:gateway_error_ratio:rate30m / 0.001
+      - record: sub2api:gateway_burn_rate:rate6h
+        expr: sub2api:gateway_error_ratio:rate6h / 0.001
+      - record: sub2api:channel_forward_eligible:rate5m
+        expr: sum by(cluster,channel_id) (rate(sub2api_upstream_channel_forward_results_total{outcome!~"business_reject|client_cancel"}[5m]))
+      - record: sub2api:channel_forward_bad:rate5m
+        expr: sum by(cluster,channel_id) (rate(sub2api_upstream_channel_forward_results_total{outcome=~"upstream_error|internal_error|capacity_reject|unclassified"}[5m]))
+      - record: sub2api:channel_forward_error_ratio:rate5m
+        expr: ((sub2api:channel_forward_bad:rate5m or on(cluster,channel_id) (0 * sub2api:channel_forward_eligible:rate5m)) / sub2api:channel_forward_eligible:rate5m) and on(cluster,channel_id) (sub2api:channel_forward_eligible:rate5m > 0)

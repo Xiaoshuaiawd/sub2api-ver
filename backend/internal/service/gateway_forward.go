@@ -89,6 +89,13 @@ func sleepWithContext(ctx context.Context, d time.Duration) error {
 
 // Forward 转发请求到Claude API
 func (s *GatewayService) Forward(ctx context.Context, c *gin.Context, account *Account, parsed *ParsedRequest) (result *ForwardResult, err error) {
+	beginGatewayForward(c, account)
+	defer func() {
+		observeGatewayForward(c, account, err, result != nil, result != nil && result.ClientDisconnect)
+		if result != nil {
+			observeGatewayUsage(c, result.Usage.InputTokens, result.Usage.OutputTokens, result.Usage.CacheReadInputTokens, result.Usage.CacheCreationInputTokens)
+		}
+	}()
 	startTime := time.Now()
 	if parsed == nil {
 		return nil, fmt.Errorf("parse request: empty request")

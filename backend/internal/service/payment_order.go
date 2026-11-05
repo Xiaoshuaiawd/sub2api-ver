@@ -13,6 +13,7 @@ import (
 
 	dbent "github.com/Wei-Shaw/sub2api/ent"
 	"github.com/Wei-Shaw/sub2api/ent/paymentorder"
+	"github.com/Wei-Shaw/sub2api/internal/observability"
 	"github.com/Wei-Shaw/sub2api/internal/payment"
 	"github.com/Wei-Shaw/sub2api/internal/payment/provider"
 	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
@@ -22,7 +23,19 @@ import (
 
 // --- Order Creation ---
 
-func (s *PaymentService) CreateOrder(ctx context.Context, req CreateOrderRequest) (*CreateOrderResponse, error) {
+func (s *PaymentService) CreateOrder(ctx context.Context, req CreateOrderRequest) (response *CreateOrderResponse, returnedErr error) {
+	if observability.Active() {
+		defer func() {
+			if req.PaymentType == payment.TypeWallet {
+				return
+			}
+			if returnedErr != nil {
+				observability.Add("sub2api_payment_orders_total", 1, req.OrderType, req.PaymentType, "failed")
+			} else if response != nil && response.OrderID > 0 {
+				observability.Add("sub2api_payment_orders_total", 1, req.OrderType, req.PaymentType, "created")
+			}
+		}()
+	}
 	if req.OrderType == "" {
 		req.OrderType = payment.OrderTypeBalance
 	}

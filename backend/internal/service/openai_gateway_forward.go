@@ -28,7 +28,14 @@ func (s *OpenAIGatewayService) ForwardWithOriginalModel(ctx context.Context, c *
 	return s.forward(ctx, c, account, body, strings.TrimSpace(originalModel))
 }
 
-func (s *OpenAIGatewayService) forward(ctx context.Context, c *gin.Context, account *Account, body []byte, clientModel string) (*OpenAIForwardResult, error) {
+func (s *OpenAIGatewayService) forward(ctx context.Context, c *gin.Context, account *Account, body []byte, clientModel string) (monitoredResult *OpenAIForwardResult, monitoredErr error) {
+	beginGatewayForward(c, account)
+	defer func() {
+		observeGatewayForward(c, account, monitoredErr, monitoredResult != nil && monitoredResult.SucceededForScheduling(), monitoredResult != nil && monitoredResult.ClientDisconnect)
+		if monitoredResult != nil {
+			observeGatewayUsage(c, monitoredResult.Usage.InputTokens, monitoredResult.Usage.OutputTokens, monitoredResult.Usage.CacheReadInputTokens, monitoredResult.Usage.CacheCreationInputTokens)
+		}
+	}()
 	beginUpstreamResponseModelObservation(c)
 	ClearActualOpenAIUpstreamEndpoint(c)
 	if shouldForwardOpenAIResponsesViaRawChatCompletions(account) {
