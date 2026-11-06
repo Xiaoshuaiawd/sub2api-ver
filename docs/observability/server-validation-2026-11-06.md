@@ -59,3 +59,11 @@ python3 scripts/smoke.py --metrics http://127.0.0.1:19091 --prometheus http://12
 ```
 
 Alertmanager 使用 `local-null` 接收器，告警可在 Prometheus / Grafana 中查看，未发送邮件或 Webhook。未进行 1000 RPS、10000 并发、长期磁盘增长、监控开关性能对照、整机故障域或真实模型供应商验证。本记录不能作为生产容量承诺。
+
+## 后续变更：按用户要求开放公网页面
+
+用户在验收后要求直接通过公网 IP 访问。仅在该验证服务器将 Grafana 13000 和测试应用 18080 的宿主监听改为 `0.0.0.0`，新增对应 UFW 放行规则，并为 Grafana 配置实际公网 root URL。业务及监控配置已保存 `.loopback.bak` 备份。仓库通用 Compose 仍默认仅本机监听，不改变其他部署的默认行为。
+
+外部开发机实际请求：Grafana `/login`、`/api/health` 和应用 `/login`、`/health` 均返回 200；未登录请求 Grafana `/api/search` 返回 401。登录信息保持不变，服务器 `runtime/access.txt` 已更新为公网入口。Prometheus 19090、指标 19091、Alertmanager 19093 仍仅监听本机，数据库和 exporter 没有公网端口映射。变更后完整 smoke 再次通过。
+
+当前入口为 HTTP 测试入口，尚未配置域名和 HTTPS。
