@@ -15,7 +15,6 @@ import (
 
 	"github.com/Wei-Shaw/sub2api/internal/pkg/adminaccess"
 	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
-	httppool "github.com/Wei-Shaw/sub2api/internal/pkg/httpclient"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/usagestats"
 	"github.com/stretchr/testify/require"
 )
@@ -212,10 +211,6 @@ func TestScopedAdminQuotaHeaderParentResolveFailureFailsClosed(t *testing.T) {
 	require.Equal(t, 404, infraerrors.Code(err))
 }
 
-type scopedUsageRoundTripper func(*http.Request) (*http.Response, error)
-
-func (f scopedUsageRoundTripper) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
-
 func TestScopedAdminOpenAIUsageRefreshNeverGeneratesModelRequests(t *testing.T) {
 	for _, tc := range []struct {
 		name                     string
@@ -253,20 +248,16 @@ func TestScopedAdminOpenAIUsageRefreshNeverGeneratesModelRequests(t *testing.T) 
 			}))
 			defer upstream.Close()
 			quota := NewOpenAIQuotaService(repo, nil, NewOpenAITokenProvider(repo, nil, nil), newQuotaRedirectingFactory(upstream), nil)
-			client, err := httppool.GetClient(httppool.Options{Timeout: 15 * time.Second, ResponseHeaderTimeout: 10 * time.Second})
-			require.NoError(t, err)
-			previous := client.Transport
-			defer func() { client.Transport = previous }()
 			modelCalls := 0
-			client.Transport = scopedUsageRoundTripper(func(r *http.Request) (*http.Response, error) {
+			modelUpstream := &codexModelsHTTPUpstreamStub{do: func(_ *http.Request, _ string, _ int64, _ int) (*http.Response, error) {
 				modelCalls++
 				headers := make(http.Header)
 				headers.Set("x-codex-primary-used-percent", "98")
 				headers.Set("x-codex-primary-window-minutes", "300")
 				headers.Set("x-codex-primary-reset-after-seconds", "3600")
 				return &http.Response{StatusCode: 200, Header: headers, Body: io.NopCloser(strings.NewReader(""))}, nil
-			})
-			svc := &AccountUsageService{accountRepo: repo, openAIQuotaService: quota, cache: NewUsageCache()}
+			}}
+			svc := &AccountUsageService{accountRepo: repo, openAIQuotaService: quota, cache: NewUsageCache(), httpUpstream: modelUpstream}
 			ctx := context.Background()
 			if tc.restricted {
 				ctx = scopedStatisticsServiceContext("accounts.usage.read")
