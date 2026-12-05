@@ -76,6 +76,7 @@ func (s *GatewayService) ForwardAsResponses(
 			mappedModel = normalized
 		}
 	}
+	SetOpsUpstreamModel(c, mappedModel)
 	if err := validateClaude55Request(body, mappedModel); err != nil {
 		writeResponsesError(c, http.StatusBadRequest, "invalid_request_error", err.Error())
 		return nil, err
@@ -604,7 +605,7 @@ func (s *GatewayService) handleResponsesBufferedStreamingResponse(
 		finalResp.Model = mappedModel
 	}
 	responsesResp := apicompat.AnthropicToResponsesResponse(finalResp)
-	responsesResp.Model = originalModel // Use original model name
+	responsesResp.Model = gatewayClientResponseModel(c, originalModel)
 
 	if s.responseHeaderFilter != nil {
 		responseheaders.WriteFilteredHeaders(c.Writer.Header(), resp.Header, s.responseHeaderFilter)
@@ -665,7 +666,7 @@ func (s *GatewayService) handleResponsesStreamingResponse(
 	c.Writer.WriteHeader(http.StatusOK)
 
 	state := apicompat.NewAnthropicEventToResponsesState()
-	state.Model = originalModel
+	state.Model = gatewayClientResponseModel(c, originalModel)
 	state.PreserveThinkingSignatures = isClaude55SignedThinkingModel(mappedModel)
 	clientToolRestorer := apicompat.NewResponsesClientToolStreamRestorer(clientToolMapping)
 	toolNameRestorer := newToolNameStreamRestorer(toolNameRewriteFromContext(c))
@@ -843,6 +844,12 @@ func appendRawJSON(existing json.RawMessage, fragment string) json.RawMessage {
 		return json.RawMessage(fragment)
 	}
 	return json.RawMessage(string(existing) + fragment)
+}
+
+// writeGatewayResponsesUpstreamError redacts upstream model identifiers only in client-facing errors.
+func writeGatewayResponsesUpstreamError(c *gin.Context, statusCode int, code, message string) {
+	statusCode, code, message = sanitizeCompatUpstreamError(c, statusCode, code, message)
+	writeResponsesError(c, statusCode, code, message)
 }
 
 // writeResponsesError writes an error response in OpenAI Responses API format.

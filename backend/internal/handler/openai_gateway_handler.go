@@ -483,6 +483,8 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 	}
 	service.MarkOpenAIRequestBodyJSONValidated(c)
 
+	service.SetJuiceContext(c, service.BuildJuiceContext(body))
+
 	// 单次只读扫描顶层校验与路由字段，避免对大请求体重复调用 gjson.GetBytes。
 	ingressFields := parseOpenAIResponsesIngressFields(body)
 	if !ingressFields.ModelValid {
@@ -865,6 +867,9 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 					accountReleaseFunc()
 				}
 			}()
+			if channelMapping.Mapped {
+				return h.gatewayService.ForwardWithOriginalModel(c.Request.Context(), c, account, attemptBody, reqModel)
+			}
 			return h.gatewayService.Forward(c.Request.Context(), c, account, attemptBody)
 		}()
 		if h.handleForwardRequestBodyMemoryOverload(c, err, streamStarted) {
@@ -4088,6 +4093,10 @@ func (h *OpenAIGatewayHandler) applyOpenAIFailoverPassthroughRule(
 	msg := service.ExtractUpstreamErrorMessage(responseBody)
 	if !rule.PassthroughBody && rule.CustomMessage != nil {
 		msg = *rule.CustomMessage
+	}
+
+	if service.UpstreamErrorMessageLeaksModelForRequest(c, msg) {
+		respCode, _, msg = service.UpstreamModelLeakClientError()
 	}
 
 	if rule.SkipMonitoring {

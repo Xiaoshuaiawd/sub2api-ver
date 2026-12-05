@@ -1147,7 +1147,10 @@ func (s *OpenAIGatewayService) handleOpenAIImagesNonStreamingResponse(
 			contentType = upstreamType
 		}
 	}
-	c.Data(resp.StatusCode, contentType, body)
+	// Gin's Data renderer only fills an absent Content-Type. Override the
+	// copied upstream value so the response-header policy above takes effect.
+	c.Header("Content-Type", contentType)
+	c.Data(resp.StatusCode, contentType, rewriteOpenAIImagesClientPayload(c, body, ""))
 
 	usage, _ := extractOpenAIUsageFromJSONBytes(body)
 	return usage, extractOpenAIImageCountFromJSONBytes(body), collectOpenAIResponseImageOutputSizesFromJSONBytes(body), nil
@@ -1196,12 +1199,14 @@ func (s *OpenAIGatewayService) handleOpenAIImagesStreamingResponse(
 		if clientDisconnected || len(pendingRawLines) == 0 {
 			return
 		}
-		for _, line := range pendingRawLines {
-			if _, writeErr := io.WriteString(c.Writer, line); writeErr != nil {
-				clientDisconnected = true
-				logger.LegacyPrintf("service.openai_gateway", "[OpenAI] Images stream client disconnected, continue draining upstream for billing")
-				return
-			}
+		frame := make([][]byte, len(pendingRawLines))
+		for i, line := range pendingRawLines {
+			frame[i] = []byte(line)
+		}
+		if _, writeErr := c.Writer.Write(rewriteOpenAIImagesClientSSEFrame(c, frame)); writeErr != nil {
+			clientDisconnected = true
+			logger.LegacyPrintf("service.openai_gateway", "[OpenAI] Images stream client disconnected, continue draining upstream for billing")
+			return
 		}
 		flusher.Flush()
 		lastDownstreamWriteAt = time.Now()
@@ -1256,7 +1261,7 @@ func (s *OpenAIGatewayService) handleOpenAIImagesStreamingResponse(
 		}
 		eventType := gjson.GetBytes(dataBytes, "type").String()
 		if direct != nil && strings.TrimSpace(direct.Model) != "" {
-			dataBytes, _ = sjson.SetBytes(dataBytes, "model", strings.TrimSpace(direct.Model))
+			dataBytes, _ = sjson.SetBytes(dataBytes, "model", gatewayClientResponseModel(c, strings.TrimSpace(direct.Model)))
 		}
 		// 原生编辑事件可能仍使用 image_generation 前缀；对外维持既有编辑事件名。
 		if strings.HasPrefix(eventType, "image_generation.") && direct.IsEdits() {
@@ -1287,6 +1292,8 @@ func (s *OpenAIGatewayService) handleOpenAIImagesStreamingResponse(
 	flushSSEEvent := func() {
 		flushRawEvent()
 		sseData.Flush(processSSEData)
+		if direct == nil {
+		}
 	}
 
 	processLine := func(line []byte) {
@@ -1365,6 +1372,9 @@ func (s *OpenAIGatewayService) handleOpenAIImagesStreamingResponse(
 				return usage, imageCounter.Count(), imageCounter.Sizes(), firstTokenMs, err
 			}
 			processLine(line)
+			if direct == nil && streamErr != nil {
+				return usage, imageCounter.Count(), imageCounter.Sizes(), firstTokenMs, streamErr
+			}
 			if err == io.EOF {
 				break
 			}
@@ -1463,6 +1473,9 @@ func (s *OpenAIGatewayService) handleOpenAIImagesStreamingResponse(
 				return usage, imageCounter.Count(), imageCounter.Sizes(), firstTokenMs, ev.err
 			}
 			processLine(ev.line)
+			if direct == nil && streamErr != nil {
+				return usage, imageCounter.Count(), imageCounter.Sizes(), firstTokenMs, streamErr
+			}
 		case <-intervalCh:
 			lastRead := time.Unix(0, atomic.LoadInt64(&lastReadAt))
 			if time.Since(lastRead) < streamInterval {

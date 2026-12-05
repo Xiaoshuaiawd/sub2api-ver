@@ -827,6 +827,8 @@ func (s *SettingService) refreshCachedSettings(settings *SystemSettings) {
 	// codex_cli_only 加固策略缓存：设置更新后强制下次重载（涉及 4 个键 + JSON 解析，直接置过期）。
 	s.codexRestrictionPolicySF.Forget("codex_restriction_policy")
 	s.codexRestrictionPolicyCache.Store(&cachedCodexRestrictionPolicy{expiresAt: 0})
+	juiceFixerSettingSF.Forget("juice_fixer_setting")
+	juiceFixerSettingCache.Store(&cachedJuiceFixerSetting{expiresAt: 0})
 	// Retain the successfully saved allowlist if the next DB refresh fails.
 	s.cyberSessionBlockRuntimeMu.Lock()
 	allowlistedUsers, _ := ParseCyberPolicyUserAllowlist(settings.CyberPolicyUserAllowlist)

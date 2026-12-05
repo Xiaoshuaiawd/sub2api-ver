@@ -136,7 +136,12 @@ func (s *OpenAIGatewayService) forwardOpenAIPassthrough(
 	reasoningEffort *string,
 	reqStream bool,
 	startTime time.Time,
+	responseModels ...string,
 ) (*OpenAIForwardResult, error) {
+	responseModel := reqModel
+	if len(responseModels) > 0 && strings.TrimSpace(responseModels[0]) != "" {
+		responseModel = responseModels[0]
+	}
 	requestedModel := reqModel
 	upstreamPassthroughModel := ""
 	if isOpenAIResponsesCompactPath(c) {
@@ -444,8 +449,12 @@ func (s *OpenAIGatewayService) forwardOpenAIPassthrough(
 			s.noteOpenAICodexTurnStateProvenance(c, account)
 		}
 
+		responseUpstreamModel := upstreamPassthroughModel
+		if responseUpstreamModel == "" && responseModel != reqModel {
+			responseUpstreamModel = policyModel
+		}
 		if reqStream {
-			result, handleErr := s.handleStreamingResponsePassthrough(ctx, resp, c, account, startTime, reqModel, upstreamPassthroughModel)
+			result, handleErr := s.handleStreamingResponsePassthrough(ctx, resp, c, account, startTime, responseModel, responseUpstreamModel)
 			if handleErr != nil {
 				if retryBody, fallbackModel, retry := s.applyOpenAIPassthroughCompactFallbackFromSignal(
 					c, account, requestedModel, body, handleErr, compactModelFallbackRetried, resp,
@@ -472,7 +481,7 @@ func (s *OpenAIGatewayService) forwardOpenAIPassthrough(
 			imageCount = result.imageCount
 			imageOutputSizes = result.imageOutputSizes
 		} else {
-			result, handleErr := s.handleNonStreamingResponsePassthrough(ctx, resp, c, account, reqModel, upstreamPassthroughModel)
+			result, handleErr := s.handleNonStreamingResponsePassthrough(ctx, resp, c, account, responseModel, responseUpstreamModel)
 			if handleErr != nil {
 				if retryBody, fallbackModel, retry := s.applyOpenAIPassthroughCompactFallbackFromSignal(
 					c, account, requestedModel, body, handleErr, compactModelFallbackRetried, resp,
@@ -522,7 +531,7 @@ func (s *OpenAIGatewayService) forwardOpenAIPassthrough(
 		UpstreamHeaders:               resp.Header,
 		ResponseID:                    responseID,
 		Usage:                         *usage,
-		Model:                         reqModel,
+		Model:                         responseModel,
 		UpstreamModel:                 upstreamPassthroughModel,
 		UpstreamResponseModel:         observedUpstreamResponseModel(c),
 		UpstreamResponseModelConflict: observedUpstreamResponseModelConflict(c),
@@ -533,6 +542,9 @@ func (s *OpenAIGatewayService) forwardOpenAIPassthrough(
 		OpenAIWSMode:                  false,
 		Duration:                      time.Since(startTime),
 		FirstTokenMs:                  firstTokenMs,
+	}
+	if forwardResult.UpstreamModel == "" && responseModel != reqModel {
+		forwardResult.UpstreamModel = policyModel
 	}
 	if imageCount > 0 {
 		forwardResult.ImageCount = imageCount
@@ -2327,7 +2339,9 @@ func (s *OpenAIGatewayService) handleStreamingResponsePassthrough(
 		if clientDisconnected || !writePendingLines() {
 			return
 		}
-		if _, err := fmt.Fprint(w, buildOpenAIResponseFailedSSE(responseID, originalModel, createdAtTracker.Value(), bareErrorPayload, failedMessage)); err != nil {
+		clientPayload := sanitizeClientOpenAIStreamError(c, bareErrorPayload, "error")
+		clientMessage := safeUpstreamStreamErrorMessage(c, failedMessage)
+		if _, err := fmt.Fprint(w, buildOpenAIResponseFailedSSE(responseID, originalModel, createdAtTracker.Value(), clientPayload, clientMessage)); err != nil {
 			clientDisconnected = true
 			return
 		}
@@ -2484,12 +2498,13 @@ func (s *OpenAIGatewayService) handleStreamingResponsePassthrough(
 							// 命中透传规则也要记录 ops 上游错误事件（对齐 CC/Messages 与
 							// antigravity 先例），否则透传命中的 failed 在监控中不可见。
 							s.recordOpenAIStreamUpstreamError(c, account, true, upstreamRequestID, "http_error", dataBytes, failedMessage)
+							clientStatus, clientType, clientMessage := safeUpstreamStreamPassthroughError(c, status, errType, errMsg)
 							MarkResponseCommitted(c)
 							c.Writer.Header().Set("Content-Type", "application/json; charset=utf-8")
-							c.JSON(status, gin.H{
+							c.JSON(clientStatus, gin.H{
 								"error": gin.H{
-									"type":    errType,
-									"message": errMsg,
+									"type":    clientType,
+									"message": clientMessage,
 								},
 							})
 							return resultWithUsage(), fmt.Errorf("upstream response failed: passthrough rule matched message=%s", errMsg)
@@ -2521,6 +2536,12 @@ func (s *OpenAIGatewayService) handleStreamingResponsePassthrough(
 				dataBytes = sanitizedData
 				trimmedData = strings.TrimSpace(string(sanitizedData))
 				line = "data: " + string(sanitizedData)
+			}
+			// Keep the original data for failover and accounting; only change the wire copy.
+			if eventType == "error" || eventType == "response.failed" || eventType == "response.incomplete" {
+				if clientData := sanitizeClientOpenAIStreamError(c, dataBytes, eventType); !bytes.Equal(clientData, dataBytes) {
+					line = "data: " + string(clientData)
+				}
 			}
 			lineStartsClientOutput = forceFlushFailedEvent || openAIStreamDataStartsClientOutput(trimmedData, eventType)
 			if lineStartsClientOutput && trimmedData != "[DONE]" && !openAIStreamEventTypeIsTerminal(eventType) {

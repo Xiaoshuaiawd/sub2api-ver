@@ -899,8 +899,8 @@ func (s *GatewayService) handleStreamingResponse(ctx context.Context, resp *http
 		flusher.Flush()
 	}
 
-	needModelReplace := originalModel != mappedModel
-	clientModel := compositeClientModel(ctx, "")
+	needModelReplace := gatewayClientResponseModel(c, originalModel) != mappedModel
+	clientModel := gatewayClientResponseModel(c, "")
 	clientDisconnected := false // 客户端断开标志，断开后继续读取上游以获取完整usage
 	toolNameRestorer := newToolNameStreamRestorer(toolNameRewriteFromContext(c))
 	sawTerminalEvent := false
@@ -1052,8 +1052,8 @@ func (s *GatewayService) handleStreamingResponse(ctx context.Context, resp *http
 
 		if needModelReplace {
 			if msg, ok := event["message"].(map[string]any); ok {
-				if model, ok := msg["model"].(string); ok && model == mappedModel {
-					msg["model"] = originalModel
+				if model, ok := msg["model"].(string); ok && (model == mappedModel || clientModel != originalModel) {
+					msg["model"] = clientModel
 					eventChanged = true
 				}
 			}
@@ -1643,8 +1643,13 @@ func (s *GatewayService) handleNonStreamingResponse(ctx context.Context, resp *h
 	}
 
 	// 如果有模型映射，替换响应中的model字段
-	if originalModel != mappedModel {
-		body = s.replaceModelInResponseBody(body, mappedModel, originalModel)
+	clientModel := gatewayClientResponseModel(c, originalModel)
+	if clientModel != originalModel && gjson.GetBytes(body, "model").Type == gjson.String {
+		if rewritten, err := sjson.SetBytes(body, "model", clientModel); err == nil {
+			body = rewritten
+		}
+	} else if clientModel != mappedModel {
+		body = s.replaceModelInResponseBody(body, mappedModel, clientModel)
 	}
 	body = restoreCompositeClientModel(ctx, body)
 

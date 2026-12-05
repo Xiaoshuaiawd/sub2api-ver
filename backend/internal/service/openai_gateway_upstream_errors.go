@@ -579,7 +579,11 @@ func (s *OpenAIGatewayService) handleErrorResponse(
 		if contentType == "" {
 			contentType = "application/json"
 		}
-		c.Data(resp.StatusCode, contentType, body)
+		if UpstreamErrorMessageLeaksModelForRequest(c, string(body)) {
+			writeUpstreamModelLeakError(c)
+		} else {
+			c.Data(resp.StatusCode, contentType, body)
+		}
 		if cyberMsg == "" {
 			return nil, fmt.Errorf("openai cyber_policy: %d", resp.StatusCode)
 		}
@@ -655,6 +659,14 @@ func (s *OpenAIGatewayService) handleErrorResponse(
 		"upstream_error",
 		"Upstream request failed",
 	); matched {
+		// 透传体/自定义文案里若回显了真实模型名，改为统一错误，避免暴露映射关系。
+		if UpstreamErrorMessageLeaksModelForRequest(c, errMsg) {
+			writeUpstreamModelLeakError(c)
+			if upstreamMsg == "" {
+				upstreamMsg = errMsg
+			}
+			return nil, fmt.Errorf("upstream error: %d %s", resp.StatusCode, upstreamMsg)
+		}
 		MarkResponseCommitted(c)
 		c.JSON(status, gin.H{
 			"error": gin.H{
@@ -793,6 +805,11 @@ func (s *OpenAIGatewayService) handleErrorResponse(
 		errMsg = "Upstream request failed"
 	}
 	if isOpenAIContextWindowError(upstreamMsg, body) && upstreamMsg != "" {
+		// context-window 文案对客户端可操作，但若回显了真实模型名仍需隐藏。
+		if UpstreamErrorMessageLeaksModelForRequest(c, upstreamMsg) {
+			writeUpstreamModelLeakError(c)
+			return nil, fmt.Errorf("upstream error: %d message=%s", resp.StatusCode, upstreamMsg)
+		}
 		errMsg = upstreamMsg
 	}
 
@@ -848,7 +865,11 @@ func (s *OpenAIGatewayService) handleCompatErrorResponse(
 		if clientMsg == "" {
 			clientMsg = "Request blocked by upstream cyber-security policy"
 		}
-		writeError(c, resp.StatusCode, "invalid_request_error", clientMsg)
+		if UpstreamErrorMessageLeaksModelForRequest(c, clientMsg) {
+			writeError(c, UpstreamModelLeakClientStatus, UpstreamModelLeakClientType, UpstreamModelLeakClientMessage)
+		} else {
+			writeError(c, resp.StatusCode, "invalid_request_error", clientMsg)
+		}
 		if cyberMsg == "" {
 			return nil, fmt.Errorf("openai cyber_policy: %d", resp.StatusCode)
 		}
@@ -884,7 +905,12 @@ func (s *OpenAIGatewayService) handleCompatErrorResponse(
 		http.StatusBadGateway, "api_error", "Upstream request failed",
 	); matched {
 		MarkResponseCommitted(c)
-		writeError(c, status, errType, errMsg)
+		// 透传文案里若回显了真实模型名（渠道/账号映射后的模型），改为统一错误。
+		if UpstreamErrorMessageLeaksModelForRequest(c, errMsg) {
+			writeError(c, UpstreamModelLeakClientStatus, UpstreamModelLeakClientType, UpstreamModelLeakClientMessage)
+		} else {
+			writeError(c, status, errType, errMsg)
+		}
 		if upstreamMsg == "" {
 			upstreamMsg = errMsg
 		}
@@ -966,6 +992,13 @@ func (s *OpenAIGatewayService) handleCompatErrorResponse(
 	}
 
 	SetUpstreamRateLimitRetryAfter(c, resp.StatusCode, resp.Header, body, s.cfg)
+	// 上游把映射后的真实模型名回显在错误里时不能透传给客户端（会暴露映射关系）。
+	// 账号状态/限流处理已在上面完成，原始错误也已记入 ops 日志，这里只改下发内容。
+	if UpstreamErrorMessageLeaksModelForRequest(c, upstreamMsg) {
+		writeError(c, UpstreamModelLeakClientStatus, UpstreamModelLeakClientType, UpstreamModelLeakClientMessage)
+		return nil, fmt.Errorf("upstream error: %d %s", resp.StatusCode, upstreamMsg)
+	}
+
 	writeError(c, resp.StatusCode, errType, upstreamMsg)
 	return nil, fmt.Errorf("upstream error: %d %s", resp.StatusCode, upstreamMsg)
 }

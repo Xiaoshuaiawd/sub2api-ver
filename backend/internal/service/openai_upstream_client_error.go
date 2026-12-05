@@ -50,6 +50,16 @@ func writeOpenAIContextLengthExceededError(c *gin.Context, statusCode int, messa
 }
 
 func writeOpenAIUpstreamClientError(c *gin.Context, statusCode int, body []byte, upstreamMsg string) {
+	// message/code/param 任意一处回显了真实模型名都不能下发，否则暴露映射关系。
+	// 归一成统一 5xx，原始错误仍留在 ops 日志里。
+	if UpstreamErrorMessageLeaksModelForRequest(c, upstreamMsg) ||
+		UpstreamErrorMessageLeaksModelForRequest(c, gjson.GetBytes(body, "error.code").String()) ||
+		UpstreamErrorMessageLeaksModelForRequest(c, gjson.GetBytes(body, "error.param").String()) ||
+		UpstreamErrorMessageLeaksModelForRequest(c, extractUpstreamErrorCode(body)) {
+		writeUpstreamModelLeakError(c)
+		return
+	}
+
 	errorPayload := gin.H{"type": openAIUpstreamClientErrorFallbackType}
 	if errType := strings.TrimSpace(gjson.GetBytes(body, "error.type").String()); errType != "" {
 		errorPayload["type"] = errType

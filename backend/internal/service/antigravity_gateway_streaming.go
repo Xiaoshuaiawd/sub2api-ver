@@ -15,6 +15,7 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/pkg/antigravity"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/logger"
 	"github.com/gin-gonic/gin"
+	"github.com/tidwall/sjson"
 )
 
 type antigravityStreamResult struct {
@@ -989,6 +990,11 @@ func (s *AntigravityGatewayService) handleClaudeStreamToNonStreaming(c *gin.Cont
 
 		return nil, s.writeClaudeError(c, http.StatusBadGateway, errType, errMsg)
 	}
+	if clientModel := gatewayClientResponseModel(c, originalModel); clientModel != originalModel {
+		if rewritten, err := sjson.SetBytes(claudeResp, "model", clientModel); err == nil {
+			claudeResp = rewritten
+		}
+	}
 	c.Data(http.StatusOK, "application/json", claudeResp)
 	return streamRes, nil
 }
@@ -1015,7 +1021,7 @@ func streamGeminiSSEAsClaude(c *gin.Context, resp *http.Response, startTime time
 		return nil, errors.New("streaming not supported")
 	}
 
-	processor := antigravity.NewStreamingProcessor(originalModel)
+	processor := antigravity.NewStreamingProcessor(gatewayClientResponseModel(c, originalModel))
 	processor.SetThinkingSignaturePrefix(opts.ThinkingSignaturePrefix)
 	processor.SetDropTextSignatures(opts.DropTextSignatures)
 	var firstTokenMs *int

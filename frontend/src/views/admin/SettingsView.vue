@@ -9031,8 +9031,12 @@
           <BackupSettings />
         </div>
 
+        <div v-show="activeTab === 'juice'" id="settings-section-juice-fixer" tabindex="-1">
+          <JuiceFixerSection />
+        </div>
+
         <!-- Save dock — sticky so long tabs never require scrolling to the end -->
-        <div v-show="activeTab !== 'backup'" class="settings-save-dock">
+        <div v-show="activeTab !== 'backup' && activeTab !== 'juice'" class="settings-save-dock">
           <button
             type="submit"
             :disabled="saving || loadFailed"
@@ -9165,6 +9169,7 @@ import { readProModeEnabled, writeProModeEnabled } from "@/utils/proMode";
 import ProxySelector from "@/components/common/ProxySelector.vue";
 import ImageUpload from "@/components/common/ImageUpload.vue";
 import BackupSettings from "@/views/admin/BackupView.vue";
+import JuiceFixerSection from "@/views/admin/settings/JuiceFixerSection.vue";
 import IntelligenceRulesSection from "@/views/admin/settings/IntelligenceRulesSection.vue";
 import EmailTemplateEditor from "@/views/admin/settings/EmailTemplateEditor.vue";
 import RechargeBonusTierEditor from "@/components/admin/settings/RechargeBonusTierEditor.vue";
@@ -9237,7 +9242,8 @@ type SettingsTab =
   | "gateway"
   | "payment"
   | "email"
-  | "backup";
+  | "backup"
+  | "juice";
 const activeTab = ref<SettingsTab>("general");
 const settingsTabs = [
   { key: "general" as SettingsTab, icon: "home" as const },
@@ -9249,6 +9255,7 @@ const settingsTabs = [
   { key: "payment" as SettingsTab, icon: "creditCard" as const },
   { key: "email" as SettingsTab, icon: "mail" as const },
   { key: "backup" as SettingsTab, icon: "database" as const },
+  { key: "juice" as SettingsTab, icon: "bolt" as const },
 ];
 
 const settingsTabKeyboardActions = {
