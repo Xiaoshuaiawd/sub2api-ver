@@ -334,7 +334,12 @@ func (s *OpenAIGatewayService) ProfitControlVetoLatest(ctx context.Context, sele
 	if s == nil {
 		return selected, false, ""
 	}
-	return profitControlVetoLatest(ctx, selected, s.schedulerSnapshot, s.accountRepo)
+	latest, vetoed, reason := profitControlVetoLatest(ctx, selected, s.schedulerSnapshot, s.accountRepo)
+	if vetoed {
+		return latest, true, reason
+	}
+	vetoed, reason = s.openAISchedulerGuardVeto(ctx, latest)
+	return latest, vetoed, reason
 }
 
 // bindOpenAIStickySessionDuringSelection preserves the official eager binding

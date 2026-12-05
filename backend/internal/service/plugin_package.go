@@ -169,7 +169,7 @@ func (i *PluginPackageInstaller) Install(ctx context.Context, reader io.Reader, 
 		return nil, fmt.Errorf("读取已保存插件包: %w", err)
 	}
 	var binaryPath, binarySHA string
-	if manifest.IsAccountIQTest() {
+	if manifest.isStaticPlugin() {
 		// This field participates in the repository's optimistic updates. For a
 		// declarative package the archive digest identifies the entire version.
 		binarySHA = artifactSHA

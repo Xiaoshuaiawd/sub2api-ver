@@ -326,6 +326,7 @@ func (s *OpenAIGatewayService) streamRawChatCompletions(
 
 	var usage OpenAIUsage
 	var firstTokenMs *int
+	observeGuardOutput := s.firstOpenAISchedulerGuardOutput(c.Request.Context(), account, startTime)
 	clientDisconnected := false
 	clientOutputStarted := false
 	flushPending := false
@@ -386,6 +387,7 @@ func (s *OpenAIGatewayService) streamRawChatCompletions(
 			terminal.ObserveDataLine(trimmedPayload)
 			if trimmedPayload != "[DONE]" {
 				observer.ObserveOpenAI([]byte(payload), strings.TrimSpace(gjson.Get(payload, "type").String()))
+				observeGuardOutput(payload, true)
 				usageOnlyChunk := isOpenAIChatUsageOnlyStreamChunk(payload)
 				if u := extractCCStreamUsage(payload); u != nil {
 					usage = *u

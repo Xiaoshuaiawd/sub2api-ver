@@ -1,0 +1,24 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <title>OpenAI 调度保护</title>
+</head>
+<body>
+  <main>
+    <h1>OpenAI 调度保护</h1>
+    <dl>
+      <dt>首字冷却</dt>
+      <dd>真实首字超过 15 秒时，将该账号从新请求的候选中移除 10 分钟。当前请求继续执行。</dd>
+      <dt>恢复顺序</dt>
+      <dd>冷却结束后，先尝试健康账号。轮到恢复账号时，只允许一个探测请求。真实首字在 15 秒内即可恢复正常顺序。</dd>
+      <dt>过载换号</dt>
+      <dd>在正式输出前遇到上游过载时，按可重放条件和换号上限尝试其他合格账号。</dd>
+      <dt>流式保活</dt>
+      <dd>等待期间可发送 SSE 保活注释。首字计时使用真实模型输出。</dd>
+    </dl>
+  </main>
+</body>
+</html>

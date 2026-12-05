@@ -638,20 +638,22 @@ func (s *OpenAIGatewayService) proxyOpenAIWSHTTPBridgeTurn(
 				c, body, "ingress_ws_http_bridge_invalid_encrypted_lineage_mark", account.ID, turn,
 			)
 		}
-		retryBody, retryReason, changed, retryErr := normalizeOpenAIResponsesRejectedFieldRetryBody(resp.StatusCode, body, respBody)
-		if retryErr != nil {
-			return nil, fmt.Errorf("normalize websocket http bridge rejected field retry: %w", retryErr)
-		}
-		if changed && rejectedFieldRetryState.Allow(retryBody) {
-			logOpenAIWSModeInfo(
-				"ingress_ws_http_bridge_rejected_field_retry account_id=%d turn=%d reason=%s",
-				account.ID,
-				turn,
-				truncateOpenAIWSLogValue(retryReason, openAIWSLogValueMaxLen),
-			)
-			body = retryBody
-			payloadBytes = len(body)
-			continue
+		if !s.OpenAISchedulerGuardForAccount(account) {
+			retryBody, retryReason, changed, retryErr := normalizeOpenAIResponsesRejectedFieldRetryBody(resp.StatusCode, body, respBody)
+			if retryErr != nil {
+				return nil, fmt.Errorf("normalize websocket http bridge rejected field retry: %w", retryErr)
+			}
+			if changed && rejectedFieldRetryState.Allow(retryBody) {
+				logOpenAIWSModeInfo(
+					"ingress_ws_http_bridge_rejected_field_retry account_id=%d turn=%d reason=%s",
+					account.ID,
+					turn,
+					truncateOpenAIWSLogValue(retryReason, openAIWSLogValueMaxLen),
+				)
+				body = retryBody
+				payloadBytes = len(body)
+				continue
+			}
 		}
 
 		upstreamMsg := sanitizeUpstreamErrorMessage(strings.TrimSpace(extractUpstreamErrorMessage(respBody)))
@@ -688,6 +690,7 @@ func (s *OpenAIGatewayService) proxyOpenAIWSHTTPBridgeTurn(
 	usage := OpenAIUsage{}
 	imageCounter := newOpenAIImageOutputCounter()
 	var firstTokenMs *int
+	observeGuardOutput := s.firstOpenAISchedulerGuardOutput(ctx, account, turnStart)
 	reqStream := openAIWSPayloadBoolFromRaw(body, "stream", true)
 	eventCount := 0
 	tokenEventCount := 0
@@ -847,6 +850,7 @@ func (s *OpenAIGatewayService) proxyOpenAIWSHTTPBridgeTurn(
 		if eventType == "error" || eventType == "response.failed" {
 			markOpenAICyberPolicyEvent(c, upstreamMessage, http.StatusOK, &usage)
 		}
+		observeGuardOutput(string(upstreamMessage), false)
 		imageCounter.AddSSEData(upstreamMessage)
 
 		if needModelReplace && openAIWSEventMayContainModel(eventType) {

@@ -155,6 +155,32 @@ describe('管理员插件页二次验证', () => {
     expect(enablePlugin).toHaveBeenCalledWith(7, 100, false)
   })
 
+  it('renders scheduling guard as an on/off policy while preserving OAuth rollout controls', async () => {
+    listPlugins.mockResolvedValue([
+      plugin,
+      {
+        ...plugin,
+        id: 8,
+        name: 'Scheduler Guard',
+        bindings: [{ ...plugin.bindings[0], plugin_id: 8, capability: 'openai.scheduler.guard.v1', account_type: 'all' }],
+      },
+    ])
+    const wrapper = mountView()
+    await flushPromises()
+
+    const cards = wrapper.findAll('article')
+    expect(cards).toHaveLength(2)
+    expect(cards[0].find('input[type="range"]').exists()).toBe(true)
+    expect(cards[1].find('input[type="range"]').exists()).toBe(false)
+    expect(cards[1].text()).toContain('admin.plugins.schedulerGuard')
+
+    const enable = cards[1].findAll('button').find((button) => button.text() === 'admin.plugins.enable')
+    expect(enable).toBeDefined()
+    await enable!.trigger('click')
+    await flushPromises()
+    expect(enablePlugin).toHaveBeenCalledWith(8, 100, false)
+  })
+
   it.each([7, 8])('keeps the latest session when reopening configuration for plugin %s', async (id) => {
     let resolveOld!: (session: PluginUISession) => void
     createUISession.mockReturnValueOnce(new Promise<PluginUISession>((resolve) => { resolveOld = resolve }))

@@ -47,7 +47,7 @@ func TestOpenAIGatewayHandlerResponses_LongOverloadRetryAfterSwitchesImmediately
 	gin.SetMode(gin.TestMode)
 
 	upstream := newAstraProCapturedUpstream(capacityShedSSEOverloadResponse("315"), astra200())
-	handler := newOpenAIResponsesFailoverTestHandler(t, upstream)
+	handler := newOpenAIResponsesFailoverTestHandler(t, upstream, nil)
 	c, rec := newAstraProFailoverContext(t, astraProRequestBody)
 
 	handler.Responses(c)
@@ -62,7 +62,7 @@ func TestOpenAIGatewayHandlerResponses_ShortOverloadRetryAfterRetriesSameAccount
 	gin.SetMode(gin.TestMode)
 
 	upstream := newAstraProCapturedUpstream(capacityShedHTTPOverloadResponse("10"), astra200())
-	handler := newOpenAIResponsesFailoverTestHandler(t, upstream)
+	handler := newOpenAIResponsesFailoverTestHandler(t, upstream, nil)
 	c, rec := newAstraProFailoverContext(t, astraProRequestBody)
 
 	handler.Responses(c)
@@ -79,7 +79,7 @@ func TestOpenAIGatewayHandlerResponses_AllAccountsLongOverloadFailsFast503(t *te
 		capacityShedSSEOverloadResponse("315"),
 		capacityShedSSEOverloadResponse("335"),
 	)
-	handler := newOpenAIResponsesFailoverTestHandler(t, upstream)
+	handler := newOpenAIResponsesFailoverTestHandler(t, upstream, nil)
 	c, rec := newAstraProFailoverContext(t, astraProRequestBody)
 
 	handler.Responses(c)

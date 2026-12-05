@@ -306,8 +306,13 @@ func (s *OpenAIGatewayService) scanCCStream(
 	requestID string,
 	startTime time.Time,
 	emit func(*apicompat.ChatCompletionsChunk),
+	accounts ...*Account,
 ) ccStreamScanState {
 	var st ccStreamScanState
+	var observeGuardOutput func(string, bool)
+	if len(accounts) > 0 {
+		observeGuardOutput = s.firstOpenAISchedulerGuardOutput(c.Request.Context(), accounts[0], startTime)
+	}
 
 	scanner := s.newUpstreamSSEScanner(resp.Body)
 	for scanner.Scan() {
@@ -346,6 +351,9 @@ func (s *OpenAIGatewayService) scanCCStream(
 		if st.FirstTokenMs == nil && !isOpenAIChatUsageOnlyStreamChunk(payload) && chatChunkStartsResponsesOutput(&chunk) {
 			ms := int(time.Since(startTime).Milliseconds())
 			st.FirstTokenMs = &ms
+		}
+		if observeGuardOutput != nil {
+			observeGuardOutput(payload, true)
 		}
 		emit(&chunk)
 	}

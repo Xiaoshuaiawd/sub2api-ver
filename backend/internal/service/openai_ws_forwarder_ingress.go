@@ -1167,6 +1167,7 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 		usage := OpenAIUsage{}
 		imageCounter := newOpenAIImageOutputCounter()
 		var firstTokenMs *int
+		observeGuardOutput := s.firstOpenAISchedulerGuardOutput(ctx, account, turnStart)
 		reqStream := openAIWSPayloadBoolFromRaw(payload, "stream", true)
 		turnPreviousResponseID := openAIWSPayloadStringFromRaw(payload, "previous_response_id")
 		turnPreviousResponseIDKind := ClassifyOpenAIPreviousResponseIDKind(turnPreviousResponseID)
@@ -1219,13 +1220,20 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 			}
 			if eventType == "error" || eventType == "response.failed" {
 				markOpenAICyberPolicyEvent(c, upstreamMessage, http.StatusOK, &usage)
+				if turn == 1 && !wroteDownstream && !clientDisconnected &&
+					s.OpenAISchedulerGuardForAccount(account) && isOpenAIUpstreamCapacityShedEvent(upstreamMessage) &&
+					GetOpsCyberPolicy(c) == nil {
+					lease.MarkBroken()
+					message := extractOpenAISSEErrorMessage(upstreamMessage)
+					return nil, s.newOpenAIStreamFailoverErrorWithModel(c, account, false, responseID, upstreamMessage, message, mappedModel, lease.HandshakeHeaders())
+				}
 			}
 			terminateOnRelayedError := false
 			if eventType == "error" {
 				s.handleOpenAIWSErrorEventTransientFailure(ctx, account, mappedModel, lease.HandshakeHeaders(), upstreamMessage)
 				errCodeRaw, errTypeRaw, errMsgRaw := parseOpenAIWSErrorEventFields(upstreamMessage)
 				statusCode := openAIWSRejectedFieldRetryHTTPStatus(upstreamMessage)
-				if !wroteDownstream && statusCode == http.StatusBadRequest && rejectedFieldRetryState != nil {
+				if !s.OpenAISchedulerGuardForAccount(account) && !wroteDownstream && statusCode == http.StatusBadRequest && rejectedFieldRetryState != nil {
 					retryBody, retryReason, changed, retryErr := normalizeOpenAIResponsesRejectedFieldRetryBody(
 						statusCode,
 						payload,
@@ -1341,6 +1349,7 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 				ms := int(time.Since(turnStart).Milliseconds())
 				firstTokenMs = &ms
 			}
+			observeGuardOutput(string(upstreamMessage), false)
 			imageCounter.AddSSEData(upstreamMessage)
 
 			if !clientDisconnected {
@@ -1578,7 +1587,7 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 		preferredConnID = ""
 	}
 	recoverIngressPrevResponseNotFound := func(relayErr error, turn int, connID string, replayInputComplete bool) bool {
-		if !isOpenAIWSIngressPreviousResponseNotFound(relayErr) {
+		if s.OpenAISchedulerGuardForAccount(account) || !isOpenAIWSIngressPreviousResponseNotFound(relayErr) {
 			return false
 		}
 		if turnPrevRecoveryTried || !s.openAIWSIngressPreviousResponseRecoveryEnabled() || !replayInputComplete {
@@ -1645,7 +1654,7 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 		return true
 	}
 	retryIngressTurn := func(relayErr error, turn int, connID string) bool {
-		if !isOpenAIWSIngressTurnRetryable(relayErr) || turnRetry >= 1 {
+		if s.OpenAISchedulerGuardForAccount(account) || !isOpenAIWSIngressTurnRetryable(relayErr) || turnRetry >= 1 {
 			return false
 		}
 		if isStrictAffinityTurn(currentPayload) {

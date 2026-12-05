@@ -33,13 +33,14 @@
         "additionalProperties": false,
         "required": ["id", "platform", "account_type"],
         "properties": {
-          "id": { "enum": ["openai.oauth.outbound_transport.v1", "account.iq_test.v1"] },
+          "id": { "enum": ["openai.oauth.outbound_transport.v1", "account.iq_test.v1", "openai.scheduler.guard.v1"] },
           "platform": { "enum": ["openai", "account"] },
-          "account_type": { "enum": ["oauth", "test"] }
+          "account_type": { "enum": ["oauth", "test", "all"] }
         },
         "oneOf": [
           { "properties": { "id": { "const": "openai.oauth.outbound_transport.v1" }, "platform": { "const": "openai" }, "account_type": { "const": "oauth" } } },
-          { "properties": { "id": { "const": "account.iq_test.v1" }, "platform": { "const": "account" }, "account_type": { "const": "test" } } }
+          { "properties": { "id": { "const": "account.iq_test.v1" }, "platform": { "const": "account" }, "account_type": { "const": "test" } } },
+          { "properties": { "id": { "const": "openai.scheduler.guard.v1" }, "platform": { "const": "openai" }, "account_type": { "const": "all" } } }
         ]
       }
     },
@@ -63,23 +64,27 @@
     },
     "files": {
       "type": "object",
-      "minProperties": 2,
+      "minProperties": 1,
       "propertyNames": { "$ref": "#/$defs/safePath" },
       "additionalProperties": { "type": "string", "pattern": "^[a-f0-9]{64}$" }
     }
   },
   "if": {
-    "properties": { "capabilities": { "contains": { "properties": { "id": { "const": "account.iq_test.v1" } } } } }
+    "properties": { "capabilities": { "contains": { "properties": { "id": { "enum": ["account.iq_test.v1", "openai.scheduler.guard.v1"] } } } } }
   },
   "then": {
     "properties": {
       "capabilities": { "maxItems": 1 },
       "runtimes": { "maxProperties": 0 },
       "ui": { "properties": { "entrypoint": { "const": "ui/index.html" } } },
-      "files": { "required": ["ui/index.html", "ui/questions.json"], "propertyNames": { "pattern": "^ui/" } }
-    }
+      "files": { "required": ["ui/index.html"], "propertyNames": { "pattern": "^ui/" } }
+    },
+    "if": {
+      "properties": { "capabilities": { "contains": { "properties": { "id": { "const": "account.iq_test.v1" } } } } }
+    },
+    "then": { "properties": { "files": { "required": ["ui/questions.json"] } } }
   },
-  "else": { "properties": { "runtimes": { "minProperties": 1 } } },
+  "else": { "properties": { "runtimes": { "minProperties": 1 }, "files": { "minProperties": 2 } } },
   "$defs": {
     "safePath": {
       "type": "string",

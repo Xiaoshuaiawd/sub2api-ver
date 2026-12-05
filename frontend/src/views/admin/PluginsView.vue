@@ -173,11 +173,11 @@
 
             <div>
               <p class="text-xs font-medium uppercase text-gray-500">
-                {{ t(isAccountIQPlugin(plugin) ? "admin.plugins.accountIQ" : "admin.plugins.runtime") }}
+                {{ t(runtimeLabel(plugin)) }}
               </p>
               <div class="mt-2 flex flex-wrap gap-2 text-xs">
                 <span
-                  v-if="!isAccountIQPlugin(plugin)"
+                  v-if="!isStaticPlugin(plugin)"
                   class="rounded px-2 py-0.5"
                   :class="
                     plugin.runtime_healthy
@@ -212,7 +212,7 @@
               </p>
             </div>
 
-            <div v-if="!isAccountIQPlugin(plugin)" class="md:col-span-2">
+            <div v-if="!isStaticPlugin(plugin)" class="md:col-span-2">
               <label
                 class="flex items-center justify-between gap-4 text-xs font-medium text-gray-600 dark:text-gray-300"
               >
@@ -447,8 +447,18 @@ function currentRollout(plugin: PluginInstallation): number {
   );
 }
 
-function isAccountIQPlugin(plugin: PluginInstallation): boolean {
-  return plugin.bindings.some((binding) => binding.capability === "account.iq_test.v1");
+function runtimeLabel(plugin: PluginInstallation): string {
+  if (plugin.bindings.some((binding) => binding.capability === "openai.scheduler.guard.v1")) {
+    return "admin.plugins.schedulerGuard";
+  }
+  if (plugin.bindings.some((binding) => binding.capability === "account.iq_test.v1")) {
+    return "admin.plugins.accountIQ";
+  }
+  return "admin.plugins.runtime";
+}
+
+function isStaticPlugin(plugin: PluginInstallation): boolean {
+  return runtimeLabel(plugin) !== "admin.plugins.runtime";
 }
 
 function hasEnabledBinding(plugin: PluginInstallation): boolean {

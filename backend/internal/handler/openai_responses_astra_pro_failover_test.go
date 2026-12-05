@@ -143,7 +143,7 @@ func TestOpenAIGatewayHandlerResponses_AstraProFirst403SecondSucceeds(t *testing
 	gin.SetMode(gin.TestMode)
 
 	upstream := newAstraProCapturedUpstream(astra403(), astra200())
-	handler := newOpenAIResponsesFailoverTestHandler(t, upstream)
+	handler := newOpenAIResponsesFailoverTestHandler(t, upstream, nil)
 	c, rec := newAstraProFailoverContext(t, astraProRequestBody)
 
 	handler.Responses(c)
@@ -163,7 +163,7 @@ func TestOpenAIGatewayHandlerResponses_AstraProBoth403NoDowngrade(t *testing.T) 
 	gin.SetMode(gin.TestMode)
 
 	upstream := newAstraProCapturedUpstream(astra403(), astra403())
-	handler := newOpenAIResponsesFailoverTestHandler(t, upstream)
+	handler := newOpenAIResponsesFailoverTestHandler(t, upstream, nil)
 	c, rec := newAstraProFailoverContext(t, astraProRequestBody)
 
 	handler.Responses(c)

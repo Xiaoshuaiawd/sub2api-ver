@@ -1008,6 +1008,7 @@ func (s *OpenAIGatewayService) handleChatStreamingResponse(
 		return out
 	}
 
+	observeGuardOutput := s.firstOpenAISchedulerGuardOutput(c.Request.Context(), account, startTime)
 	processDataLine := func(payload string) bool {
 		payload = string(restoreCodexToolNamesFromContext(c, []byte(payload)))
 		if firstChunk {
@@ -1029,6 +1030,7 @@ func (s *OpenAIGatewayService) handleChatStreamingResponse(
 			return false
 		}
 		observer.ObserveOpenAI([]byte(payload), event.Type)
+		observeGuardOutput(payload, false)
 		refusalDetector.ObservePayload([]byte(payload))
 		s.parseSSEUsageBytesWithType([]byte(payload), event.Type, &usage)
 
@@ -1450,9 +1452,19 @@ func (s *OpenAIGatewayService) handleChatStreamingResponse(
 			if time.Since(lastDataAt) < keepaliveInterval {
 				continue
 			}
-			// Send SSE comment as keepalive
-			writeStreamHeaders()
-			if _, err := fmt.Fprint(c.Writer, ":\n\n"); err != nil {
+			// Before output, commit only gateway SSE headers. A later attempt may
+			// provide the actual response.
+			guardKeepalive := !clientOutputStarted && s.OpenAISchedulerGuardForAccount(account)
+			if guardKeepalive {
+				setSSEHeaders(c)
+			} else {
+				writeStreamHeaders()
+			}
+			written, err := fmt.Fprint(c.Writer, ":\n\n")
+			if guardKeepalive {
+				recordOpenAIStreamKeepaliveBytes(c, written)
+			}
+			if err != nil {
 				logger.L().Info("openai chat_completions stream: client disconnected during keepalive",
 					zap.String("request_id", requestID),
 				)

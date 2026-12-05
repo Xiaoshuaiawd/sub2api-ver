@@ -1212,6 +1212,12 @@ func (s *OpenAIGatewayService) proxyResponsesWebSocketV2Passthrough(
 			WriteTimeout:       s.openAIWSWriteTimeout(),
 			FirstTurnStartedAt: firstTurnStartedAt,
 			IsFirstTokenEvent:  openAIWSFirstTokenEventFunc(s.openAITTFTMode(ctx)),
+			IsGuardOutput: func(eventType string, message []byte) bool {
+				return s.OpenAISchedulerGuardForAccount(account) && openAIResponsesPayloadHasGuardOutput(string(message), eventType)
+			},
+			OnGuardFirstOutput: func(elapsed time.Duration) {
+				s.ObserveOpenAISchedulerGuardOutput(ctx, account, elapsed)
+			},
 			TakeNextTurnStartedAt: func() time.Time {
 				startedAt := acceptedTurnStartedAt.Swap(nil)
 				if startedAt == nil {
@@ -1320,8 +1326,15 @@ func (s *OpenAIGatewayService) proxyResponsesWebSocketV2Passthrough(
 				if eventType == "response.created" {
 					failureAccountSideEffectsApplied = false
 				}
-				if (eventType == "error" || eventType == "response.failed") && markOpenAIWSV2PassthroughCyberPolicy(c, payload) {
-					return nil
+				if eventType == "error" || eventType == "response.failed" {
+					if markOpenAIWSV2PassthroughCyberPolicy(c, payload) {
+						return nil
+					}
+					if completedTurns.Load() == 0 && !wroteDownstream &&
+						s.OpenAISchedulerGuardForAccount(account) && isOpenAIUpstreamCapacityShedEvent(payload) {
+						message := extractOpenAISSEErrorMessage(payload)
+						return s.newOpenAIStreamFailoverErrorWithModel(c, account, true, "", payload, message, capturedSessionModel, handshakeHeaders)
+					}
 				}
 				errCodeRaw, errTypeRaw, errMsgRaw := parseOpenAIWSErrorEventFields(payload)
 				isPreOutputRateLimit := eventType == "error" && !wroteDownstream && isOpenAIWSRateLimitError(errCodeRaw, errTypeRaw, errMsgRaw)

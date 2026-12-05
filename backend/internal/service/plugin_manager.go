@@ -60,6 +60,7 @@ type PluginManager struct {
 	reconcileCancel    context.CancelFunc
 	reconcileDone      chan struct{}
 	route              atomic.Pointer[pluginRoute]
+	schedulerGuardID   atomic.Int64
 }
 
 func NewPluginManager(repo PluginRepository, encryptor SecretEncryptor, cfg *config.Config, hostInfo PluginHostInfo, kvStore PluginKVStore) *PluginManager {
@@ -131,6 +132,7 @@ func (m *PluginManager) Stop() {
 	}
 	m.runtimes = make(map[int64]*pluginRuntime)
 	m.route.Store(nil)
+	m.schedulerGuardID.Store(0)
 	m.started = false
 	m.mu.Unlock()
 	m.operationMu.Unlock()
@@ -149,9 +151,7 @@ func (m *PluginManager) List(ctx context.Context) ([]*PluginInstallation, error)
 	route := m.route.Load()
 	for _, installation := range plugins {
 		installation.Compatibility = EvaluatePluginCompatibility(installation.Manifest, m.hostInfo)
-		if accountIQInstallationEnabled(installation) && installation.Compatibility.Compatible {
-			installation.RuntimeHealthy = true
-			installation.RuntimeMessage = "账号智商测试题库已启用"
+		if m.updateStaticPluginStatus(installation) {
 			continue
 		}
 		if runtime := m.runtimes[installation.ID]; runtime != nil && !runtime.client.Exited() {
@@ -173,9 +173,7 @@ func (m *PluginManager) Get(ctx context.Context, id int64) (*PluginInstallation,
 		return nil, err
 	}
 	installation.Compatibility = EvaluatePluginCompatibility(installation.Manifest, m.hostInfo)
-	if accountIQInstallationEnabled(installation) && installation.Compatibility.Compatible {
-		installation.RuntimeHealthy = true
-		installation.RuntimeMessage = "账号智商测试题库已启用"
+	if m.updateStaticPluginStatus(installation) {
 		return installation, nil
 	}
 	m.mu.Lock()
@@ -285,6 +283,7 @@ func (m *PluginManager) reconcileOnce(ctx context.Context) error {
 		return fmt.Errorf("读取插件启用状态: %w", err)
 	}
 	m.cleanupStaleLocalInstallations(installations)
+	m.reconcileOpenAISchedulerGuard(ctx, installations)
 	var enabled *PluginInstallation
 	for _, installation := range installations {
 		if !hasEnabledOpenAIBinding(installation.Bindings) {
@@ -548,6 +547,10 @@ func verifyLocalPluginBinary(installation *PluginInstallation, root string) erro
 		_, err := readLocalAccountIQCatalog(installPath, installation.Manifest)
 		return err
 	}
+	if installation.Manifest.IsOpenAISchedulerGuard() {
+		_, err := readLocalPluginUIAsset(installation, installation.Manifest.UI.Entrypoint)
+		return err
+	}
 	runtimeEntry, ok := installation.Manifest.Runtimes[installation.Manifest.RuntimeKey()]
 	if !ok {
 		return errors.New("插件未声明当前平台运行时")
@@ -578,7 +581,7 @@ func (m *PluginManager) Enable(ctx context.Context, id int64, acceptUntested boo
 	if err != nil {
 		return nil, err
 	}
-	if active := m.route.Load(); !installation.Manifest.IsAccountIQTest() && active != nil && active.pluginID != id {
+	if active := m.route.Load(); !installation.Manifest.isStaticPlugin() && active != nil && active.pluginID != id {
 		return nil, errors.New("OpenAI OAuth 出站能力已有启用插件，请先停用当前插件")
 	}
 	if installation.State == PluginStateEnabled && hasEnabledOpenAIBinding(installation.Bindings) {
@@ -601,6 +604,9 @@ func (m *PluginManager) Enable(ctx context.Context, id int64, acceptUntested boo
 	}
 	if installation.Manifest.IsAccountIQTest() {
 		return m.enableAccountIQInstallation(ctx, installation)
+	}
+	if installation.Manifest.IsOpenAISchedulerGuard() {
+		return m.enableOpenAISchedulerGuard(ctx, installation)
 	}
 	installation, err = m.ensureLocalInstallation(ctx, installation)
 	if err != nil {
@@ -664,6 +670,7 @@ func (m *PluginManager) Disable(ctx context.Context, id int64) (*PluginInstallat
 		m.mu.Unlock()
 		return nil, err
 	}
+	m.schedulerGuardID.CompareAndSwap(id, 0)
 	runtime := m.removeRuntimeLocked(id)
 	m.mu.Unlock()
 	if runtime != nil {
@@ -723,6 +730,9 @@ func (m *PluginManager) SaveConfig(ctx context.Context, id int64, raw json.RawMe
 	}
 	if installation.Manifest.IsAccountIQTest() {
 		return nil, errors.New("账号智商测试插件的题库由签名包定义")
+	}
+	if installation.Manifest.IsOpenAISchedulerGuard() {
+		return nil, errors.New("OpenAI 调度保护插件使用固定策略")
 	}
 	previousConfig, err := m.decryptConfig(installation)
 	if err != nil {
@@ -819,6 +829,12 @@ func (m *PluginManager) Test(ctx context.Context, id int64) (*pluginv1.TestConfi
 			Message: fmt.Sprintf("已校验 %d 个账号智商测试项目", len(catalog.Questions)),
 		}, nil
 	}
+	if installation.Manifest.IsOpenAISchedulerGuard() {
+		if _, err := m.ensureLocalInstallation(ctx, installation); err != nil {
+			return nil, err
+		}
+		return &pluginv1.TestConfigResponse{Success: true, Message: "OpenAI 调度保护插件包校验通过"}, nil
+	}
 	configJSON, err := m.decryptConfig(installation)
 	if err != nil {
 		return nil, err
@@ -864,6 +880,11 @@ func (m *PluginManager) Status(ctx context.Context, id int64) (*pluginv1.HealthR
 			return &pluginv1.HealthResponse{Healthy: true, Message: "账号智商测试题库已启用"}, nil
 		}
 		return &pluginv1.HealthResponse{Healthy: false, Message: "账号智商测试题库未启用"}, nil
+	}
+	if installation.Manifest.IsOpenAISchedulerGuard() {
+		installation.Compatibility = EvaluatePluginCompatibility(installation.Manifest, m.hostInfo)
+		m.updateStaticPluginStatus(installation)
+		return &pluginv1.HealthResponse{Healthy: installation.RuntimeHealthy, Message: installation.RuntimeMessage}, nil
 	}
 	m.mu.Lock()
 	runtime := m.runtimes[id]
@@ -958,27 +979,35 @@ func (m *PluginManager) ReadUIAsset(ctx context.Context, id int64, relative stri
 	if _, declared := installation.Manifest.Files[path]; !declared || !strings.HasPrefix(path, "ui/") {
 		return nil, "", os.ErrNotExist
 	}
-	fullPath, err := safePluginJoin(installation.InstallPath, path)
+	data, err := readLocalPluginUIAsset(installation, path)
 	if err != nil {
 		return nil, "", err
 	}
+	return data, path, nil
+}
+
+func readLocalPluginUIAsset(installation *PluginInstallation, path string) ([]byte, error) {
+	fullPath, err := safePluginJoin(installation.InstallPath, path)
+	if err != nil {
+		return nil, err
+	}
 	file, err := os.Open(fullPath)
 	if err != nil {
-		return nil, "", err
+		return nil, err
 	}
 	defer func() { _ = file.Close() }()
 	data, err := io.ReadAll(io.LimitReader(file, pluginUIAssetMaxBytes+1))
 	if err != nil {
-		return nil, "", err
+		return nil, err
 	}
 	if len(data) > pluginUIAssetMaxBytes {
-		return nil, "", errors.New("插件 UI 资源超过大小限制")
+		return nil, errors.New("插件 UI 资源超过大小限制")
 	}
 	digest := sha256.Sum256(data)
 	if hex.EncodeToString(digest[:]) != installation.Manifest.Files[path] {
-		return nil, "", errors.New("插件 UI 资源哈希不匹配")
+		return nil, errors.New("插件 UI 资源哈希不匹配")
 	}
-	return data, path, nil
+	return data, nil
 }
 
 func (m *PluginManager) RoundTripOpenAIOAuth(ctx context.Context, request *http.Request, proxyURL string, account *Account) (*http.Response, bool, error) {

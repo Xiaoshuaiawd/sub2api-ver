@@ -15,15 +15,16 @@ import (
 )
 
 const (
-	PluginCapabilityOpenAIOAuthOutbound = "openai.oauth.outbound_transport.v1"
-	PluginCapabilityAccountIQTest       = "account.iq_test.v1"
-	PluginStateDisabled                 = "disabled"
-	PluginStateStarting                 = "starting"
-	PluginStateEnabled                  = "enabled"
-	PluginStateError                    = "error"
-	PluginStateIncompatible             = "incompatible"
-	PluginSignatureTrusted              = "trusted"
-	PluginSignatureUnsigned             = "unsigned"
+	PluginCapabilityOpenAIOAuthOutbound  = "openai.oauth.outbound_transport.v1"
+	PluginCapabilityAccountIQTest        = "account.iq_test.v1"
+	PluginCapabilityOpenAISchedulerGuard = "openai.scheduler.guard.v1"
+	PluginStateDisabled                  = "disabled"
+	PluginStateStarting                  = "starting"
+	PluginStateEnabled                   = "enabled"
+	PluginStateError                     = "error"
+	PluginStateIncompatible              = "incompatible"
+	PluginSignatureTrusted               = "trusted"
+	PluginSignatureUnsigned              = "unsigned"
 )
 
 var pluginIDPattern = regexp.MustCompile(`^[a-z0-9]+(?:[._-][a-z0-9]+)+$`)
@@ -169,13 +170,15 @@ func (m PluginManifest) Validate() error {
 	if len(m.Capabilities) == 0 {
 		return errors.New("插件必须声明至少一个能力")
 	}
-	accountIQ := m.IsAccountIQTest()
-	if accountIQ {
+	static := m.isStaticPlugin()
+	if static {
 		if len(m.Runtimes) != 0 || m.UI.Entrypoint != "ui/index.html" {
-			return errors.New("账号智商测试插件必须是静态题库包")
+			return errors.New("插件必须使用静态资源包")
 		}
-		if _, ok := m.Files[accountIQCatalogPath]; !ok {
-			return errors.New("账号智商测试插件缺少 ui/questions.json")
+		if m.IsAccountIQTest() {
+			if _, ok := m.Files[accountIQCatalogPath]; !ok {
+				return errors.New("账号智商测试插件缺少 ui/questions.json")
+			}
 		}
 	} else {
 		for _, capability := range m.Capabilities {
@@ -198,7 +201,7 @@ func (m PluginManifest) Validate() error {
 		return errors.New("插件清单必须声明文件哈希")
 	}
 	for path, hash := range m.Files {
-		if (accountIQ && !strings.HasPrefix(path, "ui/")) || !safePluginRelativePath(path) || !regexp.MustCompile(`^[a-f0-9]{64}$`).MatchString(hash) {
+		if (static && !strings.HasPrefix(path, "ui/")) || !safePluginRelativePath(path) || !regexp.MustCompile(`^[a-f0-9]{64}$`).MatchString(hash) {
 			return fmt.Errorf("插件文件声明无效: %s", path)
 		}
 	}
@@ -213,6 +216,17 @@ func (m PluginManifest) IsAccountIQTest() bool {
 	return len(m.Capabilities) == 1 && m.Capabilities[0] == (PluginCapability{
 		ID: PluginCapabilityAccountIQTest, Platform: "account", AccountType: "test",
 	})
+}
+
+// IsOpenAISchedulerGuard identifies the static OpenAI scheduling guard capability.
+func (m PluginManifest) IsOpenAISchedulerGuard() bool {
+	return len(m.Capabilities) == 1 && m.Capabilities[0] == (PluginCapability{
+		ID: PluginCapabilityOpenAISchedulerGuard, Platform: PlatformOpenAI, AccountType: "all",
+	})
+}
+
+func (m PluginManifest) isStaticPlugin() bool {
+	return m.IsAccountIQTest() || m.IsOpenAISchedulerGuard()
 }
 
 func safePluginRelativePath(path string) bool {

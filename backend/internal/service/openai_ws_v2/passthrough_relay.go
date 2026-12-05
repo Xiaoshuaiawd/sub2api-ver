@@ -81,6 +81,8 @@ type RelayOptions struct {
 	StartClientAfterFirstDownstream bool
 	OnUsageParseFailure             func(eventType string, usageRaw string)
 	OnTurnComplete                  func(turn RelayTurnResult)
+	IsGuardOutput                   func(eventType string, message []byte) bool
+	OnGuardFirstOutput              func(elapsed time.Duration)
 	BeforeWriteClient               func(msgType coderws.MessageType, payload []byte, wroteDownstream bool) error
 	BeforeClientWrite               func(msgType coderws.MessageType, payload []byte)
 	AfterClientWrite                func(msgType coderws.MessageType, payload []byte, writeErr error)
@@ -120,6 +122,8 @@ type relayState struct {
 	activeTurn              *relayTurnTiming
 	pendingBareError        *observedUpstreamEvent
 	isFirstTokenEvent       func(eventType string, message []byte) bool
+	isGuardOutput           func(eventType string, message []byte) bool
+	onGuardFirstOutput      func(elapsed time.Duration)
 }
 
 type relayExitSignal struct {
@@ -145,6 +149,7 @@ type observedUpstreamEvent struct {
 type relayTurnTiming struct {
 	startAt               time.Time
 	firstTokenMs          *int
+	guardOutputSeen       bool
 	firstResponseModel    string
 	terminalResponseModel string
 	responseModelConflict bool
@@ -185,7 +190,9 @@ func Relay(
 		firstMessageType = coderws.MessageText
 	}
 	startAt := nowFn()
-	state := &relayState{requestModel: result.RequestModel, isFirstTokenEvent: options.IsFirstTokenEvent}
+	state := &relayState{
+		isGuardOutput:      options.IsGuardOutput,
+		onGuardFirstOutput: options.OnGuardFirstOutput, requestModel: result.RequestModel, isFirstTokenEvent: options.IsFirstTokenEvent}
 	if isClientResponseCreateFrame(firstMessageType, firstClientMessage) {
 		firstTurnStartedAt := options.FirstTurnStartedAt
 		if firstTurnStartedAt.IsZero() {
@@ -797,6 +804,11 @@ func observeUpstreamMessage(
 		if ms >= 0 {
 			turnTiming.firstTokenMs = &ms
 		}
+	}
+	if turnTiming != nil && !turnTiming.guardOutputSeen && state.isGuardOutput != nil &&
+		state.onGuardFirstOutput != nil && state.isGuardOutput(eventType, message) {
+		turnTiming.guardOutputSeen = true
+		state.onGuardFirstOutput(now.Sub(turnTiming.startAt))
 	}
 	observeRelayTurnResponseModel(turnTiming, firstRelayResponseModel(message), isTerminalEvent(eventType))
 	if !isTerminalEvent(eventType) {

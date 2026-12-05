@@ -49,7 +49,7 @@ func (u *openAIResponsesFailoverCancelUpstream) calls() []int64 {
 	return append([]int64(nil), u.accountIDs...)
 }
 
-func newOpenAIResponsesFailoverTestHandler(t *testing.T, upstream service.HTTPUpstream) *OpenAIGatewayHandler {
+func newOpenAIResponsesFailoverTestHandler(t *testing.T, upstream service.HTTPUpstream, concurrencyCache service.ConcurrencyCache, additionalAccounts ...service.Account) *OpenAIGatewayHandler {
 	t.Helper()
 	accounts := []service.Account{
 		{
@@ -75,8 +75,9 @@ func newOpenAIResponsesFailoverTestHandler(t *testing.T, upstream service.HTTPUp
 			Credentials: map[string]any{"access_token": "token-2"},
 		},
 	}
-	accountRepo := openAIImagesFailoverAccountRepo{accounts: accounts}
+	accountRepo := openAIImagesFailoverAccountRepo{accounts: append(accounts, additionalAccounts...)}
 	cfg := &config.Config{RunMode: config.RunModeSimple}
+	concurrencyService := service.NewConcurrencyService(concurrencyCache)
 	gatewayService := service.NewOpenAIGatewayService(
 		accountRepo,
 		nil,
@@ -87,7 +88,7 @@ func newOpenAIResponsesFailoverTestHandler(t *testing.T, upstream service.HTTPUp
 		nil,
 		cfg,
 		nil,
-		nil,
+		concurrencyService,
 		nil,
 		nil,
 		nil,
@@ -103,7 +104,6 @@ func newOpenAIResponsesFailoverTestHandler(t *testing.T, upstream service.HTTPUp
 	)
 	billingService := service.NewBillingCacheService(nil, nil, nil, nil, nil, nil, cfg, nil)
 	t.Cleanup(billingService.Stop)
-	concurrencyService := service.NewConcurrencyService(nil)
 	handler := NewOpenAIGatewayHandler(
 		gatewayService,
 		concurrencyService,
@@ -154,7 +154,7 @@ func TestOpenAIGatewayHandlerResponses_FailoverAbortsWhenClientDisconnected(t *t
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	upstream := &openAIResponsesFailoverCancelUpstream{onFirstDo: cancel}
-	handler := newOpenAIResponsesFailoverTestHandler(t, upstream)
+	handler := newOpenAIResponsesFailoverTestHandler(t, upstream, nil)
 	c, rec := newOpenAIResponsesFailoverTestContext(t, ctx)
 
 	handler.Responses(c)
@@ -183,7 +183,7 @@ func TestOpenAIGatewayHandlerResponses_FailoverContinuesForConnectedClient(t *te
 	gin.SetMode(gin.TestMode)
 
 	upstream := &openAIResponsesFailoverCancelUpstream{}
-	handler := newOpenAIResponsesFailoverTestHandler(t, upstream)
+	handler := newOpenAIResponsesFailoverTestHandler(t, upstream, nil)
 	c, rec := newOpenAIResponsesFailoverTestContext(t, nil)
 
 	handler.Responses(c)

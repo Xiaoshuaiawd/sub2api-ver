@@ -366,6 +366,7 @@ func (s *OpenAIGatewayService) forwardOpenAIWSV2(
 	usage := &OpenAIUsage{}
 	imageCounter := newOpenAIImageOutputCounter()
 	var firstTokenMs *int
+	observeGuardOutput := s.firstOpenAISchedulerGuardOutput(ctx, account, startTime)
 	responseID := ""
 	var finalResponse []byte
 	wroteDownstream := false
@@ -631,6 +632,7 @@ readLoop:
 		if isTerminalEvent {
 			terminalEventCount++
 		}
+		observeGuardOutput(string(message), false)
 		if firstTokenMs == nil && isTokenEvent {
 			ms := int(time.Since(startTime).Milliseconds())
 			firstTokenMs = &ms
