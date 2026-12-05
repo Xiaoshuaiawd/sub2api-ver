@@ -21,6 +21,7 @@ export default {
     signature: 'Package signature',
     trusted: 'Verified',
     unsigned: 'Unsigned',
+    accountIQ: 'Account IQ testing',
     runtime: 'Runtime',
     healthy: 'Healthy',
     unhealthy: 'Not running',
@@ -44,7 +45,7 @@ export default {
     confirmUntested: 'This plugin is compatible but has not declared the current Sub2API version as tested. Enable it anyway?',
     fileRequired: 'Select a .s2plugin file',
     bridgeRejected: 'Plugin UI message validation failed',
-    onlyOpenAI: 'Initial capability: OpenAI OAuth outbound transport only',
+    onlyOpenAI: 'OpenAI outbound transport and account IQ testing',
     noAccountCoupling: 'The scope is platform and account type. Account records are not changed and no per-account toggle is required.'
   }
 }

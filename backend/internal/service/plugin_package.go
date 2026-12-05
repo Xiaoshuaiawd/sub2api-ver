@@ -144,6 +144,11 @@ func (i *PluginPackageInstaller) Install(ctx context.Context, reader io.Reader, 
 	if err := i.extractArchive(ctx, &archive.Reader, manifest, extractPath); err != nil {
 		return nil, err
 	}
+	if manifest.IsAccountIQTest() {
+		if _, err := readLocalAccountIQCatalog(extractPath, manifest); err != nil {
+			return nil, err
+		}
+	}
 	// Windows 不允许重命名仍被打开的文件，提交前先释放 ZIP 读取器。
 	closeArchive()
 	if err := os.Rename(extractPath, installPath); err != nil {
@@ -163,7 +168,16 @@ func (i *PluginPackageInstaller) Install(ctx context.Context, reader io.Reader, 
 		_ = os.RemoveAll(installPath)
 		return nil, fmt.Errorf("读取已保存插件包: %w", err)
 	}
-	runtimeEntry := manifest.Runtimes[manifest.RuntimeKey()]
+	var binaryPath, binarySHA string
+	if manifest.IsAccountIQTest() {
+		// This field participates in the repository's optimistic updates. For a
+		// declarative package the archive digest identifies the entire version.
+		binarySHA = artifactSHA
+	} else {
+		runtimeEntry := manifest.Runtimes[manifest.RuntimeKey()]
+		binaryPath = filepath.Join(installPath, filepath.FromSlash(runtimeEntry.Path))
+		binarySHA = manifest.Files[runtimeEntry.Path]
+	}
 	return &PluginInstallation{
 		PluginKey:       manifest.ID,
 		Name:            manifest.Name,
@@ -174,8 +188,8 @@ func (i *PluginPackageInstaller) Install(ctx context.Context, reader io.Reader, 
 		ArtifactData:    artifactData,
 		ArtifactPath:    artifactPath,
 		InstallPath:     installPath,
-		BinaryPath:      filepath.Join(installPath, filepath.FromSlash(runtimeEntry.Path)),
-		BinarySHA256:    manifest.Files[runtimeEntry.Path],
+		BinaryPath:      binaryPath,
+		BinarySHA256:    binarySHA,
 		SignatureStatus: signatureStatus,
 		State:           initialState,
 		InstalledBy:     installedBy,

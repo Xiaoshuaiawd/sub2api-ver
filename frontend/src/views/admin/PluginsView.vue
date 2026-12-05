@@ -173,10 +173,11 @@
 
             <div>
               <p class="text-xs font-medium uppercase text-gray-500">
-                {{ t("admin.plugins.runtime") }}
+                {{ t(isAccountIQPlugin(plugin) ? "admin.plugins.accountIQ" : "admin.plugins.runtime") }}
               </p>
               <div class="mt-2 flex flex-wrap gap-2 text-xs">
                 <span
+                  v-if="!isAccountIQPlugin(plugin)"
                   class="rounded px-2 py-0.5"
                   :class="
                     plugin.runtime_healthy
@@ -211,7 +212,7 @@
               </p>
             </div>
 
-            <div class="md:col-span-2">
+            <div v-if="!isAccountIQPlugin(plugin)" class="md:col-span-2">
               <label
                 class="flex items-center justify-between gap-4 text-xs font-medium text-gray-600 dark:text-gray-300"
               >
@@ -444,6 +445,10 @@ function currentRollout(plugin: PluginInstallation): number {
       (binding) => binding.capability === "openai.oauth.outbound_transport.v1",
     )?.rollout_percent || 100
   );
+}
+
+function isAccountIQPlugin(plugin: PluginInstallation): boolean {
+  return plugin.bindings.some((binding) => binding.capability === "account.iq_test.v1");
 }
 
 function hasEnabledBinding(plugin: PluginInstallation): boolean {

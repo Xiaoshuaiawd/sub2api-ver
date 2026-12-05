@@ -149,6 +149,11 @@ func (m *PluginManager) List(ctx context.Context) ([]*PluginInstallation, error)
 	route := m.route.Load()
 	for _, installation := range plugins {
 		installation.Compatibility = EvaluatePluginCompatibility(installation.Manifest, m.hostInfo)
+		if accountIQInstallationEnabled(installation) && installation.Compatibility.Compatible {
+			installation.RuntimeHealthy = true
+			installation.RuntimeMessage = "账号智商测试题库已启用"
+			continue
+		}
 		if runtime := m.runtimes[installation.ID]; runtime != nil && !runtime.client.Exited() {
 			installation.RuntimeHealthy = true
 			installation.RuntimeMessage = "插件进程运行中"
@@ -168,6 +173,11 @@ func (m *PluginManager) Get(ctx context.Context, id int64) (*PluginInstallation,
 		return nil, err
 	}
 	installation.Compatibility = EvaluatePluginCompatibility(installation.Manifest, m.hostInfo)
+	if accountIQInstallationEnabled(installation) && installation.Compatibility.Compatible {
+		installation.RuntimeHealthy = true
+		installation.RuntimeMessage = "账号智商测试题库已启用"
+		return installation, nil
+	}
 	m.mu.Lock()
 	runtime := m.runtimes[id]
 	m.mu.Unlock()
@@ -437,7 +447,7 @@ func (m *PluginManager) ensureLocalInstallation(ctx context.Context, installatio
 	m.mu.Lock()
 	local := m.localInstallations[installation.ID]
 	m.mu.Unlock()
-	if local != nil && local.BinarySHA256 == installation.BinarySHA256 && local.Version == installation.Version {
+	if local != nil && samePluginPackage(local, installation) {
 		if err := verifyLocalPluginBinary(local, m.installer.RootDir()); err == nil {
 			return mergeLocalInstallation(local, installation), nil
 		}
@@ -534,6 +544,10 @@ func verifyLocalPluginBinary(installation *PluginInstallation, root string) erro
 	if err != nil || relative == "." || relative == ".." || strings.HasPrefix(relative, ".."+string(filepath.Separator)) {
 		return errors.New("插件安装目录不在受管目录内")
 	}
+	if installation.Manifest.IsAccountIQTest() {
+		_, err := readLocalAccountIQCatalog(installPath, installation.Manifest)
+		return err
+	}
 	runtimeEntry, ok := installation.Manifest.Runtimes[installation.Manifest.RuntimeKey()]
 	if !ok {
 		return errors.New("插件未声明当前平台运行时")
@@ -564,7 +578,7 @@ func (m *PluginManager) Enable(ctx context.Context, id int64, acceptUntested boo
 	if err != nil {
 		return nil, err
 	}
-	if active := m.route.Load(); active != nil && active.pluginID != id {
+	if active := m.route.Load(); !installation.Manifest.IsAccountIQTest() && active != nil && active.pluginID != id {
 		return nil, errors.New("OpenAI OAuth 出站能力已有启用插件，请先停用当前插件")
 	}
 	if installation.State == PluginStateEnabled && hasEnabledOpenAIBinding(installation.Bindings) {
@@ -584,6 +598,9 @@ func (m *PluginManager) Enable(ctx context.Context, id int64, acceptUntested boo
 	}
 	if !compatibility.Tested && !acceptUntested {
 		return nil, errors.New("插件未声明已测试当前 Sub2API 版本，需要管理员确认后启用")
+	}
+	if installation.Manifest.IsAccountIQTest() {
+		return m.enableAccountIQInstallation(ctx, installation)
 	}
 	installation, err = m.ensureLocalInstallation(ctx, installation)
 	if err != nil {
@@ -704,6 +721,9 @@ func (m *PluginManager) SaveConfig(ctx context.Context, id int64, raw json.RawMe
 	if err != nil {
 		return nil, err
 	}
+	if installation.Manifest.IsAccountIQTest() {
+		return nil, errors.New("账号智商测试插件的题库由签名包定义")
+	}
 	previousConfig, err := m.decryptConfig(installation)
 	if err != nil {
 		return nil, err
@@ -789,6 +809,16 @@ func (m *PluginManager) Test(ctx context.Context, id int64) (*pluginv1.TestConfi
 	if err != nil {
 		return nil, err
 	}
+	if installation.Manifest.IsAccountIQTest() {
+		catalog, err := m.readAccountIQInstallation(ctx, installation)
+		if err != nil {
+			return nil, err
+		}
+		return &pluginv1.TestConfigResponse{
+			Success: true,
+			Message: fmt.Sprintf("已校验 %d 个账号智商测试项目", len(catalog.Questions)),
+		}, nil
+	}
 	configJSON, err := m.decryptConfig(installation)
 	if err != nil {
 		return nil, err
@@ -825,8 +855,15 @@ func (m *PluginManager) Test(ctx context.Context, id int64) (*pluginv1.TestConfi
 // running simply reports "not running" with no status blob. This makes it safe to
 // serve from a lightweight, ungated, read-only endpoint used for status polling.
 func (m *PluginManager) Status(ctx context.Context, id int64) (*pluginv1.HealthResponse, error) {
-	if _, err := m.repo.GetByID(ctx, id); err != nil {
+	installation, err := m.repo.GetByID(ctx, id)
+	if err != nil {
 		return nil, err
+	}
+	if installation.Manifest.IsAccountIQTest() {
+		if accountIQInstallationEnabled(installation) && EvaluatePluginCompatibility(installation.Manifest, m.hostInfo).Compatible {
+			return &pluginv1.HealthResponse{Healthy: true, Message: "账号智商测试题库已启用"}, nil
+		}
+		return &pluginv1.HealthResponse{Healthy: false, Message: "账号智商测试题库未启用"}, nil
 	}
 	m.mu.Lock()
 	runtime := m.runtimes[id]

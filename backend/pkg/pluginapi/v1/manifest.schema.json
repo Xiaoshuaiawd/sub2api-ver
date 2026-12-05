@@ -33,15 +33,18 @@
         "additionalProperties": false,
         "required": ["id", "platform", "account_type"],
         "properties": {
-          "id": { "const": "openai.oauth.outbound_transport.v1" },
-          "platform": { "const": "openai" },
-          "account_type": { "const": "oauth" }
-        }
+          "id": { "enum": ["openai.oauth.outbound_transport.v1", "account.iq_test.v1"] },
+          "platform": { "enum": ["openai", "account"] },
+          "account_type": { "enum": ["oauth", "test"] }
+        },
+        "oneOf": [
+          { "properties": { "id": { "const": "openai.oauth.outbound_transport.v1" }, "platform": { "const": "openai" }, "account_type": { "const": "oauth" } } },
+          { "properties": { "id": { "const": "account.iq_test.v1" }, "platform": { "const": "account" }, "account_type": { "const": "test" } } }
+        ]
       }
     },
     "runtimes": {
       "type": "object",
-      "minProperties": 1,
       "patternProperties": {
         "^[a-z0-9]+-[a-z0-9]+$": {
           "type": "object",
@@ -65,6 +68,18 @@
       "additionalProperties": { "type": "string", "pattern": "^[a-f0-9]{64}$" }
     }
   },
+  "if": {
+    "properties": { "capabilities": { "contains": { "properties": { "id": { "const": "account.iq_test.v1" } } } } }
+  },
+  "then": {
+    "properties": {
+      "capabilities": { "maxItems": 1 },
+      "runtimes": { "maxProperties": 0 },
+      "ui": { "properties": { "entrypoint": { "const": "ui/index.html" } } },
+      "files": { "required": ["ui/index.html", "ui/questions.json"], "propertyNames": { "pattern": "^ui/" } }
+    }
+  },
+  "else": { "properties": { "runtimes": { "minProperties": 1 } } },
   "$defs": {
     "safePath": {
       "type": "string",

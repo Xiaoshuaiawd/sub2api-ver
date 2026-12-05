@@ -16,6 +16,7 @@ import (
 
 const (
 	PluginCapabilityOpenAIOAuthOutbound = "openai.oauth.outbound_transport.v1"
+	PluginCapabilityAccountIQTest       = "account.iq_test.v1"
 	PluginStateDisabled                 = "disabled"
 	PluginStateStarting                 = "starting"
 	PluginStateEnabled                  = "enabled"
@@ -168,14 +169,27 @@ func (m PluginManifest) Validate() error {
 	if len(m.Capabilities) == 0 {
 		return errors.New("插件必须声明至少一个能力")
 	}
-	for _, capability := range m.Capabilities {
-		if capability.ID != PluginCapabilityOpenAIOAuthOutbound || capability.Platform != PlatformOpenAI || capability.AccountType != AccountTypeOAuth {
-			return fmt.Errorf("初期仅支持能力 %s", PluginCapabilityOpenAIOAuthOutbound)
+	accountIQ := m.IsAccountIQTest()
+	if accountIQ {
+		if len(m.Runtimes) != 0 || m.UI.Entrypoint != "ui/index.html" {
+			return errors.New("账号智商测试插件必须是静态题库包")
 		}
-	}
-	runtimeEntry, ok := m.Runtimes[m.RuntimeKey()]
-	if !ok || !safePluginRelativePath(runtimeEntry.Path) {
-		return fmt.Errorf("插件不支持当前运行平台 %s", m.RuntimeKey())
+		if _, ok := m.Files[accountIQCatalogPath]; !ok {
+			return errors.New("账号智商测试插件缺少 ui/questions.json")
+		}
+	} else {
+		for _, capability := range m.Capabilities {
+			if capability.ID != PluginCapabilityOpenAIOAuthOutbound || capability.Platform != PlatformOpenAI || capability.AccountType != AccountTypeOAuth {
+				return fmt.Errorf("不支持的插件能力 %s", capability.ID)
+			}
+		}
+		runtimeEntry, ok := m.Runtimes[m.RuntimeKey()]
+		if !ok || !safePluginRelativePath(runtimeEntry.Path) {
+			return fmt.Errorf("插件不支持当前运行平台 %s", m.RuntimeKey())
+		}
+		if _, ok := m.Files[runtimeEntry.Path]; !ok {
+			return errors.New("运行时二进制未包含在文件哈希声明中")
+		}
 	}
 	if !safePluginRelativePath(m.UI.Entrypoint) || !strings.HasPrefix(m.UI.Entrypoint, "ui/") {
 		return errors.New("插件 UI 入口必须位于 ui/ 目录")
@@ -184,17 +198,21 @@ func (m PluginManifest) Validate() error {
 		return errors.New("插件清单必须声明文件哈希")
 	}
 	for path, hash := range m.Files {
-		if !safePluginRelativePath(path) || !regexp.MustCompile(`^[a-f0-9]{64}$`).MatchString(hash) {
+		if (accountIQ && !strings.HasPrefix(path, "ui/")) || !safePluginRelativePath(path) || !regexp.MustCompile(`^[a-f0-9]{64}$`).MatchString(hash) {
 			return fmt.Errorf("插件文件声明无效: %s", path)
 		}
-	}
-	if _, ok := m.Files[runtimeEntry.Path]; !ok {
-		return errors.New("运行时二进制未包含在文件哈希声明中")
 	}
 	if _, ok := m.Files[m.UI.Entrypoint]; !ok {
 		return errors.New("UI 入口未包含在文件哈希声明中")
 	}
 	return nil
+}
+
+// IsAccountIQTest identifies the standalone declarative account test capability.
+func (m PluginManifest) IsAccountIQTest() bool {
+	return len(m.Capabilities) == 1 && m.Capabilities[0] == (PluginCapability{
+		ID: PluginCapabilityAccountIQTest, Platform: "account", AccountType: "test",
+	})
 }
 
 func safePluginRelativePath(path string) bool {
