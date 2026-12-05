@@ -361,6 +361,9 @@ func (s *SchedulerSnapshotService) hydrateSelectedAccount(ctx context.Context, g
 	if hydrated == nil {
 		return nil, fmt.Errorf("selected account %d not found during hydration", account.ID)
 	}
+	if !intelligenceRoutingAllowsAccount(ctx, hydrated) {
+		return nil, ErrNoAvailableAccounts
+	}
 	if s.cfg.SimpleModeGroupIsolationEnabled() && !hydrated.matchesSchedulingGroup(groupID) {
 		return nil, ErrNoAvailableAccounts
 	}

@@ -127,8 +127,8 @@ func TestChannelIntelligenceInflightReservationUsesEligibleUpstreamPrices(t *tes
 			channelSvc := newTestChannelService(makeStandardRepo(channel, map[int64]string{groupID: PlatformOpenAI}))
 			gateway := newInflightEstimateGateway(t, channelSvc)
 			snapshot := &inflightSnapshotCacheStub{byBucket: map[string][]Account{inflightBucketKey(groupID, PlatformOpenAI): {
-				{ID: 1, Platform: PlatformOpenAI, Extra: map[string]any{IntelligenceRoutingExtraKey: true}, Credentials: map[string]any{"model_mapping": map[string]any{"public-model": "iq-actual"}}},
-				{ID: 2, Platform: PlatformOpenAI, Credentials: map[string]any{"model_mapping": map[string]any{"public-model": "ordinary-actual"}}},
+				{ID: 1, Platform: PlatformOpenAI, Status: StatusActive, Schedulable: true, Extra: map[string]any{IntelligenceRoutingExtraKey: true}, Credentials: map[string]any{"model_mapping": map[string]any{"public-model": "iq-actual"}}},
+				{ID: 2, Platform: PlatformOpenAI, Status: StatusActive, Schedulable: true, Credentials: map[string]any{"model_mapping": map[string]any{"public-model": "ordinary-actual"}}},
 			}}}
 			repo := attachInflightSnapshot(gateway, snapshot)
 			apiKey := &APIKey{User: &User{ID: 1}, GroupID: &groupID, Group: &Group{ID: groupID, Platform: PlatformOpenAI, RateMultiplier: 1}}

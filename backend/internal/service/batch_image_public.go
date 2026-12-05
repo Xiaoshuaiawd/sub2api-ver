@@ -83,16 +83,17 @@ type BatchImageOwner struct {
 }
 
 type BatchImagePublicService struct {
-	Repo              BatchImageRepository
-	AccountRepo       BatchImageAccountSelectionRepository
-	GroupRepo         BatchImageGroupPricingRepository
-	UserGroupRateRepo BatchImageUserGroupRateRepository
-	Queue             BatchImageQueue
-	ProviderRegistry  *BatchImageProviderRegistry
-	Pricing           BatchImagePricingResolver
-	BillingRepo       UsageBillingRepository
-	AuthCache         APIKeyAuthCacheInvalidator
-	Config            *config.Config
+	Repo                 BatchImageRepository
+	AccountRepo          BatchImageAccountSelectionRepository
+	GroupRepo            BatchImageGroupPricingRepository
+	UserGroupRateRepo    BatchImageUserGroupRateRepository
+	Queue                BatchImageQueue
+	ProviderRegistry     *BatchImageProviderRegistry
+	Pricing              BatchImagePricingResolver
+	BillingRepo          UsageBillingRepository
+	AuthCache            APIKeyAuthCacheInvalidator
+	Config               *config.Config
+	IntelligenceSettings *SettingService
 }
 
 type BatchImagePricingSnapshot struct {
@@ -183,35 +184,54 @@ type BatchImageItemsQuery struct {
 	Cursor string
 }
 
-func NewBatchImagePublicService(repo BatchImageRepository, accountRepo AccountRepository, groupRepo GroupRepository, userGroupRateRepo UserGroupRateRepository, queue BatchImageQueue, pricing *BatchImageModelPricingResolver, billingRepo UsageBillingRepository, authCache APIKeyAuthCacheInvalidator, cfg *config.Config) *BatchImagePublicService {
+func NewBatchImagePublicService(repo BatchImageRepository, accountRepo AccountRepository, groupRepo GroupRepository, userGroupRateRepo UserGroupRateRepository, queue BatchImageQueue, pricing *BatchImageModelPricingResolver, billingRepo UsageBillingRepository, authCache APIKeyAuthCacheInvalidator, cfg *config.Config, settings *SettingService) *BatchImagePublicService {
 	return &BatchImagePublicService{
-		Repo:              repo,
-		AccountRepo:       accountRepo,
-		GroupRepo:         groupRepo,
-		UserGroupRateRepo: userGroupRateRepo,
-		Queue:             queue,
-		ProviderRegistry:  NewBatchImageProviderRegistryFromConfig(cfg),
-		Pricing:           pricing,
-		BillingRepo:       billingRepo,
-		AuthCache:         authCache,
-		Config:            cfg,
+		Repo:                 repo,
+		AccountRepo:          accountRepo,
+		GroupRepo:            groupRepo,
+		UserGroupRateRepo:    userGroupRateRepo,
+		Queue:                queue,
+		ProviderRegistry:     NewBatchImageProviderRegistryFromConfig(cfg),
+		Pricing:              pricing,
+		BillingRepo:          billingRepo,
+		AuthCache:            authCache,
+		Config:               cfg,
+		IntelligenceSettings: settings,
 	}
 }
 
 var ErrBatchImageMixedIntelligenceRouting = infraerrors.New(400, "BATCH_IMAGE_MIXED_ROUTING", "mixed intelligence test and ordinary prompts are not supported in one batch")
 var ErrBatchImageCancelIntelligenceAccount = infraerrors.New(503, "BATCH_IMAGE_CANCEL_ACCOUNT_UNAVAILABLE", "the account for this batch is unavailable for ordinary requests")
 
-func batchImageIntelligenceRouting(items []BatchImageSubmitItem) (bool, error) {
+func batchImageIntelligenceRouting(items []BatchImageSubmitItem, rules IntelligenceRules) (bool, error) {
 	var required bool
 	for i, item := range items {
-		body, _ := json.Marshal(map[string]string{"prompt": item.Prompt})
-		current := IsIntelligenceTestRequest(body)
+		current := len(rules.MatchAll(item.Prompt)) > 0
 		if i > 0 && current != required {
 			return false, ErrBatchImageMixedIntelligenceRouting
 		}
 		required = current
 	}
 	return required, nil
+}
+
+type batchImageIntelligenceRulesKey struct{}
+
+func WithBatchImageIntelligenceRules(ctx context.Context, rules IntelligenceRules) context.Context {
+	return context.WithValue(ctx, batchImageIntelligenceRulesKey{}, rules)
+}
+
+func (s *BatchImagePublicService) IntelligenceMatches(ctx context.Context, req BatchImageSubmitRequest) ([]IntelligenceRuleMatch, IntelligenceRules, error) {
+	rules, err := s.IntelligenceSettings.RuntimeIntelligenceRules(ctx)
+	if err != nil {
+		return nil, IntelligenceRules{}, err
+	}
+	var matches []IntelligenceRuleMatch
+	for _, item := range req.Items {
+		// validateSubmitRequest uses the trimmed prompt for scheduling.
+		matches = MergeIntelligenceRuleMatches(matches, rules.MatchAll(strings.TrimSpace(item.Prompt)))
+	}
+	return matches, rules, nil
 }
 
 func (s *BatchImagePublicService) Submit(ctx context.Context, owner BatchImageOwner, req BatchImageSubmitRequest, idempotencyKey string) (*BatchImagePublicBatch, error) {
@@ -222,7 +242,14 @@ func (s *BatchImagePublicService) Submit(ctx context.Context, owner BatchImageOw
 	if err != nil {
 		return nil, err
 	}
-	required, err := batchImageIntelligenceRouting(normalized.Items)
+	rules, ok := ctx.Value(batchImageIntelligenceRulesKey{}).(IntelligenceRules)
+	if !ok {
+		rules, err = s.IntelligenceSettings.RuntimeIntelligenceRules(ctx)
+		if err != nil {
+			return nil, err
+		}
+	}
+	required, err := batchImageIntelligenceRouting(normalized.Items, rules)
 	if err != nil {
 		return nil, err
 	}
@@ -312,6 +339,9 @@ func (s *BatchImagePublicService) Submit(ctx context.Context, owner BatchImageOw
 	if err != nil {
 		return nil, err
 	}
+	// This point is reached only for a newly created job. Idempotent replays
+	// return earlier and must not be attached to the original job's usage.
+	linkUniqueIntelligenceUsage(ctx, s.IntelligenceSettings, owner.APIKeyID, BatchImageCaptureRequestID(job.BatchID))
 	if err := reserveBatchImageBalanceHold(ctx, s.BillingRepo, job, requestHash); err != nil {
 		code := "BILLING_HOLD_FAILED"
 		if errors.Is(err, ErrBatchImageInsufficientBalance) {
@@ -987,7 +1017,7 @@ func (s *BatchImagePublicService) selectProviderAndAccount(ctx context.Context, 
 		})
 		for i := range accounts {
 			account := accounts[i]
-			if !account.IsSchedulable() || !account.IsModelSupported(model) {
+			if !intelligenceRoutingAllowsAccount(ctx, &account) || !account.IsSchedulable() || !account.IsModelSupported(model) {
 				continue
 			}
 			if provider.SupportsAccount(&account) {

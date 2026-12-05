@@ -4321,11 +4321,13 @@ const oauthStepTitle = computed(() => {
 
 // Platform-specific hints for API Key type
 // 上游ID：直接上游声明请求标识的响应头名，留空不记录。
+const intelligenceRoutingEnabled = ref(false)
 const upstreamRequestIdHeader = ref('')
 const withUpstreamRequestIdHeader = <T extends Record<string, unknown> | undefined>(extra: T): T | Record<string, unknown> => {
   const name = upstreamRequestIdHeader.value.trim()
-  if (!name) return extra
-  return { ...(extra || {}), upstream_request_id_header: name }
+  const routing = intelligenceRoutingEnabled.value ? { intelligence_routing_enabled: true } : {}
+  if (!name && !intelligenceRoutingEnabled.value) return extra
+  return { ...extra, ...routing, ...(name ? { upstream_request_id_header: name } : {}) }
 }
 
 const baseUrlHint = computed(() => {
@@ -6628,7 +6630,7 @@ const handleGrokImportSSO = async (ssoInput: string) => {
       proxy_id: form.proxy_id,
       group_ids: form.group_ids,
       credentials,
-      extra: withAccountExtraSettings(),
+      extra: withUpstreamRequestIdHeader(undefined),
       concurrency: form.concurrency,
       load_factor: form.load_factor ?? undefined,
       priority: form.priority,

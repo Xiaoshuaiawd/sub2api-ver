@@ -70,10 +70,13 @@ func (h *OpenAIGatewayHandler) Images(c *gin.Context) {
 
 	parsed, err := h.gatewayService.ParseOpenAIImagesRequest(c, body)
 	if err != nil {
-		h.errorResponse(c, http.StatusBadRequest, "invalid_request_error", err.Error())
+		if errors.Is(err, service.ErrIntelligenceRulesUnavailable) || errors.Is(err, service.ErrIntelligenceContextUnavailable) {
+			h.errorResponse(c, http.StatusServiceUnavailable, "api_error", err.Error())
+		} else {
+			h.errorResponse(c, http.StatusBadRequest, "invalid_request_error", err.Error())
+		}
 		return
 	}
-	bindIntelligenceRoutingPrompt(c, parsed.Prompt)
 	requestModel := parsed.Model
 	ensureCompositeTargetPlatform(c, apiKey, requestModel)
 	clientRequestModel := clientRequestedModel(c, requestModel)

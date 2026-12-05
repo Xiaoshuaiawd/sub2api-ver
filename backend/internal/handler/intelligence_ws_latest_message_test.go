@@ -33,7 +33,7 @@ func TestIntelligenceWSUsesLatestUserMessage(t *testing.T) {
 				channelMapping:          map[string]string{"public-model": "channel-model"},
 				secondTurnCloseExpected: true,
 				closeStatus:             coderws.StatusTryAgainLater,
-				closeReason:             "account eligibility changed",
+				closeReason:             "account is no longer eligible",
 			})
 		})
 		t.Run(mode+"/test_to_ordinary_reconnect", func(t *testing.T) {
@@ -45,7 +45,7 @@ func TestIntelligenceWSUsesLatestUserMessage(t *testing.T) {
 				channelMapping:          map[string]string{"public-model": "channel-model"},
 				secondTurnCloseExpected: true,
 				closeStatus:             coderws.StatusTryAgainLater,
-				closeReason:             "account eligibility changed",
+				closeReason:             "account is no longer eligible",
 			})
 		})
 	}

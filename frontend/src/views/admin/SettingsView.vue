@@ -163,6 +163,7 @@
 
         <!-- Tab: Gateway -->
         <div v-show="activeTab === 'gateway'" class="space-y-6">
+          <IntelligenceRulesSection />
           <!-- Overload Cooldown (529) Settings -->
           <div class="card">
             <div
@@ -9164,6 +9165,7 @@ import { readProModeEnabled, writeProModeEnabled } from "@/utils/proMode";
 import ProxySelector from "@/components/common/ProxySelector.vue";
 import ImageUpload from "@/components/common/ImageUpload.vue";
 import BackupSettings from "@/views/admin/BackupView.vue";
+import IntelligenceRulesSection from "@/views/admin/settings/IntelligenceRulesSection.vue";
 import EmailTemplateEditor from "@/views/admin/settings/EmailTemplateEditor.vue";
 import RechargeBonusTierEditor from "@/components/admin/settings/RechargeBonusTierEditor.vue";
 import {

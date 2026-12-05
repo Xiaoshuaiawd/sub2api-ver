@@ -1024,6 +1024,7 @@ func TestBatchImageIntelligenceRouting(t *testing.T) {
 			accounts := svc.AccountRepo.(*publicBatchImageAccountRepo)
 			accounts.accounts[0].Extra = map[string]any{IntelligenceRoutingExtraKey: true}
 			req := validBatchImageSubmitRequest()
+			req.Provider = ""
 			for i, prompt := range tc.prompts {
 				req.Items[i].Prompt = prompt
 			}

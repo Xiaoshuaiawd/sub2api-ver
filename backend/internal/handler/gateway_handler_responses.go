@@ -60,7 +60,9 @@ func (h *GatewayHandler) Responses(c *gin.Context) {
 		return
 	}
 
-	bindIntelligenceRouting(c, body)
+	if !bindIntelligenceRouting(c, body, h.settingService) {
+		return
+	}
 
 	setOpsRequestContext(c, "", false)
 

@@ -69,8 +69,9 @@ func (h *OpenAIGatewayHandler) AlphaSearch(c *gin.Context) {
 		return
 	}
 
-	bindIntelligenceRouting(c, body)
-	bindIntelligenceRoutingPrompt(c, gjson.GetBytes(body, "query").String())
+	if !bindIntelligenceRoutingWithExtraPrompt(c, body, gjson.GetBytes(body, "query").String(), h.gatewayService.IntelligenceRuleSettings()) {
+		return
+	}
 
 	modelResult := gjson.GetBytes(body, "model")
 	if !modelResult.Exists() || modelResult.Type != gjson.String || strings.TrimSpace(modelResult.String()) == "" {

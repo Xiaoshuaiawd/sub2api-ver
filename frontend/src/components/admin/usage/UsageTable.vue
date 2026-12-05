@@ -26,6 +26,12 @@
         :default-sort-order="defaultSortOrder"
         @sort="(key, order) => $emit('sort', key, order)"
       >
+        <template #cell-intelligence_context="{ row }">
+          <button v-if="!props.observerMode && row.intelligence_context_available === true" type="button" data-testid="view-intelligence-context" class="text-sm font-medium text-primary-600 hover:underline dark:text-primary-400" @click="$emit('intelligenceContext', row.id)">
+            {{ t('admin.usage.intelligenceContext.view') }}
+          </button>
+          <span v-else class="text-sm text-gray-400">-</span>
+        </template>
         <template #cell-user="{ row }">
           <div class="text-sm">
             <button
@@ -617,6 +623,7 @@ import type { AdminUsageLog } from '@/types'
 import type { Column } from '@/components/common/types'
 
 interface Props {
+  observerMode?: boolean
   data: AdminUsageLog[]
   loading?: boolean
   columns: Column[]
@@ -640,6 +647,7 @@ const props = withDefaults(defineProps<Props>(), {
 })
 const emit = defineEmits<{
   userClick: [userID: number, email?: string]
+  intelligenceContext: [usageId: number]
   sort: [key: string, order: 'asc' | 'desc']
   ipGeoBatchFailed: []
 }>()

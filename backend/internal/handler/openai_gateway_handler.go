@@ -263,6 +263,9 @@ func usageRecordContext(parent context.Context, base context.Context) context.Co
 	if requestID, _ := parent.Value(ctxkey.RequestID).(string); strings.TrimSpace(requestID) != "" {
 		base = context.WithValue(base, ctxkey.RequestID, strings.TrimSpace(requestID))
 	}
+	if id := service.IntelligenceContextID(parent); id != "" {
+		base = service.WithIntelligenceContextID(base, id)
+	}
 	return base
 }
 
@@ -447,6 +450,9 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 	// become retryable upstream errors.
 	if !utf8.Valid(body) {
 		h.errorResponse(c, http.StatusBadRequest, "invalid_request_error", "Request body must be valid UTF-8 JSON. Send UTF-8 encoded bytes.")
+		return
+	}
+	if !bindIntelligenceRouting(c, body, h.gatewayService.IntelligenceRuleSettings()) {
 		return
 	}
 
@@ -1268,7 +1274,9 @@ func (h *OpenAIGatewayHandler) Messages(c *gin.Context) {
 		return
 	}
 
-	bindIntelligenceRouting(c, body)
+	if !bindIntelligenceRouting(c, body, h.gatewayService.IntelligenceRuleSettings()) {
+		return
+	}
 
 	if !gjson.ValidBytes(body) {
 		logRequestBodyParseFailure(reqLog, body, nil)
@@ -2826,6 +2834,22 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 		closeOpenAIClientWS(wsConn, coderws.StatusPolicyViolation, "invalid JSON payload")
 		return
 	}
+	firstRules, rulesErr := h.gatewayService.IntelligenceRuleSettings().RuntimeIntelligenceRules(ctx)
+	if rulesErr != nil {
+		closeOpenAIClientWS(wsConn, coderws.StatusTryAgainLater, "intelligence routing rules unavailable; please retry")
+		return
+	}
+	firstMatches, _ := service.ClassifyIntelligenceRequest(ctx, firstMessage, firstRules)
+	firstNeedsIntelligence := len(firstMatches) > 0
+	if firstNeedsIntelligence {
+		var captureErr error
+		ctx, captureErr = service.CaptureIntelligenceRequest(ctx, h.gatewayService.IntelligenceRuleSettings(), apiKey, firstMessage, "application/json", firstMatches)
+		if captureErr != nil {
+			closeOpenAIClientWS(wsConn, coderws.StatusTryAgainLater, "intelligence request capture unavailable; please retry")
+			return
+		}
+		c.Request = c.Request.WithContext(ctx)
+	}
 	reqModel := strings.TrimSpace(gjson.GetBytes(firstMessage, "model").String())
 	if reqModel == "" {
 		closeOpenAIClientWS(wsConn, coderws.StatusPolicyViolation, "model is required in first response.create payload")
@@ -3302,6 +3326,10 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 		// turn 级定价：首轮回退到 TurnStarted 的所属 turn 时刻；后续 turn 由
 		// BeforeTurn 重新冻结 pricingAt 并按最新门复核当前账号。
 		var turnPricing openAIWSTurnPricing
+		var turnNeedsIntelligence atomic.Bool
+		turnNeedsIntelligence.Store(firstNeedsIntelligence)
+		var intelligenceTurnContexts sync.Map
+		intelligenceTurnContexts.Store(1, service.IntelligenceContextID(ctx))
 		// 后续 turn 的计费分组同样在 BeforeTurn 经认证缓存重取，使分组调价对
 		// 已打开的连接生效。
 		var turnBillingAPIKeys openAIWSTurnBillingAPIKeys
@@ -3318,6 +3346,32 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 			MaxReasoningEffortOverLimit: maxReasoningEffortOverLimit,
 			ReasoningEffortMappings:     reasoningEffortMappings,
 			TurnStarted:                 recordTurnStart,
+			BeforePayloadParse: func(turn int, raw []byte) error {
+				// Capture the current turn from the original client frame before the
+				// parser resolves the channel model or rewrites the payload.
+				if turn > 1 {
+					rules, err := h.gatewayService.IntelligenceRuleSettings().RuntimeIntelligenceRules(ctx)
+					if err != nil {
+						return service.NewOpenAIWSClientCloseError(coderws.StatusTryAgainLater, "intelligence routing rules unavailable; please retry", err)
+					}
+					matches, _ := service.ClassifyIntelligenceRequest(ctx, raw, rules)
+					captureID := ""
+					if len(matches) > 0 {
+						base := service.WithIntelligenceContextID(ctx, "")
+						turnCtx, captureErr := service.CaptureIntelligenceRequest(base, h.gatewayService.IntelligenceRuleSettings(), apiKey, raw, "application/json", matches)
+						if captureErr != nil {
+							return service.NewOpenAIWSClientCloseError(coderws.StatusTryAgainLater, "intelligence request capture unavailable; please retry", captureErr)
+						}
+						captureID = service.IntelligenceContextID(turnCtx)
+					}
+					// A rejected overlapping frame may reuse the in-flight turn number.
+					// Keep its captured body separately, without replacing that turn's ID.
+					if _, alreadyPresent := intelligenceTurnContexts.LoadOrStore(turn, captureID); !alreadyPresent {
+						turnNeedsIntelligence.Store(len(matches) > 0)
+					}
+				}
+				return nil
+			},
 			BeforeRequest: func(turn int, payload []byte, originalModel string) error {
 				c.Set(securityAuditWSTurnContextKey, turn)
 				service.BeginOpsStreamTurn(c, turn)
@@ -3401,7 +3455,7 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 				// 当前账号，越线即要求客户端重连重选（连接绑定单一上游账号，
 				// 无法中途换号）。本 turn 的准入与计费共用同一 pricingAt。
 				turnBillingCtx := turnBillingAPIKeys.begin(ctx, h.apiKeyService, turn, apiKey)
-				turnCtx, turnAt := h.gatewayService.WithOpenAITurnPricingContext(turnBillingCtx, apiKey.GroupID)
+				turnCtx, turnAt := h.gatewayService.WithOpenAITurnPricingContext(service.WithIntelligenceRoutingRequired(turnBillingCtx, turnNeedsIntelligence.Load()), apiKey.GroupID)
 				if _, vetoed, reason := h.gatewayService.ProfitControlVetoLatest(turnCtx, account); vetoed {
 					reqLog.Info("openai.websocket_turn_profit_vetoed",
 						zap.Int("turn", turn),
@@ -3519,7 +3573,11 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 				turnRecordPricingAt := turnPricing.currentOr(turnStart)
 				turnBillingAPIKey := turnBillingAPIKeys.forTurn(turn, apiKey)
 				cyberBlocked := service.GetOpsCyberPolicy(c) != nil
-				h.submitOpenAIUsageRecordTask(ctx, result, func(taskCtx context.Context) {
+				turnRecordCtx := service.WithIntelligenceContextID(ctx, "")
+				if value, ok := intelligenceTurnContexts.LoadAndDelete(turn); ok {
+					turnRecordCtx = service.WithIntelligenceContextID(turnRecordCtx, value.(string))
+				}
+				h.submitOpenAIUsageRecordTask(turnRecordCtx, result, func(taskCtx context.Context) {
 					if err := h.gatewayService.RecordUsage(taskCtx, &service.OpenAIRecordUsageInput{
 						Result:             result,
 						APIKey:             turnBillingAPIKey,

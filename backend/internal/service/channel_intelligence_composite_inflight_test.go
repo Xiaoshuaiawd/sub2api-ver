@@ -68,8 +68,8 @@ func TestIntelligenceCompositeInflightUsesResolvedPlatformAndEligibleAccountPric
 	cfg.Billing.InflightReservation = config.InflightReservationConfig{Enabled: true, DefaultMaxTokens: 1000, MaxInputTokens: 200000, MaxOutputTokens: 128000}
 	billing := NewBillingService(cfg, nil)
 	snapshot := &inflightSnapshotCacheStub{byBucket: map[string][]Account{inflightBucketKey(groupID, PlatformGrok): {
-		{ID: 1, Platform: PlatformGrok, Extra: map[string]any{IntelligenceRoutingExtraKey: true}, Credentials: map[string]any{"model_mapping": map[string]any{route: actual}}},
-		{ID: 2, Platform: PlatformGrok, Credentials: map[string]any{"model_mapping": map[string]any{route: "ordinary-actual"}}},
+		{ID: 1, Platform: PlatformGrok, Status: StatusActive, Schedulable: true, Extra: map[string]any{IntelligenceRoutingExtraKey: true}, Credentials: map[string]any{"model_mapping": map[string]any{route: actual}}},
+		{ID: 2, Platform: PlatformGrok, Status: StatusActive, Schedulable: true, Credentials: map[string]any{"model_mapping": map[string]any{route: "ordinary-actual"}}},
 	}}}
 	repo := &inflightCountingAccountRepo{}
 	svc := &OpenAIGatewayService{cfg: cfg, billingService: billing, resolver: NewModelPricingResolver(channelSvc, billing), channelService: channelSvc,

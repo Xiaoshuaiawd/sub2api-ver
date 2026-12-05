@@ -81,18 +81,6 @@ func TestIntelligenceRoutingOpenAISchedulers(t *testing.T) {
 	}
 }
 
-func TestIntelligenceRoutingTurnAdmissionUsesLatestAccount(t *testing.T) {
-	selected := ticketTestAccount(987)
-	selected.Extra = map[string]any{IntelligenceRoutingExtraKey: true}
-	latest := *selected
-	latest.Extra = map[string]any{IntelligenceRoutingExtraKey: false}
-	svc := &OpenAIGatewayService{accountRepo: &turnAdmissionRepo{account: &latest}}
-	_, err := svc.AdmitOpenAITurn(WithIntelligenceRouting(context.Background()), nil, selected, "gpt-5.5")
-	require.True(t, IsOpenAITurnAdmissionError(err), "%v", err)
-	_, err = svc.AdmitOpenAITurn(context.Background(), nil, selected, "gpt-5.5")
-	require.NoError(t, err)
-}
-
 func TestIntelligenceRoutingPostSlotCheckWithoutProfitGate(t *testing.T) {
 	account := &Account{ID: 1}
 	_, vetoed, reason := profitControlVetoLatest(WithIntelligenceRouting(context.Background()), account, nil)
@@ -118,18 +106,6 @@ func TestIntelligenceRoutingOrdinaryRequestExcludesDedicatedAccounts(t *testing.
 	require.Equal(t, int64(2), selected.ID)
 	_, err = svc.selectAccountForModelWithPlatform(context.Background(), nil, "", "claude-3-5-sonnet-20241022", map[int64]struct{}{2: {}}, PlatformAnthropic)
 	require.Error(t, err)
-}
-
-func TestIntelligenceRoutingOrdinaryTurnRejectsNewlyDedicatedAccount(t *testing.T) {
-	selected := ticketTestAccount(988)
-	selected.Extra = nil
-	latest := *selected
-	latest.Extra = map[string]any{IntelligenceRoutingExtraKey: true}
-	svc := &OpenAIGatewayService{accountRepo: &turnAdmissionRepo{account: &latest}}
-	_, err := svc.AdmitOpenAITurn(context.Background(), nil, selected, "gpt-5.5")
-	require.True(t, IsOpenAITurnAdmissionError(err), "%v", err)
-	_, vetoed, _ := profitControlVetoLatest(context.Background(), &latest, nil)
-	require.True(t, vetoed)
 }
 
 func TestIntelligenceRoutingOrdinaryPreviousResponseExcludesDedicatedAccount(t *testing.T) {

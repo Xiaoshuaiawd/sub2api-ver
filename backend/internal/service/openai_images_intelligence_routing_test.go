@@ -13,7 +13,7 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func TestImageParsingClassifiesIntelligenceBeforeChannelValidation(t *testing.T) {
+func TestImageParsingClassifiesIntelligenceBeforeChannelMapping(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	group := int64(10)
 	channel := Channel{ID: 1, Status: StatusActive, GroupIDs: []int64{group}, ModelMapping: map[string]map[string]string{"openai": {"gpt-image-2": "not-an-image-model"}}}
@@ -46,13 +46,15 @@ func TestImageParsingClassifiesIntelligenceBeforeChannelValidation(t *testing.T)
 			c.Request = httptest.NewRequest(http.MethodPost, tc.path, bytes.NewReader(body))
 			c.Request.Header.Set("Content-Type", contentType)
 			c.Set("api_key", &APIKey{GroupID: &group})
-			_, err := svc.ParseOpenAIImagesRequest(c, body)
-			if tc.intelligence {
-				require.NoError(t, err)
-			} else {
-				require.Error(t, err)
-			}
+			parsed, err := svc.ParseOpenAIImagesRequest(c, body)
+			require.NoError(t, err)
 			require.Equal(t, tc.intelligence, IsIntelligenceRouting(c.Request.Context()))
+			mapping, _ := svc.ResolveChannelMappingAndRestrict(c.Request.Context(), &group, parsed.Model)
+			if tc.intelligence {
+				require.Equal(t, parsed.Model, mapping.MappedModel)
+			} else {
+				require.Equal(t, "not-an-image-model", mapping.MappedModel)
+			}
 		})
 	}
 }

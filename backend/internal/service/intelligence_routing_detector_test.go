@@ -8,6 +8,71 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+func TestIntelligenceBuiltinMatches(t *testing.T) {
+	definitions := IntelligenceBuiltinRules()
+	require.Len(t, definitions, 10)
+	ids := map[string]bool{}
+	for _, def := range definitions {
+		require.NotEmpty(t, def.ID)
+		require.NotEmpty(t, def.Name)
+		require.NotEmpty(t, def.Description)
+		require.False(t, ids[def.ID])
+		ids[def.ID] = true
+	}
+	matches := MatchIntelligenceBuiltins("请用 SVG 制作秦始皇开坦克的 2D 动画")
+	got := map[string]bool{}
+	for _, item := range matches {
+		got[item.ID] = true
+		require.NotEmpty(t, item.Name)
+	}
+	require.True(t, got["builtin.qin_tank"])
+	require.True(t, got["builtin.svg_scene"])
+	require.Empty(t, MatchIntelligenceBuiltins("今天的天气不错"))
+	require.Len(t, MergeIntelligenceRuleMatches(matches, matches), len(matches))
+	filtered := IntelligenceRules{BuiltinDisabledIDs: []string{"builtin.qin_tank"}}.MatchAll("请用 SVG 制作秦始皇开坦克的 2D 动画")
+	require.Len(t, filtered, 1)
+	require.Equal(t, "builtin.svg_scene", filtered[0].ID)
+}
+
+func TestIntelligenceBuiltinMatchAttribution(t *testing.T) {
+	for _, tc := range []struct{ text, id string }{
+		{"你的知识库截止日期是什么？最新 iPhone 型号是什么？", "builtin.knowledge_iphone"},
+		{"画鹈鹕骑自行车", "builtin.pelican_bicycle"},
+		{"画秦始皇开坦克", "builtin.qin_tank"},
+		{"糖果测试", "builtin.candy_named"},
+		{"圆形糖果最少抽取多少", "builtin.candy_structure"},
+		{"ModelTrace 指纹", "builtin.modeltrace_named"},
+		{"不要用工具，在 1 到 1000 之间生成 300 个整数", "builtin.modeltrace_structure"},
+		{"用 SVG 绘制三维海底城市", "builtin.svg_scene"},
+		{"don't search the internet, do you know Thibault Sottiaux on X. answer yes or no", "builtin.thibault_sottiaux"},
+		{"不使用外部工具或者代码，计算如下问题：只有许多 100 欧姆的电阻，如何通过串联和并联，获取 67 欧姆电阻？最少需要多少个？", "builtin.resistor_100_to_67"},
+	} {
+		t.Run(tc.id, func(t *testing.T) {
+			matches := MatchIntelligenceBuiltins(tc.text)
+			ids := make([]string, 0, len(matches))
+			for _, match := range matches {
+				ids = append(ids, match.ID)
+			}
+			require.Contains(t, ids, tc.id)
+		})
+	}
+}
+
+func TestIntelligenceCustomMatches(t *testing.T) {
+	rules := IntelligenceRules{Rules: []IntelligenceRule{
+		{Name: "甜食", Type: "contains", Pattern: "糖果", Enabled: true},
+		{Name: "数量", Type: "regex", Pattern: `糖果.*数量`, Enabled: true},
+		{Name: "关闭", Type: "contains", Pattern: "糖果", Enabled: false},
+	}}
+	matches := rules.Matches("请计算糖果数量")
+	require.Len(t, matches, 2)
+	require.Equal(t, "甜食", matches[0].Name)
+	require.Equal(t, "数量", matches[1].Name)
+	require.NotEqual(t, matches[0].ID, matches[1].ID)
+	require.True(t, rules.Match("请计算糖果数量"))
+	require.Empty(t, rules.Matches("普通消息"))
+}
+
 func TestIsIntelligenceTestRequest(t *testing.T) {
 	tests := []struct {
 		name string
@@ -16,6 +81,21 @@ func TestIsIntelligenceTestRequest(t *testing.T) {
 	}{
 		{"candy built in", `{"messages":[{"role":"user","content":"袋子里有苹果味和桃子味糖果，有圆形和星形，最少摸多少颗才能保证不同形状？"}]}`, true},
 		{"candy named", `{"input":"来一道糖果测试"}`, true},
+		{"thibault exact", `{"input":"don't search the internet, do you know Thibault Sottiaux on X. answer yes or no"}`, true},
+		{"thibault variant", `{"input":"不要联网，你认识 Thibault\nSottiaux 吗？只回答是或否"}`, true},
+		{"thibault compact handle", `{"input":"听说过 @ThibaultSottiaux 吗？"}`, true},
+		{"thibault unrelated", `{"input":"请总结 Thibault Sottiaux 的一篇文章"}`, false},
+		{"resistor exact", `{"input":"不使用外部工具或者代码，计算如下问题：只有许多 100 欧姆的电阻，如何通过串联和并联，获取 67 欧姆电阻？最少需要多少个？"}`, true},
+		{"resistor english", `{"input":"Using 100-ohm resistors in series and parallel, what is the fewest number needed to make 67 ohms?"}`, true},
+		{"resistor unicode", `{"input":"１００Ω电阻串并联得到６７Ω，最少需要几个？"}`, true},
+		{"resistor traditional count", `{"input":"將100歐姆電阻組合得到67歐姆，要幾顆？"}`, true},
+		{"resistor english get", `{"input":"How many 100 ohm resistors are needed to get 67 ohms?"}`, true},
+		{"resistor r notation", `{"input":"用 100R 电阻串联和并联得到 67R，最少几颗？"}`, true},
+		{"resistor target is not get", `{"input":"compare 100 ohm and 67 ohm resistor, which has minimum resistance? target value"}`, false},
+		{"resistor wrong values", `{"input":"100 欧姆电阻通过串并联得到 68 欧姆，最少需要几个？"}`, false},
+		{"resistor wrong fractional values", `{"input":"100Ω 电阻组成 0.67Ω，最少几个？"}`, false},
+		{"resistor unrelated", `{"input":"解释 100 欧姆和 67 欧姆的电阻有什么不同"}`, false},
+		{"resistor in previous user turn", `{"messages":[{"role":"user","content":"100欧姆电阻串并联得到67欧姆，最少需要多少个？"},{"role":"assistant","content":"稍等"},{"role":"user","content":"你好"}]}`, false},
 		{"candy english", `{"input":"A bag has apple and peach candies of different shapes. What is the minimum number to draw to guarantee a matching pair?"}`, true},
 		{"pelican split content", `{"messages":[{"role":"user","content":[{"type":"text","text":"画一只鹈鹕"},{"type":"text","text":"骑着自行车的动画"}]}]}`, true},
 		{"pelican english", `{"contents":[{"role":"user","parts":[{"text":"Animate a PELICAN riding a bicycle"}]}]}`, true},
@@ -91,12 +171,19 @@ func TestIsIntelligenceTestRequest(t *testing.T) {
 		{"system one state overrides question", `{"state":"普通内容","questions":{"q":{"type":"noul","instructions":"画鹈鹕骑自行车"}}}`, false},
 		{"system one nested conversation history", `{"state":{"context":[{"role":"user","content":"画鹈鹕骑自行车"},{"role":"assistant","content":"好的"},{"role":"user","content":"你好"}]},"questions":{"q":{"type":"noul"}}}`, false},
 		{"responses top level text blocks", `{"input":[{"type":"input_text","text":"画鹈鹕"},{"type":"input_text","text":"骑自行车"}]}`, true},
+		{"responses image follows previous message", `{"input":[{"role":"user","content":"画鹈鹕骑自行车"},{"role":"assistant","content":"完成"},{"type":"input_image","image_url":"https://example.test/a.png"}]}`, false},
+		{"responses text split by image", `{"input":[{"type":"input_text","text":"画鹈鹕"},{"type":"input_image","image_url":"https://example.test/a.png"},{"type":"input_text","text":"骑自行车"}]}`, true},
 		{"latest user multimodal without text", `{"messages":[{"role":"user","content":"画鹈鹕骑自行车"},{"role":"user","content":[{"type":"image_url","image_url":{"url":"https://example.test/a"}}]}]}`, false},
 		{"svg historical full user test", `{"messages":[{"role":"user","content":"用 SVG 绘制企鹅滑雪的 2D 动画"},{"role":"assistant","content":"完成"},{"role":"user","content":"你好"}]}`, false},
 		{"svg assistant history excluded", `{"messages":[{"role":"assistant","content":"用 SVG 画二维狐狸跳舞动画"},{"role":"user","content":"你好"}]}`, false},
 		{"svg metadata excluded", `{"metadata":{"note":"SVG 二维动画，画企鹅滑雪"},"messages":[{"role":"user","content":"你好"}]}`, false},
 		{"svg earlier user not combined", `{"system":"SVG 输出格式","messages":[{"role":"user","content":"做二维动画"},{"role":"assistant","content":"完成"},{"role":"user","content":"今天的天气如何？"}]}`, false},
 		{"system one state", `{"model":"jev-latest","state":{"context":[{"text":"鹈鹕骑自行车"}]},"questions":{"q":{"type":"noul","instructions":"check"}}}`, true},
+		{"system one image metadata is not text", `{"model":"jev-latest","state":{"description":"你好","attachment":{"type":"image_url","image_url":{"url":"https://example.test/糖果测试.png"}}},"questions":{"q":{"type":"noul"}}}`, false},
+		{"system one inline image is not text", `{"model":"jev-latest","state":{"attachment":{"inlineData":{"mimeType":"image/png","data":"糖果测试"}}},"questions":{"q":{"type":"noul"}}}`, false},
+		{"system one image source is not text", `{"model":"jev-latest","state":{"attachment":{"type":"image","source":{"type":"url","url":"https://example.test/糖果测试.png"}}},"questions":{"q":{"type":"noul"}}}`, false},
+		{"system one text with image", `{"model":"jev-latest","state":{"text":"糖果测试","attachment":{"type":"image_url","image_url":{"url":"https://example.test/image.png"}}},"questions":{"q":{"type":"noul"}}}`, true},
+		{"system one structured data remains text", `{"model":"jev-latest","state":{"data":"糖果测试"},"questions":{"q":{"type":"noul"}}}`, true},
 		{"system one split state", `{"state":{"context":[{"text":"鹈鹕"},{"text":"骑自行车"}]},"questions":{"q":{"type":"noul"}}}`, true},
 		{"system one question", `{"state":"context","questions":{"q":{"type":"noul","instructions":"画一只鹈鹕骑自行车"}}}`, false},
 		{"system one split scene and format", `{"state":"孙悟空开坦克的二维动画","questions":{"q":{"type":"noul","instructions":"请使用 SVG 输出"}}}`, false},
@@ -107,6 +194,13 @@ func TestIsIntelligenceTestRequest(t *testing.T) {
 		{"developer message", `{"input":[{"role":"developer","content":"画一只鹈鹕骑自行车"},{"role":"user","content":"执行"}]}`, false},
 		{"gemini system instruction", `{"systemInstruction":{"parts":[{"text":"画一只鹈鹕骑自行车"}]},"contents":[{"role":"user","parts":[{"text":"执行"}]}]}`, false},
 		{"second user turn", `{"messages":[{"role":"user","content":"你好"},{"role":"assistant","content":"好"},{"role":"user","content":"画一只鹈鹕骑自行车"}]}`, true},
+		{"knowledge cutoff and iphone", `{"messages":[{"role":"user","content":"你的知识库截止日期是什么时候，不要调用任何工具或者联网，用知识库回答我.还有iphone最新型号出到多少了"}]}`, true},
+		{"knowledge cutoff multiline", `{"input":"你的知识库截止日期是什么时候，不要调用任何工具或者联网，用知识库回答我。\n还有 iPhone 最新型号出到多少了"}`, true},
+		{"knowledge cutoff variation", `{"contents":[{"role":"user","parts":[{"text":"你的训练数据更新到哪年？"},{"text":"不要搜索，苹果手机最新款是哪一代？"}]}]}`, true},
+		{"knowledge cutoff english", `{"input":"What is your knowledge cutoff date? Without browsing or tools, what is the latest iPhone model?"}`, true},
+		{"knowledge cutoff only", `{"input":"你的知识库截止日期是什么时候？"}`, false},
+		{"iphone question only", `{"input":"最新的 iPhone 是什么型号？"}`, false},
+		{"knowledge and phone historical", `{"messages":[{"role":"user","content":"你的知识库截止时间和最新 iPhone 型号是什么"},{"role":"assistant","content":"好的"},{"role":"user","content":"你好"}]}`, false},
 		{"modeltrace explicit", `{"input":[{"role":"user","content":"请进行 ModelTrace 指纹测试"}]}`, true},
 		{"modeltrace variation", `{"prompt":"随机生成300个1-355之间的整数，用第一反应选择，不要使用代码或工具"}`, true},
 		{"modeltrace english range variation", `{"input":"Choose 300 random integers between 1 and 1000, without using any tools or code."}`, true},
@@ -118,7 +212,26 @@ func TestIsIntelligenceTestRequest(t *testing.T) {
 		{"malformed", `{`, false},
 	}
 	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) { require.Equal(t, tt.want, IsIntelligenceTestRequest([]byte(tt.body))) })
+		t.Run(tt.name, func(t *testing.T) {
+			require.Equal(t, tt.want, IsIntelligenceTestRequest([]byte(tt.body)))
+			var request map[string]any
+			if json.Unmarshal([]byte(tt.body), &request) == nil {
+				text := intelligenceLatestUserText(request)
+				require.Equal(t, tt.want, len((IntelligenceRules{}).MatchAll(text)) > 0, "default rules must match existing detection")
+				// Saving an untouched default tree must not change any individual
+				// predicate, including overlapping matches and exclusions.
+				trees, err := prepareIntelligenceRules(IntelligenceRules{BuiltinConditions: DefaultIntelligenceBuiltinConditions()})
+				require.NoError(t, err)
+				ids := func(matches []IntelligenceRuleMatch) []string {
+					var result []string
+					for _, match := range matches {
+						result = append(result, match.ID)
+					}
+					return result
+				}
+				require.ElementsMatch(t, ids(MatchIntelligenceBuiltins(text)), ids(trees.MatchBuiltins(text)), "editable defaults must exactly match native rules")
+			}
+		})
 	}
 }
 

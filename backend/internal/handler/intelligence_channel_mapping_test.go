@@ -6,8 +6,11 @@ import (
 	"bytes"
 	"context"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
+	"strings"
+	"sync"
 	"testing"
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
@@ -64,7 +67,7 @@ func TestIntelligenceChannelMappingOpenAIHTTP(t *testing.T) {
 					cfg.Security.URLAllowlist.Enabled = false
 					billing := service.NewBillingCacheService(nil, nil, nil, nil, nil, nil, cfg, nil)
 					t.Cleanup(billing.Stop)
-					gateway := service.NewOpenAIGatewayService(accountRepo, nil, nil, nil, nil, nil, nil, nil, cfg, nil, nil, service.NewBillingService(cfg, nil), nil, billing, upstream, &service.DeferredService{}, nil, nil, nil, channelSvc, nil, nil, nil)
+					gateway := service.NewOpenAIGatewayService(accountRepo, nil, nil, nil, nil, nil, nil, cfg, nil, nil, service.NewBillingService(cfg, nil), nil, billing, upstream, &service.DeferredService{}, nil, nil, nil, channelSvc, nil, nil, nil)
 					cache := &concurrencyCacheMock{
 						acquireUserSlotFn:    func(context.Context, int64, int, string) (bool, error) { return true, nil },
 						acquireAccountSlotFn: func(context.Context, int64, int, string) (bool, error) { return true, nil },
@@ -133,4 +136,98 @@ func TestIntelligenceChannelMappingResponsesWebSocket(t *testing.T) {
 			}
 		})
 	}
+}
+
+type openAIChatChannelMappingUpstream struct {
+	service.HTTPUpstream
+
+	mu            sync.Mutex
+	requestModels []string
+}
+
+func (u *openAIChatChannelMappingUpstream) Do(req *http.Request, _ string, _ int64, _ int) (*http.Response, error) {
+	body, err := io.ReadAll(req.Body)
+	if err != nil {
+		return nil, err
+	}
+
+	u.mu.Lock()
+	u.requestModels = append(u.requestModels, gjson.GetBytes(body, "model").String())
+	u.mu.Unlock()
+
+	if gjson.GetBytes(body, "stream").Bool() {
+		return &http.Response{
+			StatusCode: http.StatusOK,
+			Header:     http.Header{"Content-Type": []string{"text/event-stream"}},
+			Body: io.NopCloser(bytes.NewBufferString(
+				"data: {\"id\":\"chatcmpl_mapped\",\"object\":\"chat.completion.chunk\",\"model\":\"upstream-reported-model\",\"response\":{\"model\":\"upstream-reported-model\"},\"choices\":[{\"index\":0,\"delta\":{\"content\":\"ok\"}}]}\n\n" +
+					"data: {\"id\":\"chatcmpl_mapped\",\"object\":\"chat.completion.chunk\",\"model\":\"upstream-reported-model\",\"choices\":[],\"usage\":{\"prompt_tokens\":3,\"completion_tokens\":2,\"total_tokens\":5}}\n\n" +
+					"data: [DONE]\n\n",
+			)),
+		}, nil
+	}
+
+	return &http.Response{
+		StatusCode: http.StatusOK,
+		Header:     http.Header{"Content-Type": []string{"application/json"}},
+		Body: io.NopCloser(bytes.NewBufferString(
+			`{"id":"chatcmpl_mapped","object":"chat.completion","model":"upstream-reported-model","response":{"model":"upstream-reported-model"},"choices":[{"index":0,"message":{"role":"assistant","content":"ok"},"finish_reason":"stop"}],"usage":{"prompt_tokens":3,"completion_tokens":2,"total_tokens":5}}`,
+		)),
+	}, nil
+}
+
+func (u *openAIChatChannelMappingUpstream) models() []string {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	return append([]string(nil), u.requestModels...)
+}
+
+type openAIResponsesChannelMappingUpstream struct {
+	service.HTTPUpstream
+
+	mu            sync.Mutex
+	requestModels []string
+}
+
+func (u *openAIResponsesChannelMappingUpstream) Do(req *http.Request, _ string, _ int64, _ int) (*http.Response, error) {
+	body, err := io.ReadAll(req.Body)
+	if err != nil {
+		return nil, err
+	}
+
+	u.mu.Lock()
+	u.requestModels = append(u.requestModels, gjson.GetBytes(body, "model").String())
+	u.mu.Unlock()
+
+	if gjson.GetBytes(body, "stream").Bool() {
+		streamBody := strings.Join([]string{
+			"event: response.created",
+			`data: {"type":"response.created","response":{"id":"resp_mapped","object":"response","model":"upstream-reported-model","status":"in_progress","output":[]}}`,
+			"",
+			"event: response.completed",
+			`data: {"type":"response.completed","response":{"id":"resp_mapped","object":"response","model":"upstream-reported-model","status":"completed","output":[],"usage":{"input_tokens":3,"output_tokens":2,"total_tokens":5}}}`,
+			"",
+			"data: [DONE]",
+			"",
+		}, "\n")
+		return &http.Response{
+			StatusCode: http.StatusOK,
+			Header:     http.Header{"Content-Type": []string{"text/event-stream"}},
+			Body:       io.NopCloser(strings.NewReader(streamBody)),
+		}, nil
+	}
+
+	return &http.Response{
+		StatusCode: http.StatusOK,
+		Header:     http.Header{"Content-Type": []string{"application/json"}},
+		Body: io.NopCloser(strings.NewReader(
+			`{"id":"resp_mapped","object":"response","model":"upstream-reported-model","response":{"model":"upstream-reported-model"},"status":"completed","output":[],"usage":{"input_tokens":3,"output_tokens":2,"total_tokens":5}}`,
+		)),
+	}, nil
+}
+
+func (u *openAIResponsesChannelMappingUpstream) models() []string {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	return append([]string(nil), u.requestModels...)
 }

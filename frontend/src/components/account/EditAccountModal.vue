@@ -40,6 +40,14 @@
         <p class="input-hint">{{ t('admin.accounts.notesHint') }}</p>
       </div>
 
+      <div class="rounded-lg border border-gray-200 p-3 dark:border-dark-600">
+        <label class="flex cursor-pointer items-center gap-2 text-sm">
+          <input v-model="intelligenceRoutingEnabled" type="checkbox" data-testid="intelligence-routing-enabled" />
+          <span>{{ t('admin.accounts.intelligenceRouting') }}</span>
+        </label>
+        <p class="input-hint">{{ t('admin.accounts.intelligenceRoutingHint') }}</p>
+      </div>
+
       <!-- API Key fields (only for apikey type) -->
       <div v-if="account.type === 'apikey'" class="space-y-4">
         <div v-if="!isCNApiKeyAccount || editApiProtocol !== 'adaptive'">
@@ -4125,6 +4133,7 @@ const upstreamBillingAutoProbeEnabled = ref(false)
 const upstreamBillingRateSyncEnabled = ref(false)
 const mixedScheduling = ref(false) // For antigravity accounts: enable mixed scheduling
 // 上游ID：直接上游声明请求标识的响应头名，留空不记录。
+const intelligenceRoutingEnabled = ref(false)
 const upstreamRequestIdHeader = ref('')
 const readUpstreamRequestIdHeader = (extra: unknown): string => {
   const value = (extra as Record<string, unknown> | undefined)?.upstream_request_id_header
@@ -4692,6 +4701,7 @@ const syncFormFromAccount = (newAccount: Account | null) => {
 	mixedScheduling.value = extra?.mixed_scheduling === true
 	allowOverages.value = extra?.allow_overages === true
 	upstreamRequestIdHeader.value = readUpstreamRequestIdHeader(extra)
+  intelligenceRoutingEnabled.value = extra?.intelligence_routing_enabled === true
 	openAIImagesUrlToB64JsonEnabled.value = extra?.images_url_to_b64_json === true
 	openAIImageSizeTiers.value = readOpenAIImageSizeTiers(extra)
 	autoPause5hThreshold.value = typeof extra?.auto_pause_5h_threshold === 'number' ? extra.auto_pause_5h_threshold * 100 : null
@@ -6474,6 +6484,13 @@ const handleSubmit = async () => {
         delete newExtra.upstream_request_id_header
       }
       updatePayload.extra = newExtra
+    }
+
+    if (intelligenceRoutingEnabled.value !== (props.account.extra?.intelligence_routing_enabled === true)) {
+      updatePayload.extra = {
+        ...(updatePayload.extra ?? props.account.extra),
+        intelligence_routing_enabled: intelligenceRoutingEnabled.value
+      }
     }
 
     const canContinue = await ensureAntigravityMixedChannelConfirmed(async () => {

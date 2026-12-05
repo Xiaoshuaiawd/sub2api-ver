@@ -112,7 +112,9 @@ func (h *OpenAIGatewayHandler) handleGrokMedia(c *gin.Context, endpoint service.
 			return
 		}
 	}
-	bindIntelligenceRoutingPrompt(c, requestInfo.Prompt)
+	if !bindIntelligenceRoutingPrompt(c, requestInfo.Prompt, body, h.gatewayService.IntelligenceRuleSettings()) {
+		return
+	}
 	requestModel := requestInfo.Model
 	routingModel := service.NormalizeGrokMediaModelForEndpoint(endpoint, requestModel, requestInfo.HasInputImage())
 	if endpoint.IsGenerationRequest() && strings.TrimSpace(requestModel) == "" {
