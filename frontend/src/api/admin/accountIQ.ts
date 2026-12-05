@@ -4,6 +4,7 @@ export interface AccountIQQuestion {
   id: string
   title: string
   kind: 'question' | 'probe' | 'modeltrace'
+  prompt?: string
 }
 
 interface AccountIQSample {
@@ -17,7 +18,7 @@ export interface AccountIQResult extends AccountIQSample {
   kind: AccountIQQuestion['kind']
   duration_ms: number
   correct?: boolean
-  analysis?: { prediction: string; probability: number; used_outputs: number }
+  analysis?: { prediction: string; probability: number; used_outputs: number; candidates?: Array<{ model: string; probability: number }> }
   samples?: AccountIQSample[]
 }
 

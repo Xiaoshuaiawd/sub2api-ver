@@ -11,9 +11,10 @@ import (
 )
 
 type accountIQQuestionOption struct {
-	ID    string `json:"id"`
-	Title string `json:"title"`
-	Kind  string `json:"kind"`
+	ID     string `json:"id"`
+	Title  string `json:"title"`
+	Kind   string `json:"kind"`
+	Prompt string `json:"prompt,omitempty"`
 }
 
 func (h *AccountHandler) AccountIQTests(c *gin.Context) {
@@ -30,7 +31,7 @@ func (h *AccountHandler) AccountIQTests(c *gin.Context) {
 	}
 	if catalog != nil {
 		for _, question := range catalog.Questions {
-			options = append(options, accountIQQuestionOption{ID: question.ID, Title: question.Title, Kind: question.Kind})
+			options = append(options, accountIQQuestionOption{ID: question.ID, Title: question.Title, Kind: question.Kind, Prompt: question.Prompt})
 		}
 	}
 	response.Success(c, gin.H{"enabled": catalog != nil, "questions": options})
