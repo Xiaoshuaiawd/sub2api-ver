@@ -26,9 +26,13 @@ import (
 
 type schedulerGuardFailoverCache struct {
 	service.ConcurrencyCache
+	beforeSelection func()
 }
 
-func (schedulerGuardFailoverCache) OpenAISchedulerGuardAccounts(context.Context) ([]int64, []int64, error) {
+func (cache schedulerGuardFailoverCache) OpenAISchedulerGuardAccounts(context.Context) ([]int64, []int64, error) {
+	if cache.beforeSelection != nil {
+		cache.beforeSelection()
+	}
 	return nil, nil, nil
 }
 
@@ -221,10 +225,23 @@ data: {"type":"response.completed","sequence_number":5,"response":{"id":"resp_b"
 					require.NotContains(t, rec.Body.String(), "overloaded")
 				},
 			}
-			handler := newOpenAIResponsesFailoverTestHandler(t, upstream, schedulerGuardFailoverCache{})
+			var firstSelection time.Time
+			cache := schedulerGuardFailoverCache{beforeSelection: func() {
+				if firstSelection.IsZero() {
+					firstSelection = time.Now()
+				}
+				require.True(t, rec.Flushed, "the first frame must not wait for account selection")
+				require.Equal(t, 1, strings.Count(rec.Body.String(), `"delta":" "`))
+			}}
+			handler := newOpenAIResponsesFailoverTestHandler(t, upstream, cache)
 			handler.cfg.Gateway.OpenAIResponsesSpacePrelude = true
 			enableSchedulerGuardForFailoverTest(t, handler)
+			start := time.Now()
 			handler.Responses(c)
+			require.False(t, firstSelection.IsZero())
+			elapsed := firstSelection.Sub(start)
+			require.GreaterOrEqual(t, elapsed, time.Second)
+			require.LessOrEqual(t, elapsed, 3*time.Second)
 
 			_, accounts, _ := upstream.snapshot()
 			require.Equal(t, tc.accounts, accounts)

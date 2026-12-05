@@ -734,6 +734,18 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 		return requestPayloadHashValue
 	}
 
+	// Flush the request's prelude before selecting an account or waiting for its slot.
+	if reqStream && requestPlatform == service.PlatformOpenAI && !imageIntent && !legacyCompact && !nativeV2 {
+		finishSpacePrelude, err = h.gatewayService.StartOpenAIResponsesSpacePrelude(c, body, reqModel, requestStart)
+		if err != nil {
+			if !failoverClientGone(c) {
+				h.ensureForwardErrorResponse(c, streamStarted)
+			}
+			return
+		}
+		streamStarted = streamStarted || finishSpacePrelude != nil
+	}
+
 	for {
 		// Streaming Forward intentionally detaches the upstream request so usage can
 		// be drained after a disconnect. Re-check the client context before every
@@ -875,16 +887,6 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 					accountReleaseFunc()
 				}
 			}()
-			if finishSpacePrelude == nil && reqStream && requestPlatform == service.PlatformOpenAI && !imageIntent && !legacyCompact && !nativeV2 {
-				var err error
-				finishSpacePrelude, err = h.gatewayService.StartOpenAIResponsesSpacePrelude(c, account, body, reqModel)
-				if err != nil {
-					return nil, err
-				}
-				if finishSpacePrelude != nil {
-					streamStarted = true
-				}
-			}
 			if channelMapping.Mapped {
 				return h.gatewayService.ForwardWithOriginalModel(c.Request.Context(), c, account, attemptBody, reqModel)
 			}

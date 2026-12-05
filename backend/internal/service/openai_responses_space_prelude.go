@@ -18,12 +18,13 @@ import (
 )
 
 const openAIResponsesPreludeMaxFrame = 64 << 20
+const openAIResponsesPreludeDelay = time.Second
 
 // StartOpenAIResponsesSpacePrelude writes a single gateway-owned transcript
 // prelude. Store=false requests can use a stable downstream response ID across
 // account attempts because they do not persist that ID at the provider.
-func (s *OpenAIGatewayService) StartOpenAIResponsesSpacePrelude(c *gin.Context, account *Account, body []byte, model string) (finish func(), err error) {
-	if s.cfg == nil || !s.cfg.Gateway.OpenAIResponsesSpacePrelude || !s.OpenAISchedulerGuardForAccount(account) ||
+func (s *OpenAIGatewayService) StartOpenAIResponsesSpacePrelude(c *gin.Context, body []byte, model string, requestStart time.Time) (finish func(), err error) {
+	if s.cfg == nil || !s.cfg.Gateway.OpenAIResponsesSpacePrelude || !s.OpenAISchedulerGuardEnabled() ||
 		c == nil || c.Request == nil || c.Request.URL == nil || c.Writer == nil ||
 		!strings.HasSuffix(strings.TrimRight(c.Request.URL.Path, "/"), "/responses") {
 		return nil, nil
@@ -47,6 +48,19 @@ func (s *OpenAIGatewayService) StartOpenAIResponsesSpacePrelude(c *gin.Context, 
 	}
 	if _, conflict := requestmodel.ConflictingField("application/json", body); conflict {
 		return nil, nil
+	}
+	ctx := c.Request.Context()
+	if remaining := time.Until(requestStart.Add(openAIResponsesPreludeDelay)); remaining > 0 {
+		timer := time.NewTimer(remaining)
+		defer timer.Stop()
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-timer.C:
+		}
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
 	}
 	writer := &openAIResponsesPreludeWriter{
 		ResponseWriter: c.Writer,
