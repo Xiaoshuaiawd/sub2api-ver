@@ -17,6 +17,7 @@ import (
 const stickySessionPrefix = "sticky_session:"
 const openAIResponsesSessionWindowPrefix = "openai_responses_session_window:"
 const liveCallPrefix = "live:call:"
+const openAICodexPreludeTurnStatePrefix = "openai:codex-prelude-turn:"
 
 type gatewayCache struct {
 	rdb *redis.Client
@@ -24,6 +25,19 @@ type gatewayCache struct {
 
 func NewGatewayCache(rdb *redis.Client) service.GatewayCache {
 	return &gatewayCache{rdb: rdb}
+}
+
+func (c *gatewayCache) GetOpenAICodexPreludeTurnState(ctx context.Context, key string) (string, error) {
+	state, err := c.rdb.Get(ctx, openAICodexPreludeTurnStatePrefix+key).Result()
+	if errors.Is(err, redis.Nil) {
+		return "", nil
+	}
+	return state, err
+}
+
+func (c *gatewayCache) BindOpenAICodexPreludeTurnState(ctx context.Context, key, state string, ttl time.Duration) error {
+	// Codex keeps the first state returned for a turn and echoes it on retries.
+	return c.rdb.SetNX(ctx, openAICodexPreludeTurnStatePrefix+key, state, ttl).Err()
 }
 
 // buildSessionKey 构建 session key，包含 groupID 实现分组隔离

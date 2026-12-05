@@ -260,7 +260,7 @@ gateway:
   openai_first_output_timeout_seconds: 0
   # 启用调度保护后，为 store:false 的 HTTP Responses 普通文本流在约 1 秒时发送网关占位空格。
   # 发送前完成用户并发、计费和请求准入，发送后进入账号调度。
-  # Codex 客户端依赖上游回合状态响应头，沿用正常输出时序。
+  # Codex 回合状态使用 Redis 按 API Key、会话、回合及账号隔离保存。
   openai_responses_space_prelude: false
   # Optional high/xhigh/max override (seconds, 0=use the standard timeout)
   openai_high_effort_first_output_timeout_seconds: 0

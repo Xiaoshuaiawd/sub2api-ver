@@ -43,6 +43,40 @@ func TestOpenAICodexTurnStateSeed(t *testing.T) {
 	require.Empty(t, openAICodexTurnStateSeed(nil))
 }
 
+func TestOpenAICodexTurnStatePreludeScope(t *testing.T) {
+	svc := &OpenAIGatewayService{}
+	account := &Account{ID: 42, Platform: PlatformOpenAI}
+	c, _ := newTurnStateTestContext(t, 7, "sess-1")
+	token := openAICodexPreludeTokenPrefix + "3ba609de-0d19-47fa-82db-0e2bdc9362ec"
+	c.Set(openAICodexPreludeTokenKey, token)
+	upstream := http.Header{}
+	upstream.Set(openAICodexTurnStateHeader, "private-state")
+	svc.bindOpenAICodexPreludeTurnState(c, account, upstream)
+
+	for _, tt := range []struct {
+		name      string
+		keyID     int64
+		sessionID string
+		accountID int64
+		state     string
+		want      string
+	}{
+		{"same scope", 7, "sess-1", 42, token, "private-state"},
+		{"different API key", 8, "sess-1", 42, token, ""},
+		{"different session", 7, "sess-2", 42, token, ""},
+		{"different account", 7, "sess-1", 43, token, ""},
+		{"malformed token", 7, "sess-1", 42, openAICodexPreludeTokenPrefix + "bad", ""},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			followup, _ := newTurnStateTestContext(t, tt.keyID, tt.sessionID)
+			h := http.Header{}
+			h.Set(openAICodexTurnStateHeader, tt.state)
+			svc.guardOpenAICodexTurnStateEcho(followup, &Account{ID: tt.accountID, Platform: PlatformOpenAI}, h)
+			require.Equal(t, tt.want, h.Get(openAICodexTurnStateHeader))
+		})
+	}
+}
+
 func TestRelayOpenAICodexTurnState_SetsHeaderAndRecordsProvenance(t *testing.T) {
 	svc := &OpenAIGatewayService{}
 	account := &Account{ID: 42}

@@ -29,10 +29,10 @@ func (s *OpenAIGatewayService) StartOpenAIResponsesSpacePrelude(c *gin.Context, 
 		!strings.HasSuffix(strings.TrimRight(c.Request.URL.Path, "/"), "/responses") {
 		return nil, nil
 	}
-	// Codex clients read turn-state from the winning upstream's HTTP headers.
-	// Flushing the prelude would commit our headers before that account is known.
-	if openai.IsCodexOfficialClientByHeaders(c.GetHeader("User-Agent"), c.GetHeader("originator")) ||
-		c.GetHeader(openAICodexTurnStateHeader) != "" {
+	clientTurnState := strings.TrimSpace(c.GetHeader(openAICodexTurnStateHeader))
+	turnToken := parseOpenAICodexPreludeToken(clientTurnState)
+	// An in-flight turn that already received a legacy upstream header keeps it.
+	if clientTurnState != "" && turnToken == "" {
 		return nil, nil
 	}
 	fields := gjson.GetManyBytes(body, "stream", "store", "background", "previous_response_id", "conversation", "input.#(type==\"item_reference\")")
@@ -76,6 +76,13 @@ func (s *OpenAIGatewayService) StartOpenAIResponsesSpacePrelude(c *gin.Context, 
 	c.Header("Content-Type", "text/event-stream")
 	c.Header("Cache-Control", "no-cache")
 	c.Header("X-Accel-Buffering", "no")
+	if turnToken == "" && openai.IsCodexOfficialClientByHeaders(c.GetHeader("User-Agent"), c.GetHeader("originator")) {
+		turnToken = openAICodexPreludeTokenPrefix + uuid.NewString()
+	}
+	if turnToken != "" {
+		c.Set(openAICodexPreludeTokenKey, turnToken)
+		c.Header(openAICodexTurnStateHeader, turnToken)
+	}
 	written, err := writer.writePrelude()
 	RecordOpenAIStreamKeepaliveBytes(c, written)
 	if err != nil {

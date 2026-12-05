@@ -138,7 +138,11 @@ func (s *OpenAIGatewayService) buildOpenAIWSHeaders(
 			headers.Set("conversation_id", sessionResolution.ConversationID)
 		}
 	}
-	if state := strings.TrimSpace(turnState); state != "" {
+	state := strings.TrimSpace(turnState)
+	if strings.HasPrefix(state, openAICodexPreludeTokenPrefix) {
+		state = s.resolveOpenAICodexPreludeTurnState(c, account, state)
+	}
+	if state != "" {
 		headers.Set(openAIWSTurnStateHeader, state)
 	}
 	if metadata := strings.TrimSpace(turnMetadata); metadata != "" {

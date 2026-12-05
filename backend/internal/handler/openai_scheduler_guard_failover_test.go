@@ -145,11 +145,11 @@ func TestOpenAISchedulerGuardSwitchesOverloadedAccountsOnce(t *testing.T) {
 
 type schedulerGuardPreludeUpstream struct {
 	*astraProCapturedUpstream
-	beforeAttempt func()
+	beforeAttempt func(*http.Request, int64)
 }
 
 func (u schedulerGuardPreludeUpstream) Do(req *http.Request, proxy string, accountID int64, concurrency int) (*http.Response, error) {
-	u.beforeAttempt()
+	u.beforeAttempt(req, accountID)
 	return u.astraProCapturedUpstream.Do(req, proxy, accountID, concurrency)
 }
 
@@ -219,7 +219,7 @@ data: {"type":"response.completed","sequence_number":5,"response":{"id":"resp_b"
 			}
 			upstream := schedulerGuardPreludeUpstream{
 				astraProCapturedUpstream: newAstraProCapturedUpstream(tc.first(), tc.second()),
-				beforeAttempt: func() {
+				beforeAttempt: func(*http.Request, int64) {
 					require.True(t, rec.Flushed)
 					require.Equal(t, 1, strings.Count(rec.Body.String(), `"delta":" "`))
 					require.NotContains(t, rec.Body.String(), "overloaded")
@@ -299,20 +299,72 @@ data: {"type":"response.completed","sequence_number":5,"response":{"id":"resp_b"
 		require.Contains(t, rec.Body.String(), `"delta":"Hello"`)
 	})
 
-	t.Run("Codex keeps the winning turn-state header", func(t *testing.T) {
-		response := success()
-		response.Header.Set("X-Codex-Turn-State", "winner-state")
-		upstream := newAstraProCapturedUpstream(capacityShedHTTPOverloadResponse("10"), response)
-		handler := newOpenAIResponsesFailoverTestHandler(t, upstream, schedulerGuardFailoverCache{})
-		handler.cfg.Gateway.OpenAIResponsesSpacePrelude = true
-		enableSchedulerGuardForFailoverTest(t, handler)
-		c, rec := newAstraProFailoverContext(t, `{"model":"gpt-5.4","input":"hello","stream":true,"store":false}`)
-		c.Request.Header.Set("User-Agent", "codex_cli_rs/0.100.0")
-		handler.Responses(c)
+	for _, route := range []struct {
+		name        string
+		passthrough bool
+		accountIDs  [2]int64
+	}{
+		{"native", false, [2]int64{1, 2}},
+		{"passthrough", true, [2]int64{3, 4}},
+	} {
+		t.Run("Codex early output and continuation/"+route.name, func(t *testing.T) {
+			passthrough, accountIDs := route.passthrough, route.accountIDs
+			const header = "X-Codex-Turn-State"
+			const body = `{"model":"gpt-6-luna","input":"hello","stream":true,"store":false,"reasoning":{"effort":"xhigh"}}`
+			failed := capacityShedSSEOverloadResponse("1")
+			failed.Header.Set(header, "abandoned-state")
+			winner := success()
+			winner.Header.Set(header, "winner-state")
+			c, rec := newAstraProFailoverContext(t, body)
+			c.Request.Header.Set("User-Agent", "codex_cli_rs/0.100.0")
+			c.Request.Header.Set("session_id", "codex-session")
+			var sentStates []string
+			var start time.Time
+			upstream := schedulerGuardPreludeUpstream{
+				astraProCapturedUpstream: newAstraProCapturedUpstream(failed, winner, capacityShedHTTPOverloadResponse("10"), success()),
+				beforeAttempt: func(req *http.Request, _ int64) {
+					if len(sentStates) == 0 {
+						require.True(t, rec.Flushed)
+						require.Contains(t, rec.Body.String(), `"delta":" "`)
+						require.LessOrEqual(t, time.Since(start), 3*time.Second)
+					}
+					sentStates = append(sentStates, req.Header.Get(header))
+				},
+			}
+			var additionalAccounts []service.Account
+			if passthrough {
+				for i := range 2 {
+					additionalAccounts = append(additionalAccounts, service.Account{
+						ID: accountIDs[i], Name: "responses-passthrough", Platform: service.PlatformOpenAI,
+						Type: service.AccountTypeOAuth, Status: service.StatusActive, Schedulable: true, Priority: i - 2,
+						Credentials: map[string]any{"access_token": "passthrough-token"},
+						Extra:       map[string]any{"openai_passthrough": true},
+					})
+				}
+			}
+			handler := newOpenAIResponsesFailoverTestHandler(t, upstream, schedulerGuardFailoverCache{}, additionalAccounts...)
+			handler.cfg.Gateway.OpenAIResponsesSpacePrelude = true
+			enableSchedulerGuardForFailoverTest(t, handler)
+			start = time.Now()
+			handler.Responses(c)
 
-		_, accounts, _ := upstream.snapshot()
-		require.Equal(t, []int64{1, 2}, accounts)
-		require.Equal(t, "winner-state", rec.Result().Header.Get("X-Codex-Turn-State"))
-		require.NotContains(t, rec.Body.String(), `"delta":" "`)
-	})
+			turn := rec.Result().Header.Get(header)
+			require.NotEmpty(t, turn)
+			require.NotEqual(t, "winner-state", turn)
+			require.Equal(t, 1, strings.Count(rec.Body.String(), `"delta":" "`))
+			require.Contains(t, rec.Body.String(), "event: response.completed")
+
+			followup, followupRec := newAstraProFailoverContext(t, body)
+			followup.Request.Header.Set("User-Agent", "codex_cli_rs/0.100.0")
+			followup.Request.Header.Set("session_id", "codex-session")
+			followup.Request.Header.Set(header, turn)
+			handler.Responses(followup)
+
+			_, accounts, _ := upstream.snapshot()
+			require.Equal(t, []int64{accountIDs[0], accountIDs[1], accountIDs[0], accountIDs[1]}, accounts)
+			require.Equal(t, []string{"", "", "", "winner-state"}, sentStates)
+			require.Equal(t, turn, followupRec.Result().Header.Get(header))
+			require.Contains(t, followupRec.Body.String(), "event: response.completed")
+		})
+	}
 }
