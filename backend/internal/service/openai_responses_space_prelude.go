@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"math/rand/v2"
 	"strings"
 	"sync"
 	"time"
@@ -18,7 +19,11 @@ import (
 )
 
 const openAIResponsesPreludeMaxFrame = 64 << 20
-const openAIResponsesPreludeDelay = time.Second
+
+func openAIResponsesPreludeDelay() time.Duration {
+	const minDelay, maxDelay = time.Second, 3 * time.Second
+	return minDelay + rand.N(maxDelay-minDelay+time.Nanosecond)
+}
 
 // StartOpenAIResponsesSpacePrelude writes a single gateway-owned transcript
 // prelude. Store=false requests can use a stable downstream response ID across
@@ -50,7 +55,7 @@ func (s *OpenAIGatewayService) StartOpenAIResponsesSpacePrelude(c *gin.Context, 
 		return nil, nil
 	}
 	ctx := c.Request.Context()
-	if remaining := time.Until(requestStart.Add(openAIResponsesPreludeDelay)); remaining > 0 {
+	if remaining := time.Until(requestStart.Add(openAIResponsesPreludeDelay())); remaining > 0 {
 		timer := time.NewTimer(remaining)
 		defer timer.Stop()
 		select {

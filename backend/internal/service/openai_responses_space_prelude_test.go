@@ -3,10 +3,23 @@ package service
 import (
 	"net/http/httptest"
 	"testing"
+	"time"
 
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/require"
 )
+
+func TestOpenAIResponsesPreludeDelayVariesAcrossRange(t *testing.T) {
+	var buckets [4]bool
+	for range 128 {
+		delay := openAIResponsesPreludeDelay()
+		require.GreaterOrEqual(t, delay, time.Second)
+		require.LessOrEqual(t, delay, 3*time.Second)
+		bucket := min(int((delay-time.Second)/(500*time.Millisecond)), len(buckets)-1)
+		buckets[bucket] = true
+	}
+	require.Equal(t, [4]bool{true, true, true, true}, buckets)
+}
 
 func TestOpenAIResponsesPreludePreservesHeartbeatFrames(t *testing.T) {
 	rec := httptest.NewRecorder()

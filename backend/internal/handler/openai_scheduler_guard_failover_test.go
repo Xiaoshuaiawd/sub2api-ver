@@ -241,7 +241,8 @@ data: {"type":"response.completed","sequence_number":5,"response":{"id":"resp_b"
 			require.False(t, firstSelection.IsZero())
 			elapsed := firstSelection.Sub(start)
 			require.GreaterOrEqual(t, elapsed, time.Second)
-			require.LessOrEqual(t, elapsed, 3*time.Second)
+			// Allow for scheduling and writing the frame after the sampled deadline.
+			require.LessOrEqual(t, elapsed, 3500*time.Millisecond)
 
 			_, accounts, _ := upstream.snapshot()
 			require.Equal(t, tc.accounts, accounts)
@@ -326,7 +327,7 @@ data: {"type":"response.completed","sequence_number":5,"response":{"id":"resp_b"
 					if len(sentStates) == 0 {
 						require.True(t, rec.Flushed)
 						require.Contains(t, rec.Body.String(), `"delta":" "`)
-						require.LessOrEqual(t, time.Since(start), 3*time.Second)
+						require.LessOrEqual(t, time.Since(start), 3500*time.Millisecond)
 					}
 					sentStates = append(sentStates, req.Header.Get(header))
 				},
