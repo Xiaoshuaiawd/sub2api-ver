@@ -45,7 +45,7 @@
           <div>
             <label for="account-iq-effort" class="input-label">{{ t('admin.accounts.iqTest.effort') }}</label>
             <Select id="account-iq-effort" v-model="effort" :options="effortOptions"
-              :aria-label="t('admin.accounts.iqTest.effort')" :disabled="running" />
+              :aria-label="t('admin.accounts.iqTest.effort')" :disabled="running || loadingReasoning || !reasoningLevels.length" />
           </div>
         </div>
       </div>
@@ -121,7 +121,7 @@
       <button type="button" class="btn btn-secondary" @click="running ? cancel() : emit('close')">
         {{ t(running ? 'common.cancel' : 'common.close') }}
       </button>
-      <button type="submit" form="account-iq-test" class="btn btn-primary flex items-center gap-2" :disabled="running || !question">
+      <button type="submit" form="account-iq-test" class="btn btn-primary flex items-center gap-2" :disabled="!canStart">
         <Icon name="play" size="sm" />
         {{ t(mode === 'modeltrace' ? 'admin.accounts.iqTest.startFingerprint' : 'admin.accounts.iqTest.start') }}
       </button>
@@ -133,7 +133,7 @@
 import { computed, onMounted, onUnmounted, ref, shallowRef, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { getAvailableModels } from '@/api/admin/accounts'
-import { runAccountIQTest } from '@/api/admin/accountIQ'
+import { getAccountIQReasoning, runAccountIQTest } from '@/api/admin/accountIQ'
 import type { AccountIQQuestion, AccountIQResult } from '@/api/admin/accountIQ'
 import BaseDialog from '@/components/common/BaseDialog.vue'
 import Select from '@/components/common/Select.vue'
@@ -163,11 +163,13 @@ const questionOptions = computed(() => questionsInMode.value.map(item => ({ valu
 const model = ref('')
 const effort = ref('')
 const models = shallowRef<Awaited<ReturnType<typeof getAvailableModels>>>([])
-const defaultOption = computed(() => ({ value: '', label: t('admin.accounts.iqTest.default') }))
-const modelOptions = computed(() => [defaultOption.value, ...models.value.map(item => ({ value: item.id, label: item.display_name || item.id }))])
+const preferredModel = computed(() => props.account.platform === 'anthropic' ? 'claude-opus-5-5' : 'gpt-6-astra')
+const modelOptions = computed(() => models.value.map(item => ({ value: item.id, label: item.display_name || item.id })))
+const reasoningLevels = ref<string[]>([])
+const loadingReasoning = ref(false)
 const effortOptions = computed(() => [
-  defaultOption.value,
-  ...['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra'].map(value => ({ value, label: value }))
+  { value: '', label: t(loadingReasoning.value ? 'common.loading' : 'admin.accounts.iqTest.default') },
+  ...reasoningLevels.value.map(value => ({ value, label: value }))
 ])
 
 const activeClass = 'bg-primary-100 text-primary-700 dark:bg-primary-900/40 dark:text-primary-300'
@@ -176,6 +178,7 @@ const emptyClass = 'rounded-lg border border-dashed border-gray-300 p-9 text-cen
 const outputClass = 'max-h-52 overflow-auto whitespace-pre-wrap break-words rounded-lg bg-gray-950 p-3 text-sm text-gray-100'
 const error = ref('')
 const running = ref(false)
+const canStart = computed(() => !running.value && !loadingReasoning.value && Boolean(question.value && model.value.trim()))
 const showHistory = ref(false)
 const saveFailed = ref(false)
 const record = shallowRef<TestRecord | null>(null)
@@ -212,6 +215,7 @@ const svgPreview = computed(() => {
   return sanitized ? 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(sanitized) : ''
 })
 
+let mounted = true
 onMounted(async () => {
   try {
     const stored = JSON.parse(localStorage.getItem(storageKey) || '[]')
@@ -220,11 +224,40 @@ onMounted(async () => {
     saveFailed.value = true
   }
   try {
-    models.value = await getAvailableModels(props.account.id)
+    const discovered = await getAvailableModels(props.account.id)
+    if (!mounted) return
+    models.value = discovered.filter(item => item.id.trim() && !item.id.includes('*') && !/^gpt-image-/i.test(item.id))
   } catch {
     // Model aliases can still be entered manually in the picker.
   }
+  if (mounted && !model.value) {
+    model.value = models.value.find(item => item.id === preferredModel.value)?.id
+      ?? models.value[0]?.id ?? preferredModel.value
+  }
 })
+
+watch(model, async (selection, _, onCleanup) => {
+  effort.value = ''
+  reasoningLevels.value = []
+  const modelID = selection.trim()
+  loadingReasoning.value = Boolean(modelID)
+  if (!modelID) return
+
+  const request = new AbortController()
+  onCleanup(() => request.abort())
+  try {
+    const result = await getAccountIQReasoning(props.account.id, modelID, request.signal)
+    if (request.signal.aborted) return
+    reasoningLevels.value = result.supported_reasoning_levels
+    effort.value = reasoningLevels.value.includes(result.default_reasoning_level)
+      ? result.default_reasoning_level
+      : reasoningLevels.value[0] ?? ''
+  } catch {
+    // Use the provider default when the model's supported levels are unavailable.
+  } finally {
+    if (!request.signal.aborted) loadingReasoning.value = false
+  }
+}, { flush: 'sync' })
 
 function selectMode(next: Mode) {
   if (mode.value === next) return
@@ -251,11 +284,14 @@ function cancel() {
   controller = undefined
   running.value = false
 }
-onUnmounted(cancel)
+onUnmounted(() => {
+  mounted = false
+  cancel()
+})
 
 async function start() {
   const item = question.value
-  if (running.value || !item) return
+  if (!item || !canStart.value) return
   const request = new AbortController()
   controller = request
   running.value = true

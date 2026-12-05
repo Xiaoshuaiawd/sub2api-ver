@@ -27,6 +27,14 @@ export async function getAccountIQTests(signal?: AbortSignal) {
   return data
 }
 
+export async function getAccountIQReasoning(id: number, model: string, signal: AbortSignal) {
+  const { data } = await apiClient.get<{ supported_reasoning_levels: string[]; default_reasoning_level: string }>(
+    `/admin/accounts/${id}/iq-test/reasoning`,
+    { params: { model_id: model }, signal }
+  )
+  return data
+}
+
 export async function runAccountIQTest(id: number, question: string, model: string, effort: string, signal: AbortSignal) {
   const { data } = await apiClient.post<AccountIQResult>(`/admin/accounts/${id}/iq-test`, {
     question_id: question,
