@@ -132,7 +132,7 @@ func (s *GatewayService) Forward(ctx context.Context, c *gin.Context, account *A
 				validationModel = resolved
 			}
 		} else if account.Type == AccountTypeAPIKey {
-			validationModel = account.GetMappedModel(validationModel)
+			validationModel = AccountMappedModelForRequest(ctx, account, validationModel)
 		}
 	}
 	if account != nil && account.Platform == PlatformAnthropic {
@@ -162,7 +162,7 @@ func (s *GatewayService) Forward(ctx context.Context, c *gin.Context, account *A
 		passthroughBody := parsed.Body.Bytes()
 		passthroughModel := parsed.Model
 		if passthroughModel != "" {
-			if mappedModel := account.GetMappedModel(passthroughModel); mappedModel != passthroughModel {
+			if mappedModel := AccountMappedModelForRequest(ctx, account, passthroughModel); mappedModel != passthroughModel {
 				passthroughBody = s.replaceModelInBody(passthroughBody, mappedModel)
 				logger.LegacyPrintf("service.gateway", "Passthrough model mapping: %s -> %s (account: %s)", parsed.Model, mappedModel, account.Name)
 				passthroughModel = mappedModel
@@ -320,7 +320,7 @@ func (s *GatewayService) Forward(ctx context.Context, c *gin.Context, account *A
 	mappedModel := reqModel
 	mappingSource := ""
 	if account.Type == AccountTypeAPIKey {
-		mappedModel = account.GetMappedModel(reqModel)
+		mappedModel = AccountMappedModelForRequest(ctx, account, reqModel)
 		if mappedModel != reqModel {
 			mappingSource = "account"
 		}
@@ -1021,7 +1021,10 @@ func (s *GatewayService) isUpstreamModelRestrictedByChannel(ctx context.Context,
 	if s.channelService == nil {
 		return false
 	}
-	upstreamModel := resolveAccountUpstreamModel(account, requestedModel)
+	upstreamModel, matched := ResolveAccountOriginalModelMapping(ctx, account)
+	if !matched {
+		upstreamModel = resolveAccountUpstreamModel(account, requestedModel)
+	}
 	if upstreamModel == "" {
 		return false
 	}

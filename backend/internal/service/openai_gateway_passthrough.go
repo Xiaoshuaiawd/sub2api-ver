@@ -144,8 +144,22 @@ func (s *OpenAIGatewayService) forwardOpenAIPassthrough(
 	}
 	requestedModel := reqModel
 	upstreamPassthroughModel := ""
-	if isOpenAIResponsesCompactPath(c) {
-		compactMappedModel := s.resolveOpenAICompactFallbackModel(account, reqModel)
+	compactPath := isOpenAIResponsesCompactPath(c)
+	if accountModel, matched := ResolveAccountOriginalModelMapping(ctx, account); matched && !compactPath {
+		nextBody, setErr := sjson.SetBytes(body, "model", accountModel)
+		if setErr != nil {
+			return nil, fmt.Errorf("set account passthrough model: %w", setErr)
+		}
+		body = nextBody
+		upstreamPassthroughModel = accountModel
+		attemptImageIntentInvalidated = true
+	}
+	if compactPath {
+		compactInput := AccountModelMappingInput(ctx, account, reqModel, true)
+		compactMappedModel := s.resolveOpenAICompactFallbackModel(account, compactInput)
+		if _, matched := ResolveAccountOriginalModelMapping(ctx, account); matched && compactMappedModel == "" {
+			compactMappedModel = AccountMappedModelForRequest(ctx, account, reqModel)
+		}
 		if compactMappedModel != "" && compactMappedModel != reqModel {
 			nextBody, setErr := sjson.SetBytes(body, "model", compactMappedModel)
 			if setErr != nil {

@@ -750,6 +750,11 @@ func (s *OpenAIGatewayService) proxyResponsesWebSocketV2Passthrough(
 		if mapErr != nil {
 			return mapErr
 		}
+		if hooks.PassthroughAccountModel != nil {
+			if accountModel := hooks.PassthroughAccountModel(1); accountModel != "" {
+				mappedModel = accountModel
+			}
+		}
 		if mappedModel = strings.TrimSpace(mappedModel); mappedModel != "" {
 			firstClientMessage = s.ReplaceModelInBody(firstClientMessage, mappedModel)
 		}
@@ -1089,6 +1094,11 @@ func (s *OpenAIGatewayService) proxyResponsesWebSocketV2Passthrough(
 					upstreamModel, err := hooks.MapRequestModel(turnNo, requestModelForThisFrame)
 					if err != nil {
 						return payload, nil, err
+					}
+					if hooks.PassthroughAccountModel != nil {
+						if accountModel := hooks.PassthroughAccountModel(turnNo); accountModel != "" {
+							upstreamModel = accountModel
+						}
 					}
 					if upstreamModel = strings.TrimSpace(upstreamModel); upstreamModel != "" {
 						payload = s.ReplaceModelInBody(payload, upstreamModel)

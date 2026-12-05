@@ -423,18 +423,19 @@ func inflightAccountMappedModelsFromSnapshot(list inflightSnapshotLister, resolv
 		if err != nil {
 			return nil
 		}
-		if IsIntelligenceRouting(ctx) {
-			accounts = filterIntelligenceRoutingAccounts(ctx, accounts)
-		}
-		return accountMappedModelsFrom(accounts, model)
+		accounts = filterIntelligenceRoutingAccounts(ctx, accounts)
+		return accountMappedModelsFromContext(ctx, accounts, model)
 	}
 }
 
-func accountMappedModelsFrom(accounts []Account, model string) []string {
+func accountMappedModelsFromContext(ctx context.Context, accounts []Account, model string) []string {
 	var seen map[string]struct{}
 	var out []string
 	for i := range accounts {
-		mapped, matched := accounts[i].ResolveMappedModel(model)
+		mapped, matched := ResolveAccountOriginalModelMapping(ctx, &accounts[i])
+		if !matched {
+			mapped, matched = accounts[i].ResolveMappedModel(model)
+		}
 		mapped = strings.TrimSpace(mapped)
 		if !matched || mapped == "" || mapped == model {
 			continue
@@ -490,7 +491,8 @@ func inflightBillingModelCandidates(ctx context.Context, deps inflightEstimateDe
 	}
 	if deps.resolveMapping != nil {
 		m := deps.resolveMapping(ctx, *apiKey.GroupID, channelInput)
-		probeAccountMapping = IsIntelligenceRouting(ctx) && (m.BillingModelSource == BillingModelSourceUpstream || m.BillingModelSource == BillingModelSourceResponse)
+		_, _, hasAccountMappingBasis := AccountModelMappingModels(ctx)
+		probeAccountMapping = (IsIntelligenceRouting(ctx) || hasAccountMappingBasis) && (m.BillingModelSource == BillingModelSourceUpstream || m.BillingModelSource == BillingModelSourceResponse)
 		// Account mappings are resolved from the actual forwarded model. The
 		// configured channel target can still be the billing basis when this
 		// request deliberately bypasses channel forwarding.

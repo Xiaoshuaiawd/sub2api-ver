@@ -137,3 +137,13 @@ func contentModerationRequestID(ctx context.Context) string {
 	}
 	return ""
 }
+
+func clientRequestedUsageFieldsForAccount(c *gin.Context, mapping service.ChannelMappingResult, fallbackModel, upstreamModel string, account *service.Account, compact bool) service.ChannelUsageFields {
+	source := fallbackModel
+	if c != nil && c.Request != nil {
+		if model, _, ok := service.AccountModelMappingModels(c.Request.Context()); ok {
+			source = model
+		}
+	}
+	return clientRequestedUsageFields(c, mapping.ForAccount(account, source, compact), fallbackModel, upstreamModel)
+}

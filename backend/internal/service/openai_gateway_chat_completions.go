@@ -164,7 +164,7 @@ func (s *OpenAIGatewayService) forwardAsChatCompletions(
 	routingModel := ""
 	if account.routesByModel() {
 		requestedModel := strings.TrimSpace(gjson.GetBytes(body, "model").String())
-		routingModel = normalizeOpenAIModelForUpstream(account, resolveOpenAIChannelForwardModel(account, requestedModel, defaultMappedModel))
+		routingModel = normalizeOpenAIModelForUpstream(account, resolveHTTPChannelForwardModel(ctx, account, requestedModel, defaultMappedModel))
 	}
 	if account.IsOpenCodeGo() && IsOpenCodeUnsupportedModel(routingModel) {
 		return nil, writeOpenCodeUnsupportedModelError(c, false, routingModel)
@@ -205,8 +205,9 @@ func (s *OpenAIGatewayService) forwardAsChatCompletions(
 
 	// 2. Resolve model mapping early so compat prompt_cache_key injection can
 	// derive a stable seed from the final upstream model family.
-	billingModel := resolveOpenAIChannelForwardModel(account, originalModel, defaultMappedModel)
+	billingModel := resolveHTTPChannelForwardModel(ctx, account, originalModel, defaultMappedModel)
 	upstreamModel := normalizeOpenAIModelForUpstream(account, billingModel)
+	originalModel = gatewayClientResponseModel(c, originalModel)
 	juiceEffort := extractOpenAIReasoningEffortFromBody(body, upstreamModel, billingModel, originalModel)
 	juiceEffort = ApplyThinkingEnabledFallback(juiceEffort, body, billingModel)
 	juiceEffortValue := ""

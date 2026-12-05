@@ -88,6 +88,7 @@ func (h *GatewayHandler) SystemOne(c *gin.Context) {
 	pricingCtx, pricingAt := service.WithGatewayTokenRequestPricing(c.Request.Context())
 	c.Request = c.Request.WithContext(pricingCtx)
 	channelMapping, _ := h.gatewayService.ResolveChannelMappingAndRestrict(c.Request.Context(), apiKey.GroupID, model)
+	c.Request = c.Request.WithContext(service.WithAccountModelMapping(c.Request.Context(), model, channelMapping.MappedModel))
 	subscription, _ := middleware2.GetSubscriptionFromContext(c)
 
 	streamStarted := false
@@ -267,7 +268,7 @@ func (h *GatewayHandler) recordSystemOneUsage(c *gin.Context, apiKey *service.AP
 	// An interior pointer into SystemOneForwardResult would also retain its
 	// response body while usage waits in the queue. Copy only billing metadata.
 	forwardResult := result.ForwardResult
-	channelUsageFields := clientRequestedUsageFields(c, mapping, model, result.UpstreamModel)
+	channelUsageFields := clientRequestedUsageFieldsForAccount(c, mapping, model, result.UpstreamModel, account, false)
 	h.submitMandatoryUsageRecordTask(c.Request.Context(), func(ctx context.Context) {
 		if err := h.gatewayService.RecordUsage(ctx, &service.RecordUsageInput{
 			Result:             &forwardResult,

@@ -128,6 +128,7 @@ func (h *GatewayHandler) GeminiCachedContentsCreate(c *gin.Context) {
 	}
 
 	channelMapping, _ := h.gatewayService.ResolveChannelMappingAndRestrict(c.Request.Context(), apiKey.GroupID, modelName)
+	c.Request = c.Request.WithContext(service.WithAccountModelMapping(c.Request.Context(), modelName, channelMapping.MappedModel))
 	reqModel := modelName
 	if channelMapping.Mapped {
 		modelName = channelMapping.MappedModel
@@ -216,8 +217,8 @@ func (h *GatewayHandler) GeminiCachedContentsCreate(c *gin.Context) {
 		attempts++
 		setOpsSelectedAccount(c, account.ID, account.Platform)
 
-		mappedModel := account.GetMappedModel(modelName)
-		usageFields := clientRequestedUsageFields(c, channelMapping, reqModel, mappedModel)
+		mappedModel := service.AccountMappedModelForRequest(c.Request.Context(), account, modelName)
+		usageFields := clientRequestedUsageFieldsForAccount(c, channelMapping, reqModel, mappedModel, account, false)
 		if !h.gatewayService.CacheStoragePriced(c.Request.Context(), &service.RecordUsageInput{
 			Result:             &service.ForwardResult{Model: modelName, UpstreamModel: mappedModel, CacheStorageTokenHours: 1},
 			APIKey:             apiKey,

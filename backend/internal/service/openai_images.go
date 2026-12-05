@@ -803,7 +803,7 @@ func (s *OpenAIGatewayService) forwardOpenAIImagesAPIKey(
 	if err := validateCompatibleImagesModel(requestModel); err != nil {
 		return nil, err
 	}
-	upstreamModel := account.GetMappedModel(requestModel)
+	upstreamModel := AccountMappedModelForRequest(ctx, account, requestModel)
 	if err := validateCompatibleImagesModel(upstreamModel); err != nil {
 		return nil, err
 	}
@@ -1190,9 +1190,11 @@ func (s *OpenAIGatewayService) handleOpenAIImagesStreamingResponse(
 	// never completed downstream by the gateway's own error frame. These strings
 	// share storage with sseData and are bounded by the same SSE event limits.
 	var pendingRawLines []string
+	var pendingRawBytes int64
 	discardRawEvent := func() {
 		clear(pendingRawLines)
 		pendingRawLines = pendingRawLines[:0]
+		pendingRawBytes = 0
 	}
 	flushRawEvent := func() {
 		defer discardRawEvent()
@@ -1292,8 +1294,6 @@ func (s *OpenAIGatewayService) handleOpenAIImagesStreamingResponse(
 	flushSSEEvent := func() {
 		flushRawEvent()
 		sseData.Flush(processSSEData)
-		if direct == nil {
-		}
 	}
 
 	processLine := func(line []byte) {
@@ -1307,6 +1307,12 @@ func (s *OpenAIGatewayService) handleOpenAIImagesStreamingResponse(
 		rawLine := string(line)
 		trimmedLine := strings.TrimRight(rawLine, "\r\n")
 		if !clientDisconnected && direct == nil {
+			pendingRawBytes += int64(len(line))
+			if pendingRawBytes > fallbackLimit {
+				discardRawEvent()
+				streamErr = fmt.Errorf("%w: image SSE event limit=%d", ErrUpstreamResponseBodyTooLarge, fallbackLimit)
+				return
+			}
 			pendingRawLines = append(pendingRawLines, rawLine)
 			if trimmedLine == "" {
 				flushRawEvent()

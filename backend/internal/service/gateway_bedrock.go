@@ -68,7 +68,7 @@ func (s *GatewayService) forwardBedrock(
 	body := parsed.Body.Bytes()
 
 	region := bedrockRuntimeRegion(account)
-	mappedModel, ok := ResolveBedrockModelID(account, reqModel)
+	mappedModel, ok := ResolveBedrockModelID(account, AccountModelMappingInput(ctx, account, reqModel, false))
 	if !ok {
 		return nil, fmt.Errorf("unsupported bedrock model: %s", reqModel)
 	}

@@ -34,7 +34,7 @@ func TestIntelligenceChannelMappingOpenAIHTTP(t *testing.T) {
 				wantUpstream string
 				history      string
 			}{
-				{"ordinary_retains_channel_mapping", false, map[string]any{"client-model-a": "account-model-c", "upstream-model-b": "upstream-model-b"}, "upstream-model-b", ""},
+				{"ordinary_uses_account_mapping_first", false, map[string]any{"client-model-a": "account-model-c", "upstream-model-b": "upstream-model-b"}, "account-model-c", ""},
 				{"intelligence_preserves_original_model", true, map[string]any{"client-model-a": "client-model-a"}, "client-model-a", ""},
 				{"intelligence_preserves_account_mapping", true, map[string]any{"client-model-a": "account-model-c"}, "account-model-c", ""},
 				{"ordinary_after_intelligence_history", false, map[string]any{"upstream-model-b": "upstream-model-b"}, "upstream-model-b", "Create an SVG of a pelican riding a bicycle"},
@@ -125,14 +125,8 @@ func TestIntelligenceChannelMappingResponsesWebSocket(t *testing.T) {
 				accountModelMapping: map[string]any{"public-model": "account-model"},
 			})
 			require.Len(t, got.upstreamPayloads, 2)
-			// WebSocket passthrough has always skipped account-level mapping;
-			// ctx_pool retains it. Both must skip the channel mapping.
-			want := "account-model"
-			if mode == service.OpenAIWSIngressModePassthrough {
-				want = "public-model"
-			}
 			for _, payload := range got.upstreamPayloads {
-				require.Equal(t, want, gjson.GetBytes(payload, "model").String())
+				require.Equal(t, "account-model", gjson.GetBytes(payload, "model").String())
 			}
 		})
 	}

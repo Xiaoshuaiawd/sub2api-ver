@@ -899,8 +899,8 @@ func (s *GatewayService) handleStreamingResponse(ctx context.Context, resp *http
 		flusher.Flush()
 	}
 
-	needModelReplace := gatewayClientResponseModel(c, originalModel) != mappedModel
-	clientModel := gatewayClientResponseModel(c, "")
+	clientModel := gatewayClientResponseModel(c, compositeClientModel(ctx, ""))
+	needModelReplace := originalModel != mappedModel
 	clientDisconnected := false // 客户端断开标志，断开后继续读取上游以获取完整usage
 	toolNameRestorer := newToolNameStreamRestorer(toolNameRewriteFromContext(c))
 	sawTerminalEvent := false
@@ -1052,8 +1052,8 @@ func (s *GatewayService) handleStreamingResponse(ctx context.Context, resp *http
 
 		if needModelReplace {
 			if msg, ok := event["message"].(map[string]any); ok {
-				if model, ok := msg["model"].(string); ok && (model == mappedModel || clientModel != originalModel) {
-					msg["model"] = clientModel
+				if model, ok := msg["model"].(string); ok && model == mappedModel {
+					msg["model"] = originalModel
 					eventChanged = true
 				}
 			}
