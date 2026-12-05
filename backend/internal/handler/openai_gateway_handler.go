@@ -735,8 +735,9 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 	}
 
 	// Flush the request's prelude before selecting an account or waiting for its slot.
+	var spacePreludeMs *int
 	if reqStream && requestPlatform == service.PlatformOpenAI && !imageIntent && !legacyCompact && !nativeV2 {
-		finishSpacePrelude, err = h.gatewayService.StartOpenAIResponsesSpacePrelude(c, body, reqModel, requestStart)
+		finishSpacePrelude, spacePreludeMs, err = h.gatewayService.StartOpenAIResponsesSpacePrelude(c, body, reqModel, requestStart)
 		if err != nil {
 			if !failoverClientGone(c) {
 				h.ensureForwardErrorResponse(c, streamStarted)
@@ -939,6 +940,7 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 					APIKeyService:      h.apiKeyService,
 					QuotaPlatform:      quotaPlatform,
 					SessionID:          sessionID,
+					SpacePreludeMs:     spacePreludeMs,
 					ChannelUsageFields: channelUsageFields,
 					PricingAt:          pricingAt,
 					CyberBlocked:       cyberBlocked,

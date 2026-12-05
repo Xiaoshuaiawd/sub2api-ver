@@ -28,31 +28,31 @@ func openAIResponsesPreludeDelay() time.Duration {
 // StartOpenAIResponsesSpacePrelude writes a single gateway-owned transcript
 // prelude. Store=false requests can use a stable downstream response ID across
 // account attempts because they do not persist that ID at the provider.
-func (s *OpenAIGatewayService) StartOpenAIResponsesSpacePrelude(c *gin.Context, body []byte, model string, requestStart time.Time) (finish func(), err error) {
+func (s *OpenAIGatewayService) StartOpenAIResponsesSpacePrelude(c *gin.Context, body []byte, model string, requestStart time.Time) (finish func(), elapsedMs *int, err error) {
 	if s.cfg == nil || !s.cfg.Gateway.OpenAIResponsesSpacePrelude || !s.OpenAISchedulerGuardEnabled() ||
 		c == nil || c.Request == nil || c.Request.URL == nil || c.Writer == nil ||
 		!strings.HasSuffix(strings.TrimRight(c.Request.URL.Path, "/"), "/responses") {
-		return nil, nil
+		return nil, nil, nil
 	}
 	clientTurnState := strings.TrimSpace(c.GetHeader(openAICodexTurnStateHeader))
 	turnToken := parseOpenAICodexPreludeToken(clientTurnState)
 	// An in-flight turn that already received a legacy upstream header keeps it.
 	if clientTurnState != "" && turnToken == "" {
-		return nil, nil
+		return nil, nil, nil
 	}
 	fields := gjson.GetManyBytes(body, "stream", "store", "background", "previous_response_id", "conversation", "input.#(type==\"item_reference\")")
 	if fields[0].Type != gjson.True || fields[1].Type != gjson.False || fields[2].Bool() ||
 		fields[3].String() != "" || fields[4].Type != gjson.Null || fields[5].Exists() {
-		return nil, nil
+		return nil, nil, nil
 	}
 	// A standalone whitespace item cannot be decoded as a structured response.
 	for _, format := range gjson.GetManyBytes(body, "text.format.type", "response_format.type") {
 		if format := strings.TrimSpace(format.String()); format != "" && format != "text" {
-			return nil, nil
+			return nil, nil, nil
 		}
 	}
 	if _, conflict := requestmodel.ConflictingField("application/json", body); conflict {
-		return nil, nil
+		return nil, nil, nil
 	}
 	ctx := c.Request.Context()
 	if remaining := time.Until(requestStart.Add(openAIResponsesPreludeDelay())); remaining > 0 {
@@ -60,12 +60,12 @@ func (s *OpenAIGatewayService) StartOpenAIResponsesSpacePrelude(c *gin.Context, 
 		defer timer.Stop()
 		select {
 		case <-ctx.Done():
-			return nil, ctx.Err()
+			return nil, nil, ctx.Err()
 		case <-timer.C:
 		}
 	}
 	if err := ctx.Err(); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	writer := &openAIResponsesPreludeWriter{
 		ResponseWriter: c.Writer,
@@ -91,16 +91,17 @@ func (s *OpenAIGatewayService) StartOpenAIResponsesSpacePrelude(c *gin.Context, 
 	written, err := writer.writePrelude()
 	RecordOpenAIStreamKeepaliveBytes(c, written)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	writer.ResponseWriter.Flush()
+	ms := int(time.Since(requestStart).Milliseconds())
 	c.Writer = writer
 	return func() {
 		defer func() { c.Writer = writer.ResponseWriter }()
 		if c.Request.Context().Err() == nil {
 			writer.finish()
 		}
-	}, nil
+	}, &ms, nil
 }
 
 type openAIResponsesPreludeWriter struct {

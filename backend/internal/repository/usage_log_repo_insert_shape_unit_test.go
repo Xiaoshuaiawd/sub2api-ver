@@ -70,6 +70,7 @@ func requireStaticInsertMatchesArgTypes(t *testing.T, query string) {
 // 直接手写 $1..$N 的 INSERT 路径，防止加列后漏补占位符只在集成测试才暴露。
 func TestUsageLogStaticInsertShape_PlaceholdersMatchArgTypes(t *testing.T) {
 	upstreamRequestID := "20260902080329-oneapi"
+	spacePreludeMs := 1735
 	log := &service.UsageLog{
 		UserID:            1,
 		APIKeyID:          2,
@@ -78,9 +79,11 @@ func TestUsageLogStaticInsertShape_PlaceholdersMatchArgTypes(t *testing.T) {
 		UpstreamRequestID: &upstreamRequestID,
 		Model:             "claude-3",
 		InputTokens:       10,
+		SpacePreludeMs:    &spacePreludeMs,
 		CreatedAt:         time.Date(2026, 9, 2, 12, 0, 0, 0, time.UTC),
 	}
 	prepared := prepareUsageLogInsert(log)
+	require.Equal(t, sql.NullInt64{Int64: 1735, Valid: true}, prepared.args[len(prepared.args)-1])
 	args := anySliceToDriverValues(prepared.args)
 
 	t.Run("createSingle", func(t *testing.T) {
@@ -129,7 +132,7 @@ func TestPrepareUsageLogInsert_UpstreamRequestIDArgWiring(t *testing.T) {
 	})
 	require.Len(t, prepared.args, len(usageLogInsertArgTypes))
 
-	idx := len(prepared.args) - 6
+	idx := len(prepared.args) - 7
 	arg, ok := prepared.args[idx].(sql.NullString)
 	require.True(t, ok, "upstream_request_id arg should be sql.NullString, got %T", prepared.args[idx])
 	require.True(t, arg.Valid)

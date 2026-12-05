@@ -2952,6 +2952,25 @@ func TestGatewayServiceCalculateRecordUsageCost_GroupImagePriceOverridesChannelI
 	require.InDelta(t, 0.042, cost.ActualCost, 1e-12)
 }
 
+func TestOpenAIGatewayServiceRecordUsage_KeepsSpacePreludeAndUpstreamTiming(t *testing.T) {
+	logStub := &openAIRecordUsageLogRepoStub{inserted: true}
+	svc := newOpenAIRecordUsageServiceForTest(logStub, &openAIRecordUsageUserRepoStub{}, &openAIRecordUsageSubRepoStub{}, nil)
+	realMs, spaceMs := 7800, 1735
+	require.NoError(t, svc.RecordUsage(context.Background(), &OpenAIRecordUsageInput{
+		SpacePreludeMs: &spaceMs,
+		Result: &OpenAIForwardResult{
+			Model: "gpt-5", Stream: true, Duration: 9 * time.Second, FirstTokenMs: &realMs,
+			Usage: OpenAIUsage{InputTokens: 100, OutputTokens: 10},
+		},
+		APIKey:  &APIKey{ID: 20, UserID: 21, Group: &Group{RateMultiplier: 1}},
+		User:    &User{ID: 21},
+		Account: &Account{ID: 22},
+	}))
+	require.NotNil(t, logStub.lastLog)
+	require.Equal(t, &realMs, logStub.lastLog.FirstTokenMs)
+	require.Equal(t, &spaceMs, logStub.lastLog.SpacePreludeMs)
+}
+
 func TestRecordUsageKeepsCompactionSemanticFlagOrthogonalToTransport(t *testing.T) {
 	logStub := &openAIRecordUsageLogRepoStub{inserted: true}
 	svc := newOpenAIRecordUsageServiceForTest(logStub, &openAIRecordUsageUserRepoStub{}, &openAIRecordUsageSubRepoStub{}, nil)
