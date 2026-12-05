@@ -258,6 +258,9 @@ gateway:
   # Pre-output attempt staging is capped at 8 MiB; overflow fails over without exposing partial SSE data.
   # 首次输出前的单次尝试暂存上限为 8 MiB；溢出时切号且不暴露不完整 SSE 数据。
   openai_first_output_timeout_seconds: 0
+  # 启用调度保护后，为 store:false 的 HTTP Responses 普通文本流发送网关占位空格。
+  # Codex 客户端依赖上游回合状态响应头，沿用正常输出时序。
+  openai_responses_space_prelude: false
   # Optional high/xhigh/max override (seconds, 0=use the standard timeout)
   openai_high_effort_first_output_timeout_seconds: 0
   # Max request body size in bytes (default: 256MB)

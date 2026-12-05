@@ -10,7 +10,9 @@ import (
 	"database/sql"
 	"encoding/hex"
 	"encoding/json"
+	"io"
 	"net/http"
+	"strings"
 	"testing"
 	"time"
 
@@ -135,4 +137,165 @@ func TestOpenAISchedulerGuardSwitchesOverloadedAccountsOnce(t *testing.T) {
 	require.Equal(t, []int64{1, 2, 3}, accountIDs)
 	require.Equal(t, http.StatusOK, rec.Code)
 	require.Equal(t, "completed", gjson.GetBytes(rec.Body.Bytes(), "status").String())
+}
+
+type schedulerGuardPreludeUpstream struct {
+	*astraProCapturedUpstream
+	beforeAttempt func()
+}
+
+func (u schedulerGuardPreludeUpstream) Do(req *http.Request, proxy string, accountID int64, concurrency int) (*http.Response, error) {
+	u.beforeAttempt()
+	return u.astraProCapturedUpstream.Do(req, proxy, accountID, concurrency)
+}
+
+func TestOpenAISchedulerGuardResponsesSpacePrelude(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+
+	const winning = `event: response.created
+data: {"type":"response.created","sequence_number":0,"response":{"id":"resp_b","status":"in_progress","output":[]}}
+
+event: response.in_progress
+data: {"type":"response.in_progress","sequence_number":1,"response":{"id":"resp_b","status":"in_progress","output":[]}}
+
+event: response.output_item.added
+data: {"type":"response.output_item.added","sequence_number":2,"output_index":0,"item":{"id":"msg_real","type":"message","role":"assistant","content":[]}}
+
+event: response.content_part.added
+data: {"type":"response.content_part.added","sequence_number":3,"output_index":0,"content_index":0,"item_id":"msg_real","part":{"type":"output_text","text":""}}
+
+event: response.output_text.delta
+data: {"type":"response.output_text.delta","sequence_number":4,"output_index":0,"content_index":0,"item_id":"msg_real","delta":"Hello"}
+
+event: response.completed
+data: {"type":"response.completed","sequence_number":5,"response":{"id":"resp_b","status":"completed","output":[{"id":"msg_real","type":"message","role":"assistant","content":[{"type":"output_text","text":"Hello"}]}],"usage":{"input_tokens":2,"output_tokens":1}}}
+
+`
+	stream := func(body string) *http.Response {
+		return &http.Response{
+			StatusCode: http.StatusOK,
+			Header:     http.Header{"Content-Type": {"text/event-stream"}},
+			Body:       io.NopCloser(strings.NewReader(body)),
+		}
+	}
+	success := func() *http.Response { return stream(winning) }
+	successAtEOF := func() *http.Response { return stream(strings.TrimRight(winning, "\n")) }
+
+	for _, tc := range []struct {
+		name     string
+		first    func() *http.Response
+		second   func() *http.Response
+		accounts []int64
+		winner   bool
+	}{
+		{"HTTP overload", func() *http.Response { return capacityShedHTTPOverloadResponse("10") }, success, []int64{1, 2}, true},
+		{"SSE overload before real text", func() *http.Response { return capacityShedSSEOverloadResponse("1") }, successAtEOF, []int64{1, 2}, true},
+		{"exhausted", func() *http.Response { return capacityShedSSEOverloadResponse("1") }, func() *http.Response { return capacityShedHTTPOverloadResponse("1000") }, []int64{1, 2}, false},
+		{"SSE overload after real text", func() *http.Response {
+			first, _, _ := strings.Cut(winning, "event: response.completed")
+			failure := capacityShedSSEOverloadResponse("1")
+			tail, err := io.ReadAll(failure.Body)
+			require.NoError(t, err)
+			require.NoError(t, failure.Body.Close())
+			_, overload, found := strings.Cut(string(tail), "event: error")
+			require.True(t, found)
+			failure.Body = io.NopCloser(strings.NewReader(first + "event: error" + overload))
+			return failure
+		}, success, []int64{1}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c, rec := newAstraProFailoverContext(t, `{"model":"gpt-5.4","input":"hello","stream":true,"store":false}`)
+			if tc.name == "SSE overload before real text" {
+				// Simulate a keepalive while waiting for the user or account slot.
+				setOpenAIClientTransportHTTP(c)
+				written, err := c.Writer.WriteString(string(SSEPingFormatComment))
+				require.NoError(t, err)
+				recordGatewayStreamHeartbeat(c, written)
+				c.Writer.Flush()
+			}
+			upstream := schedulerGuardPreludeUpstream{
+				astraProCapturedUpstream: newAstraProCapturedUpstream(tc.first(), tc.second()),
+				beforeAttempt: func() {
+					require.True(t, rec.Flushed)
+					require.Equal(t, 1, strings.Count(rec.Body.String(), `"delta":" "`))
+					require.NotContains(t, rec.Body.String(), "overloaded")
+				},
+			}
+			handler := newOpenAIResponsesFailoverTestHandler(t, upstream, schedulerGuardFailoverCache{})
+			handler.cfg.Gateway.OpenAIResponsesSpacePrelude = true
+			enableSchedulerGuardForFailoverTest(t, handler)
+			handler.Responses(c)
+
+			_, accounts, _ := upstream.snapshot()
+			require.Equal(t, tc.accounts, accounts)
+			require.Equal(t, http.StatusOK, rec.Code)
+			require.Equal(t, "text/event-stream", rec.Header().Get("Content-Type"))
+			require.NotContains(t, rec.Body.String(), `"id":"resp_shed"`)
+			require.NotContains(t, rec.Body.String(), `"id":"resp_b"`)
+
+			var events []gjson.Result
+			for _, line := range strings.Split(rec.Body.String(), "\n") {
+				if payload, ok := strings.CutPrefix(line, "data: "); ok {
+					events = append(events, gjson.Parse(payload))
+				}
+			}
+			require.GreaterOrEqual(t, len(events), 9)
+			for index, event := range events {
+				require.Equal(t, int64(index), event.Get("sequence_number").Int())
+			}
+			require.Equal(t, "response.created", events[0].Get("type").String())
+			require.Equal(t, "response.in_progress", events[1].Get("type").String())
+			require.Equal(t, "response.output_item.added", events[2].Get("type").String())
+			require.Equal(t, "response.content_part.added", events[3].Get("type").String())
+			require.Equal(t, "response.output_text.delta", events[4].Get("type").String())
+			require.Equal(t, " ", events[4].Get("delta").String())
+			require.Equal(t, events[2].Get("item.id").String(), events[4].Get("item_id").String())
+			require.Equal(t, 1, strings.Count(rec.Body.String(), `"delta":" "`))
+			last := events[len(events)-1]
+			require.Equal(t, events[0].Get("response.id").String(), last.Get("response.id").String())
+			require.Equal(t, " ", last.Get("response.output.0.content.0.text").String())
+			if tc.winner {
+				require.Equal(t, "response.completed", last.Get("type").String())
+				require.Equal(t, "Hello", last.Get("response.output.1.content.0.text").String())
+				require.Equal(t, int64(1), last.Get("response.usage.output_tokens").Int())
+				require.Contains(t, rec.Body.String(), `"output_index":1`)
+				require.NotContains(t, rec.Body.String(), "overloaded")
+			} else {
+				require.Equal(t, "response.failed", last.Get("type").String())
+				require.Contains(t, last.Get("response.error.message").String(), "overloaded")
+			}
+			require.Equal(t, 1, strings.Count(rec.Body.String(), "event: response.created"))
+			require.Equal(t, 1, strings.Count(rec.Body.String(), "event: response.completed")+strings.Count(rec.Body.String(), "event: response.failed"))
+		})
+	}
+
+	t.Run("stored response keeps its upstream ID", func(t *testing.T) {
+		upstream := newAstraProCapturedUpstream(success())
+		handler := newOpenAIResponsesFailoverTestHandler(t, upstream, schedulerGuardFailoverCache{})
+		handler.cfg.Gateway.OpenAIResponsesSpacePrelude = true
+		enableSchedulerGuardForFailoverTest(t, handler)
+		c, rec := newAstraProFailoverContext(t, `{"model":"gpt-5.4","input":"hello","stream":true,"store":true}`)
+		handler.Responses(c)
+
+		require.NotContains(t, rec.Body.String(), `"delta":" "`)
+		require.Contains(t, rec.Body.String(), `"id":"resp_b"`)
+		require.Contains(t, rec.Body.String(), `"delta":"Hello"`)
+	})
+
+	t.Run("Codex keeps the winning turn-state header", func(t *testing.T) {
+		response := success()
+		response.Header.Set("X-Codex-Turn-State", "winner-state")
+		upstream := newAstraProCapturedUpstream(capacityShedHTTPOverloadResponse("10"), response)
+		handler := newOpenAIResponsesFailoverTestHandler(t, upstream, schedulerGuardFailoverCache{})
+		handler.cfg.Gateway.OpenAIResponsesSpacePrelude = true
+		enableSchedulerGuardForFailoverTest(t, handler)
+		c, rec := newAstraProFailoverContext(t, `{"model":"gpt-5.4","input":"hello","stream":true,"store":false}`)
+		c.Request.Header.Set("User-Agent", "codex_cli_rs/0.100.0")
+		handler.Responses(c)
+
+		_, accounts, _ := upstream.snapshot()
+		require.Equal(t, []int64{1, 2}, accounts)
+		require.Equal(t, "winner-state", rec.Result().Header.Get("X-Codex-Turn-State"))
+		require.NotContains(t, rec.Body.String(), `"delta":" "`)
+	})
 }

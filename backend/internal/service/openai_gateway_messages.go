@@ -1492,7 +1492,7 @@ func (s *OpenAIGatewayService) handleAnthropicStreamingResponse(
 				continue
 			}
 			if !clientOutputStarted {
-				recordOpenAIStreamKeepaliveBytes(c, n)
+				RecordOpenAIStreamKeepaliveBytes(c, n)
 			}
 			c.Writer.Flush()
 		}

@@ -401,6 +401,12 @@ func NewOpenAIGatewayHandler(
 func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 	// 局部兜底：确保该 handler 内部任何 panic 都不会击穿到进程级。
 	streamStarted := false
+	var finishSpacePrelude func()
+	defer func() {
+		if finishSpacePrelude != nil {
+			finishSpacePrelude()
+		}
+	}()
 	defer h.recoverResponsesPanic(c, &streamStarted)
 	compactStartedAt := time.Now()
 	defer h.logOpenAIRemoteCompactOutcome(c, compactStartedAt)
@@ -869,6 +875,16 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 					accountReleaseFunc()
 				}
 			}()
+			if finishSpacePrelude == nil && reqStream && requestPlatform == service.PlatformOpenAI && !imageIntent && !legacyCompact && !nativeV2 {
+				var err error
+				finishSpacePrelude, err = h.gatewayService.StartOpenAIResponsesSpacePrelude(c, account, body, reqModel)
+				if err != nil {
+					return nil, err
+				}
+				if finishSpacePrelude != nil {
+					streamStarted = true
+				}
+			}
 			if channelMapping.Mapped {
 				return h.gatewayService.ForwardWithOriginalModel(c.Request.Context(), c, account, attemptBody, reqModel)
 			}

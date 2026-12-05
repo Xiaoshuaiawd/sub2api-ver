@@ -1462,7 +1462,7 @@ func (s *OpenAIGatewayService) handleChatStreamingResponse(
 			}
 			written, err := fmt.Fprint(c.Writer, ":\n\n")
 			if guardKeepalive {
-				recordOpenAIStreamKeepaliveBytes(c, written)
+				RecordOpenAIStreamKeepaliveBytes(c, written)
 			}
 			if err != nil {
 				logger.L().Info("openai chat_completions stream: client disconnected during keepalive",

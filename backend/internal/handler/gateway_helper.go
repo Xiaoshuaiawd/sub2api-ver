@@ -22,6 +22,9 @@ func recordGatewayStreamHeartbeat(c *gin.Context, written int) {
 	if c == nil || written <= 0 {
 		return
 	}
+	if service.GetOpenAIClientTransport(c) == service.OpenAIClientTransportHTTP {
+		service.RecordOpenAIStreamKeepaliveBytes(c, written)
+	}
 	total, _ := c.Get(gatewayStreamHeartbeatBytesKey)
 	bytes, _ := total.(int)
 	c.Set(gatewayStreamHeartbeatBytesKey, bytes+written)

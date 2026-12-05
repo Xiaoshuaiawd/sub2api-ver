@@ -1,0 +1,331 @@
+package service
+
+import (
+	"bytes"
+	"encoding/json"
+	"errors"
+	"io"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/Wei-Shaw/sub2api/internal/pkg/openai"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/requestmodel"
+	"github.com/gin-gonic/gin"
+	"github.com/google/uuid"
+	"github.com/tidwall/gjson"
+	"github.com/tidwall/sjson"
+)
+
+const openAIResponsesPreludeMaxFrame = 64 << 20
+
+// StartOpenAIResponsesSpacePrelude writes a single gateway-owned transcript
+// prelude. Store=false requests can use a stable downstream response ID across
+// account attempts because they do not persist that ID at the provider.
+func (s *OpenAIGatewayService) StartOpenAIResponsesSpacePrelude(c *gin.Context, account *Account, body []byte, model string) (finish func(), err error) {
+	if s.cfg == nil || !s.cfg.Gateway.OpenAIResponsesSpacePrelude || !s.OpenAISchedulerGuardForAccount(account) ||
+		c == nil || c.Request == nil || c.Request.URL == nil || c.Writer == nil ||
+		!strings.HasSuffix(strings.TrimRight(c.Request.URL.Path, "/"), "/responses") {
+		return nil, nil
+	}
+	// Codex clients read turn-state from the winning upstream's HTTP headers.
+	// Flushing the prelude would commit our headers before that account is known.
+	if openai.IsCodexOfficialClientByHeaders(c.GetHeader("User-Agent"), c.GetHeader("originator")) ||
+		c.GetHeader(openAICodexTurnStateHeader) != "" {
+		return nil, nil
+	}
+	fields := gjson.GetManyBytes(body, "stream", "store", "background", "previous_response_id", "conversation", "input.#(type==\"item_reference\")")
+	if fields[0].Type != gjson.True || fields[1].Type != gjson.False || fields[2].Bool() ||
+		fields[3].String() != "" || fields[4].Type != gjson.Null || fields[5].Exists() {
+		return nil, nil
+	}
+	// A standalone whitespace item cannot be decoded as a structured response.
+	for _, format := range gjson.GetManyBytes(body, "text.format.type", "response_format.type") {
+		if format := strings.TrimSpace(format.String()); format != "" && format != "text" {
+			return nil, nil
+		}
+	}
+	if _, conflict := requestmodel.ConflictingField("application/json", body); conflict {
+		return nil, nil
+	}
+	writer := &openAIResponsesPreludeWriter{
+		ResponseWriter: c.Writer,
+		responseID:     "resp_" + uuid.NewString(),
+		itemID:         "msg_" + uuid.NewString(),
+		createdAt:      time.Now().Unix(),
+		model:          model,
+	}
+	writer.placeholder = marshalResponsesPrelude(gin.H{
+		"id": writer.itemID, "type": "message", "role": "assistant", "status": "completed",
+		"content": []any{responsesPreludePart(" ")},
+	})
+	c.Header("Content-Type", "text/event-stream")
+	c.Header("Cache-Control", "no-cache")
+	c.Header("X-Accel-Buffering", "no")
+	written, err := writer.writePrelude()
+	RecordOpenAIStreamKeepaliveBytes(c, written)
+	if err != nil {
+		return nil, err
+	}
+	writer.ResponseWriter.Flush()
+	c.Writer = writer
+	return func() {
+		defer func() { c.Writer = writer.ResponseWriter }()
+		if c.Request.Context().Err() == nil {
+			writer.finish()
+		}
+	}, nil
+}
+
+type openAIResponsesPreludeWriter struct {
+	gin.ResponseWriter
+	mu          sync.Mutex
+	pending     []byte
+	responseID  string
+	itemID      string
+	createdAt   int64
+	model       string
+	sequence    int64
+	placeholder json.RawMessage
+	terminal    bool
+	writeErr    error
+}
+
+func responsesPreludePart(text string) gin.H {
+	return gin.H{"type": "output_text", "text": text, "annotations": []any{}, "logprobs": []any{}}
+}
+
+func marshalResponsesPrelude(value any) []byte {
+	result, _ := json.Marshal(value)
+	return result
+}
+
+func (w *openAIResponsesPreludeWriter) initialResponse() gin.H {
+	return gin.H{
+		"id": w.responseID, "object": "response", "created_at": w.createdAt,
+		"status": "in_progress", "model": w.model, "output": []any{},
+		"error": nil, "usage": nil, "background": false, "store": false,
+		"instructions": nil, "metadata": gin.H{}, "parallel_tool_calls": true,
+		"tool_choice": "auto", "tools": []any{}, "temperature": 1, "top_p": 1,
+	}
+}
+
+func (w *openAIResponsesPreludeWriter) writePrelude() (int, error) {
+	part := responsesPreludePart(" ")
+	output := gin.H{"output_index": 0, "content_index": 0, "item_id": w.itemID}
+	events := []struct {
+		name    string
+		payload gin.H
+	}{
+		{"response.created", gin.H{"response": w.initialResponse()}},
+		{"response.in_progress", gin.H{"response": w.initialResponse()}},
+		{"response.output_item.added", gin.H{"output_index": 0, "item": gin.H{
+			"id": w.itemID, "type": "message", "role": "assistant", "status": "in_progress", "content": []any{},
+		}}},
+		{"response.content_part.added", gin.H{"output_index": 0, "content_index": 0, "item_id": w.itemID, "part": responsesPreludePart("")}},
+		{"response.output_text.delta", gin.H{"output_index": 0, "content_index": 0, "item_id": w.itemID, "delta": " ", "logprobs": []any{}}},
+		{"response.output_text.done", gin.H{"output_index": 0, "content_index": 0, "item_id": w.itemID, "text": " ", "logprobs": []any{}}},
+		{"response.content_part.done", output},
+		{"response.output_item.done", gin.H{"output_index": 0, "item": w.placeholder}},
+	}
+	output["part"] = part
+	var buffer bytes.Buffer
+	for _, event := range events {
+		event.payload["type"] = event.name
+		event.payload["sequence_number"] = w.sequence
+		w.sequence++
+		buffer.WriteString("event: " + event.name + "\ndata: ")
+		buffer.Write(marshalResponsesPrelude(event.payload))
+		buffer.WriteString("\n\n")
+	}
+	return w.ResponseWriter.Write(buffer.Bytes())
+}
+
+func (w *openAIResponsesPreludeWriter) Write(data []byte) (int, error) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.writeErr != nil {
+		return 0, w.writeErr
+	}
+	if w.terminal {
+		return len(data), nil
+	}
+	// Detached passthrough keepalives have their own accounting and can arrive
+	// between fragments of another event.
+	if bytes.Equal(data, []byte(": keepalive\n\n")) || bytes.Equal(data, []byte(":\n\n")) {
+		n, err := w.ResponseWriter.Write(data)
+		w.writeErr = err
+		return n, err
+	}
+	if len(data) > openAIResponsesPreludeMaxFrame-len(w.pending) {
+		w.writeErr = errors.New("Responses SSE event exceeds prelude framing limit")
+		return 0, w.writeErr
+	}
+	w.pending = append(w.pending, data...)
+	for {
+		end := bytes.Index(w.pending, []byte("\n\n"))
+		if end < 0 {
+			break
+		}
+		frame := w.pending[:end]
+		if err := w.writeFrame(frame); err != nil {
+			w.writeErr = err
+			return 0, err
+		}
+		w.pending = w.pending[end+2:]
+	}
+	if len(w.pending) == 0 {
+		w.pending = nil
+	}
+	return len(data), nil
+}
+
+func (w *openAIResponsesPreludeWriter) WriteString(data string) (int, error) {
+	return w.Write([]byte(data))
+}
+
+func (w *openAIResponsesPreludeWriter) Flush() {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.ResponseWriter.Flush()
+}
+
+func (w *openAIResponsesPreludeWriter) writeFrame(frame []byte) error {
+	var data []byte
+	eventName := ""
+	for line := range bytes.SplitSeq(frame, []byte("\n")) {
+		if event, ok := extractOpenAISSEEventLine(string(line)); ok {
+			eventName = event
+		}
+		if payload, ok := extractOpenAISSEDataLine(string(line)); ok {
+			if len(data) > 0 {
+				data = append(data, '\n')
+			}
+			data = append(data, payload...)
+		}
+	}
+	if w.terminal {
+		return nil
+	}
+	if bytes.Equal(bytes.TrimSpace(data), []byte("[DONE]")) {
+		_, err := io.WriteString(w.ResponseWriter, "data: [DONE]\n\n")
+		w.terminal = err == nil
+		return err
+	}
+	eventName = effectiveOpenAISSEEventType(data, eventName)
+	// Preserve upstream heartbeat bytes for the gateway's existing keepalive
+	// accounting. They can be emitted independently of the model response.
+	if eventName == "keepalive" || (len(data) == 0 && bytes.HasPrefix(frame, []byte(":"))) {
+		_, err := io.WriteString(w.ResponseWriter, string(frame)+"\n\n")
+		return err
+	}
+	if eventName == "" || !gjson.ValidBytes(data) {
+		return nil
+	}
+	switch eventName {
+	case "response.created", "response.in_progress", "response.queued":
+		return nil
+	case "error":
+		code := gjson.GetBytes(data, "error.code").String()
+		if code == "" {
+			code = gjson.GetBytes(data, "code").String()
+		}
+		message := extractOpenAISSEErrorMessage(data)
+		return w.writeFailed(code, message)
+	}
+	// Renumber only SSE events delivered on this downstream response. Each
+	// provider attempt has its own sequence, ID and output index space.
+	var err error
+	data, err = sjson.SetBytes(data, "sequence_number", w.sequence)
+	if err != nil {
+		return err
+	}
+	if id := gjson.GetBytes(data, "response_id"); id.Type == gjson.String {
+		data, err = sjson.SetBytes(data, "response_id", w.responseID)
+		if err != nil {
+			return err
+		}
+	}
+	if index := gjson.GetBytes(data, "output_index"); index.Type == gjson.Number || gjson.GetBytes(data, "item_id").Exists() || gjson.GetBytes(data, "item").IsObject() {
+		data, err = sjson.SetBytes(data, "output_index", index.Int()+1)
+		if err != nil {
+			return err
+		}
+	}
+	if gjson.GetBytes(data, "response").IsObject() {
+		data, err = w.rewriteResponse(data)
+		if err != nil {
+			return err
+		}
+	}
+	if bytes.Contains(data, []byte("\n")) {
+		var compact bytes.Buffer
+		if err := json.Compact(&compact, data); err != nil {
+			return err
+		}
+		data = compact.Bytes()
+	}
+	_, err = io.WriteString(w.ResponseWriter, "event: "+eventName+"\ndata: "+string(data)+"\n\n")
+	if err == nil {
+		w.sequence++
+		w.terminal = openAIStreamEventTypeIsTerminal(eventName)
+	}
+	return err
+}
+
+func (w *openAIResponsesPreludeWriter) rewriteResponse(data []byte) ([]byte, error) {
+	var err error
+	data, err = sjson.SetBytes(data, "response.id", w.responseID)
+	if err != nil {
+		return nil, err
+	}
+	data, err = sjson.SetBytes(data, "response.created_at", w.createdAt)
+	if err != nil {
+		return nil, err
+	}
+	output := []json.RawMessage{w.placeholder}
+	for _, item := range gjson.GetBytes(data, "response.output").Array() {
+		output = append(output, json.RawMessage(item.Raw))
+	}
+	return sjson.SetBytes(data, "response.output", output)
+}
+
+func (w *openAIResponsesPreludeWriter) finish() {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.terminal || w.writeErr != nil {
+		return
+	}
+	// The upstream scanner accepts a final data line that ends at EOF. Dispatch
+	// it with an SSE blank line so clients still receive the terminal event.
+	if len(w.pending) > 0 {
+		if err := w.writeFrame(w.pending); err != nil || w.terminal {
+			w.ResponseWriter.Flush()
+			return
+		}
+	}
+	code := gjson.GetBytes(w.pending, "error.code").String()
+	message := gjson.GetBytes(w.pending, "error.message").String()
+	_ = w.writeFailed(code, message)
+}
+
+func (w *openAIResponsesPreludeWriter) writeFailed(code, message string) error {
+	if code == "" {
+		code = "upstream_error"
+	}
+	if message == "" {
+		message = "Upstream response ended without a terminal event"
+	}
+	response := w.initialResponse()
+	response["status"] = "failed"
+	response["output"] = []json.RawMessage{w.placeholder}
+	response["error"] = gin.H{"code": code, "message": message}
+	data := marshalResponsesPrelude(gin.H{"type": "response.failed", "sequence_number": w.sequence, "response": response})
+	if _, err := io.WriteString(w.ResponseWriter, "event: response.failed\ndata: "+string(data)+"\n\n"); err != nil {
+		return err
+	}
+	w.sequence++
+	w.terminal = true
+	w.ResponseWriter.Flush()
+	return nil
+}
