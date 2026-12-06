@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Wei-Shaw/sub2api/internal/config"
 	"github.com/stretchr/testify/require"
 )
 
@@ -13,10 +14,11 @@ type schedulerGuard429TestCache struct {
 	ConcurrencyCache
 	accountID int64
 	cooldown  time.Duration
+	cooling   []int64
 }
 
-func (*schedulerGuard429TestCache) OpenAISchedulerGuardAccounts(context.Context) ([]int64, []int64, error) {
-	return nil, nil, nil
+func (c *schedulerGuard429TestCache) OpenAISchedulerGuardAccounts(context.Context) ([]int64, []int64, error) {
+	return c.cooling, nil, nil
 }
 
 func (*schedulerGuard429TestCache) AdmitOpenAISchedulerGuardAccount(context.Context, int64, string) (bool, bool, error) {
@@ -54,4 +56,56 @@ func TestOpenAISchedulerGuardCountsActualOutput(t *testing.T) {
 	require.True(t, openAIResponsesPayloadHasGuardOutput(`{"type":"response.output_text.delta","delta":"Hello"}`, ""))
 	require.False(t, openAIChatPayloadHasGuardOutput(`{"choices":[{"delta":{"role":"assistant","content":" "}}]}`))
 	require.True(t, openAIChatPayloadHasGuardOutput(`{"choices":[{"delta":{"content":"Hello"}}]}`))
+}
+
+func TestOpenAISchedulerGuardStickySelectionUsesSharedLatencyCooldown(t *testing.T) {
+	resetOpenAIAdvancedSchedulerSettingCacheForTest()
+	t.Cleanup(resetOpenAIAdvancedSchedulerSettingCacheForTest)
+	const stickyID, spareID int64 = 21101, 21102
+	const sessionHash = "warm-responses-session"
+	groupID := int64(10101)
+	manager := &PluginManager{}
+	manager.schedulerGuardID.Store(1)
+	concurrency := &schedulerGuard429TestCache{ConcurrencyCache: schedulerTestConcurrencyCache{}}
+	stats := newOpenAIAccountRuntimeStats()
+	cfg := &config.Config{}
+	cfg.Gateway.OpenAIScheduler.StickyEscapeEnabled = true
+	cfg.Gateway.OpenAIScheduler.StickyEscapeTTFTMs = 15000
+	cfg.Gateway.OpenAIScheduler.StickyEscapeErrorRate = 0.5
+	svc := &OpenAIGatewayService{
+		accountRepo: schedulerTestOpenAIAccountRepo{accounts: []Account{
+			{ID: stickyID, Platform: PlatformOpenAI, Type: AccountTypeOAuth, Status: StatusActive, Schedulable: true, Concurrency: 1, GroupIDs: []int64{groupID}},
+			{ID: spareID, Platform: PlatformOpenAI, Type: AccountTypeOAuth, Status: StatusActive, Schedulable: true, Concurrency: 1, GroupIDs: []int64{groupID}},
+		}},
+		cache: &schedulerTestGatewayCache{
+			sessionBindings: map[string]int64{"openai:" + sessionHash: stickyID},
+		},
+		cfg: cfg, pluginManager: manager, concurrencyService: NewConcurrencyService(concurrency),
+		rateLimitService: newOpenAIAdvancedSchedulerRateLimitService("true"), openaiAccountStats: stats,
+	}
+	ctx := context.WithValue(context.Background(), openAISchedulerStickyWritebackKey{}, &openAISchedulerStickyWriteback{})
+	selectAccount := func(want int64, sticky bool) {
+		t.Helper()
+		selection, decision, err := svc.SelectAccountWithScheduler(ctx, &groupID, "", sessionHash, "gpt-5.1", nil, OpenAIUpstreamTransportAny, false)
+		require.NoError(t, err)
+		require.NotNil(t, selection)
+		if selection.ReleaseFunc != nil {
+			defer selection.ReleaseFunc()
+		}
+		require.Equal(t, want, selection.Account.ID)
+		require.Equal(t, sticky, decision.StickySessionHit)
+	}
+
+	slowTTFT := 24000
+	stats.report(stickyID, true, &slowTTFT)
+	concurrency.cooling = []int64{stickyID}
+	selectAccount(spareID, false)
+
+	concurrency.cooling = nil
+	selectAccount(stickyID, true)
+
+	for range 4 {
+		stats.report(stickyID, false, nil)
+	}
+	selectAccount(spareID, false)
 }

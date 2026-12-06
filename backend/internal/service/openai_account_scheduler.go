@@ -565,6 +565,11 @@ func (s *defaultOpenAIAccountScheduler) selectBySessionHash(
 		return nil, false, nil
 	}
 	escapeCfg := s.service.openAIStickyEscapeConfig()
+	if openAISchedulerStickyWritebackFromContext(ctx) != nil && s.service.OpenAISchedulerGuardForAccount(account) {
+		// Shared cooldown controls latency-based escape for guarded Responses.
+		// A node's old TTFT average must not keep an eligible account out.
+		escapeCfg.ttftMs = math.Inf(1)
+	}
 	if reason, errorRate, ttft, shouldEscape := s.shouldEscapeStickyAccount(accountID, escapeCfg); shouldEscape && !req.DisableStickyEscape {
 		slog.Info("sticky_escape_triggered",
 			"account_id", accountID,
