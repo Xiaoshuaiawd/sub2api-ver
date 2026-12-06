@@ -12,6 +12,7 @@ import (
 	"encoding/json"
 	"io"
 	"net/http"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -32,6 +33,7 @@ type schedulerGuardFailoverCache struct {
 	denyAdmission   bool
 	cooling         []int64
 	recovering      []int64
+	busyProbes      []int64
 }
 
 func (cache schedulerGuardFailoverCache) OpenAISchedulerGuardAccounts(context.Context) ([]int64, []int64, error) {
@@ -41,8 +43,12 @@ func (cache schedulerGuardFailoverCache) OpenAISchedulerGuardAccounts(context.Co
 	return cache.cooling, cache.recovering, nil
 }
 
-func (cache schedulerGuardFailoverCache) AdmitOpenAISchedulerGuardAccount(context.Context, int64, string) (bool, bool, error) {
-	return !cache.denyAdmission, false, nil
+func (cache schedulerGuardFailoverCache) AdmitOpenAISchedulerGuardAccount(_ context.Context, id int64, _ string) (bool, bool, error) {
+	return !cache.denyAdmission && !slices.Contains(cache.busyProbes, id), false, nil
+}
+
+func (cache schedulerGuardFailoverCache) OpenAISchedulerGuardBusyProbes(context.Context, []int64, string) ([]int64, error) {
+	return cache.busyProbes, nil
 }
 
 func (cache schedulerGuardFailoverCache) ObserveOpenAISchedulerGuardOutput(_ context.Context, id int64, _ string, cooldown time.Duration) error {
@@ -185,6 +191,33 @@ func TestOpenAISchedulerGuardAdmissionRejectionsDoNotReportProfitControl(t *test
 	require.Empty(t, selected)
 	require.Equal(t, http.StatusServiceUnavailable, rec.Code)
 	require.Equal(t, "No available accounts", gjson.GetBytes(rec.Body.Bytes(), "error.message").String())
+}
+
+func TestOpenAISchedulerGuardSkipsBusyProbesBeforeSelectingAnotherAccount(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	upstream := newAstraProCapturedUpstream(astra200())
+	var busyProbes []int64
+	var accounts []service.Account
+	for id := int64(1); id <= maxProfitVetoAttempts; id++ {
+		busyProbes = append(busyProbes, id)
+	}
+	const availableID int64 = maxProfitVetoAttempts + 1
+	for id := int64(3); id <= availableID; id++ {
+		accounts = append(accounts, service.Account{
+			ID: id, Platform: service.PlatformOpenAI, Type: service.AccountTypeOAuth,
+			Status: service.StatusActive, Schedulable: true, Priority: int(id),
+			Credentials: map[string]any{"access_token": "test-token"},
+		})
+	}
+	cache := schedulerGuardFailoverCache{recovering: busyProbes, busyProbes: busyProbes}
+	handler := newOpenAIResponsesFailoverTestHandler(t, upstream, cache, accounts...)
+	enableSchedulerGuardForFailoverTest(t, handler)
+	c, rec := newAstraProFailoverContext(t, astraProRequestBody)
+	handler.Responses(c)
+
+	_, selected, _ := upstream.snapshot()
+	require.Equal(t, []int64{availableID}, selected)
+	require.Equal(t, http.StatusOK, rec.Code)
 }
 
 func TestOpenAISchedulerGuardSkipsOAuth429AccountOnNextRequest(t *testing.T) {
@@ -452,10 +485,13 @@ data: {"type":"response.completed","sequence_number":4,"response":{"id":"resp_up
 	for _, tc := range []struct {
 		name        string
 		passthrough bool
+		firstError  string
 		accounts    []int64
 	}{
-		{"native", false, []int64{1, 2}},
-		{"passthrough", true, []int64{3, 4}},
+		{"native", false, "", []int64{1, 2}},
+		{"passthrough overload", true, "", []int64{3, 4}},
+		{"passthrough chained gateway 503", true, profitVetoExhaustedMessage, []int64{3, 4}},
+		{"passthrough generic 503", true, "Upstream service temporarily unavailable", []int64{3, 4}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			c, rec := newAstraProFailoverContext(t, body)
@@ -466,8 +502,15 @@ data: {"type":"response.completed","sequence_number":4,"response":{"id":"resp_up
 				Header:     http.Header{"Content-Type": {"text/event-stream"}, header: {"upstream-state"}},
 				Body:       io.NopCloser(strings.NewReader(stream)),
 			}
+			failure := capacityShedHTTPOverloadResponse("10")
+			if tc.firstError != "" {
+				payload, err := json.Marshal(gin.H{"error": gin.H{"message": tc.firstError, "type": "api_error"}})
+				require.NoError(t, err)
+				require.NoError(t, failure.Body.Close())
+				failure.Body = io.NopCloser(bytes.NewReader(payload))
+			}
 			upstream := schedulerGuardObservedUpstream{
-				astraProCapturedUpstream: newAstraProCapturedUpstream(capacityShedHTTPOverloadResponse("10"), success),
+				astraProCapturedUpstream: newAstraProCapturedUpstream(failure, success),
 				beforeAttempt: func(*http.Request, int64) {
 					require.False(t, rec.Flushed)
 					require.Zero(t, rec.Body.Len())

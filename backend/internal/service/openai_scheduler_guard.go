@@ -22,6 +22,7 @@ const (
 
 type OpenAISchedulerGuardCache interface {
 	OpenAISchedulerGuardAccounts(ctx context.Context) (cooling, recovering []int64, err error)
+	OpenAISchedulerGuardBusyProbes(ctx context.Context, recovering []int64, owner string) ([]int64, error)
 	AdmitOpenAISchedulerGuardAccount(ctx context.Context, accountID int64, owner string) (allowed, claimed bool, err error)
 	ObserveOpenAISchedulerGuardOutput(ctx context.Context, accountID int64, owner string, cooldown time.Duration) error
 	ReleaseOpenAISchedulerGuardProbe(ctx context.Context, accountID int64, owner string) error
@@ -48,13 +49,22 @@ func (s *OpenAIGatewayService) selectWithOpenAISchedulerGuard(
 		return nil, OpenAIAccountScheduleDecision{}, fmt.Errorf("%w: scheduler cooldown unavailable", ErrNoAvailableAccounts)
 	}
 	readCtx, cancel := context.WithTimeout(ctx, openAISchedulerGuardRedisTimeout)
-	cooling, _, err := cache.OpenAISchedulerGuardAccounts(readCtx)
-	cancel()
+	defer cancel()
+	cooling, recovering, err := cache.OpenAISchedulerGuardAccounts(readCtx)
 	if err != nil {
 		slog.WarnContext(ctx, "openai_scheduler_guard_read_failed", "error", err)
 		return nil, OpenAIAccountScheduleDecision{}, fmt.Errorf("%w: scheduler cooldown unavailable", ErrNoAvailableAccounts)
 	}
-	if len(cooling) == 0 {
+	var probing []int64
+	if len(recovering) != 0 {
+		probing, err = cache.OpenAISchedulerGuardBusyProbes(readCtx, recovering, openAISchedulerGuardOwner(ctx))
+		if err != nil {
+			// Terminal admission still checks the lease if the prefilter fails.
+			slog.WarnContext(ctx, "openai_scheduler_guard_probe_read_failed", "error", err)
+		}
+	}
+	cancel()
+	if len(cooling)+len(probing) == 0 {
 		return selectAccount(excluded)
 	}
 	if sticky := openAISchedulerStickyWritebackFromContext(ctx); sticky != nil && sticky.coolingAccountID == 0 && len(cooling) > 0 {
@@ -62,13 +72,14 @@ func (s *OpenAIGatewayService) selectWithOpenAISchedulerGuard(
 			sticky.coolingAccountID = id
 		}
 	}
-	filtered := make(map[int64]struct{}, len(excluded)+len(cooling))
+	filtered := make(map[int64]struct{}, len(excluded)+len(cooling)+len(probing))
 	maps.Copy(filtered, excluded)
 	for _, id := range cooling {
 		filtered[id] = struct{}{}
 	}
-	// Expired cooldowns re-enter normal selection. Admission still grants only
-	// one recovery probe per account across gateway instances.
+	for _, id := range probing {
+		filtered[id] = struct{}{}
+	}
 	return selectAccount(filtered)
 }
 

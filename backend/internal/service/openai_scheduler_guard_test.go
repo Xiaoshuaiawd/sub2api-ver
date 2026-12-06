@@ -21,6 +21,10 @@ func (c *schedulerGuard429TestCache) OpenAISchedulerGuardAccounts(context.Contex
 	return c.cooling, nil, nil
 }
 
+func (*schedulerGuard429TestCache) OpenAISchedulerGuardBusyProbes(context.Context, []int64, string) ([]int64, error) {
+	return nil, nil
+}
+
 func (*schedulerGuard429TestCache) AdmitOpenAISchedulerGuardAccount(context.Context, int64, string) (bool, bool, error) {
 	return true, false, nil
 }

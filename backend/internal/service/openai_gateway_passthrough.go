@@ -773,8 +773,9 @@ func (s *OpenAIGatewayService) shouldFailoverOpenAIPassthroughResponse(account *
 	if isOpenAIContextWindowError("", responseBody) {
 		return false
 	}
-	if statusCode == http.StatusServiceUnavailable && s.OpenAISchedulerGuardForAccount(account) &&
-		isOpenAIRequestScopedCapacityShed("", responseBody) {
+	// A chained gateway can report temporary unavailability without the
+	// provider's overload code. Let the guarded scheduler try another account.
+	if statusCode == http.StatusServiceUnavailable && s.OpenAISchedulerGuardForAccount(account) {
 		return true
 	}
 	if isOpenAIHTTPUpstreamAccessStateError(statusCode, "", responseBody) {

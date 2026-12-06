@@ -78,6 +78,29 @@ func (c *concurrencyCache) OpenAISchedulerGuardAccounts(ctx context.Context) (co
 	return cooling, recovering, nil
 }
 
+// OpenAISchedulerGuardBusyProbes finds recovering accounts already being tested
+// by another request. Admission still claims an available lease atomically.
+func (c *concurrencyCache) OpenAISchedulerGuardBusyProbes(ctx context.Context, recovering []int64, owner string) ([]int64, error) {
+	if len(recovering) == 0 {
+		return nil, nil
+	}
+	keys := make([]string, len(recovering))
+	for i, id := range recovering {
+		keys[i] = openAISchedulerGuardLeaseKey(id)
+	}
+	leases, err := c.rdb.MGet(ctx, keys...).Result()
+	if err != nil {
+		return nil, err
+	}
+	var probing []int64
+	for i, lease := range leases {
+		if holder, ok := lease.(string); ok && holder != owner {
+			probing = append(probing, recovering[i])
+		}
+	}
+	return probing, nil
+}
+
 func (c *concurrencyCache) AdmitOpenAISchedulerGuardAccount(ctx context.Context, accountID int64, owner string) (bool, bool, error) {
 	keys := []string{openAISchedulerGuardCooldownKey, openAISchedulerGuardLeaseKey(accountID)}
 	result, err := admitOpenAISchedulerGuardAccount.Run(ctx, c.rdb, keys, accountID, owner).Int()
