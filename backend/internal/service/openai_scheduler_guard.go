@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"log/slog"
 	"maps"
-	"slices"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -53,7 +52,7 @@ func (s *OpenAIGatewayService) openAISchedulerGuardCache() OpenAISchedulerGuardC
 }
 
 func (s *OpenAIGatewayService) selectWithOpenAISchedulerGuard(
-	ctx context.Context, groupID *int64, sessionHash string, excluded map[int64]struct{},
+	ctx context.Context, excluded map[int64]struct{},
 	selectAccount func(map[int64]struct{}) (*AccountSelectionResult, OpenAIAccountScheduleDecision, error),
 ) (*AccountSelectionResult, OpenAIAccountScheduleDecision, error) {
 	cache := s.openAISchedulerGuardCache()
@@ -79,11 +78,6 @@ func (s *OpenAIGatewayService) selectWithOpenAISchedulerGuard(
 	if len(cooling)+len(probing) == 0 {
 		return selectAccount(excluded)
 	}
-	if sticky := openAISchedulerStickyWritebackFromContext(ctx); sticky != nil && sticky.coolingAccountID == 0 && len(cooling) > 0 {
-		if id, err := s.getStickySessionAccountID(ctx, groupID, sessionHash); err == nil && slices.Contains(cooling, id) {
-			sticky.coolingAccountID = id
-		}
-	}
 	filtered := make(map[int64]struct{}, len(excluded)+len(cooling)+len(probing))
 	maps.Copy(filtered, excluded)
 	for _, id := range cooling {
@@ -97,9 +91,7 @@ func (s *OpenAIGatewayService) selectWithOpenAISchedulerGuard(
 
 type openAISchedulerStickyWritebackKey struct{}
 
-type openAISchedulerStickyWriteback struct {
-	coolingAccountID int64
-}
+type openAISchedulerStickyWriteback struct{}
 
 func openAISchedulerStickyWritebackFromContext(ctx context.Context) *openAISchedulerStickyWriteback {
 	state, _ := ctx.Value(openAISchedulerStickyWritebackKey{}).(*openAISchedulerStickyWriteback)
@@ -118,22 +110,15 @@ func (s *OpenAIGatewayService) WithOpenAISchedulerStickyWriteback(ctx context.Co
 	return context.WithValue(ctx, openAISchedulerStickyWritebackKey{}, &openAISchedulerStickyWriteback{})
 }
 
-// CommitOpenAISchedulerStickyAccount keeps the account that actually served
-// the conversation without overwriting an unrelated concurrent binding.
-func (s *OpenAIGatewayService) CommitOpenAISchedulerStickyAccount(ctx context.Context, groupID *int64, sessionHash string, selection *AccountSelectionResult, forwardFailedAccountIDs []int64) error {
-	sticky := openAISchedulerStickyWritebackFromContext(ctx)
-	if sticky == nil || selection == nil || selection.Account == nil {
+// CommitOpenAISchedulerStickyAccount binds a successful account for a new
+// session or replaces an existing binding after an eligible account failure.
+func (s *OpenAIGatewayService) CommitOpenAISchedulerStickyAccount(ctx context.Context, groupID *int64, sessionHash string, selection *AccountSelectionResult, replaceableAccountIDs []int64) error {
+	if openAISchedulerStickyWritebackFromContext(ctx) == nil || selection == nil || selection.Account == nil {
 		return nil
-	}
-	replaceable := forwardFailedAccountIDs
-	// The replacement passed admission and served the request. A prior binding
-	// is replaceable after an account failure or exclusion by shared cooldown.
-	if sticky.coolingAccountID > 0 {
-		replaceable = append(replaceable, sticky.coolingAccountID)
 	}
 	writeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), openAISchedulerGuardRedisTimeout)
 	defer cancel()
-	return s.compareAndBindOpenAIStickySession(writeCtx, groupID, sessionHash, selection.Account.ID, replaceable)
+	return s.compareAndBindOpenAIStickySession(writeCtx, groupID, sessionHash, selection.Account.ID, replaceableAccountIDs)
 }
 
 type openAISchedulerGuardOwnerKey struct{}

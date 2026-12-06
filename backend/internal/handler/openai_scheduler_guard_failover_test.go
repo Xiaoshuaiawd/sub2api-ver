@@ -296,6 +296,9 @@ func (c *schedulerGuardStickyTestCache) SetSessionAccountID(ctx context.Context,
 
 func TestOpenAISchedulerGuardWritesStickyAccountAfterSuccess(t *testing.T) {
 	gin.SetMode(gin.TestMode)
+	quotaLimit := schedulerGuardTemporaryHTTPError(http.StatusTooManyRequests, `{"error":{"type":"rate_limit_error","message":"Rate limit exceeded"}}`)
+	quotaLimit.Header.Set("x-codex-primary-used-percent", "100")
+	quotaLimit.Header.Set("x-codex-primary-reset-after-seconds", "120")
 	for _, tc := range []struct {
 		name         string
 		answers      []*http.Response
@@ -306,8 +309,11 @@ func TestOpenAISchedulerGuardWritesStickyAccountAfterSuccess(t *testing.T) {
 	}{
 		{"all accounts fail", []*http.Response{capacityShedHTTPOverloadResponse("10"), capacityShedHTTPOverloadResponse("10")}, nil, []int64{1, 2}, 1, 0},
 		{"request-scoped overload preserves an existing binding", []*http.Response{capacityShedHTTPOverloadResponse("10"), astra200(), astra200()}, nil, []int64{1, 2, 1}, 1, 0},
+		{"temporary 503 preserves an existing binding", []*http.Response{schedulerGuardTemporaryHTTPError(http.StatusServiceUnavailable, `{"error":{"type":"api_error","message":"Upstream service temporarily unavailable"}}`), astra200(), astra200()}, nil, []int64{1, 2, 1}, 1, 0},
+		{"transient 429 preserves an existing binding", []*http.Response{schedulerGuardTemporaryHTTPError(http.StatusTooManyRequests, `{"error":{"type":"rate_limit_error","message":"Rate limit exceeded"}}`), astra200(), astra200()}, nil, []int64{1, 2, 1}, 1, 0},
+		{"quota 429 moves binding after success", []*http.Response{quotaLimit, astra200(), astra200()}, nil, []int64{1, 2, 2}, 2, 0},
 		{"upstream account failure moves binding after success", []*http.Response{schedulerGuardUpstreamBadGateway(), astra200(), astra200()}, nil, []int64{1, 2, 2}, 2, 0},
-		{"cooling account has a successful replacement", []*http.Response{astra200(), astra200()}, []int64{1}, []int64{2, 2}, 2, 0},
+		{"cooldown uses a temporary fallback and returns to the original", []*http.Response{astra200(), astra200()}, []int64{1}, []int64{2, 1}, 1, 0},
 		{"preserves a concurrent change", []*http.Response{schedulerGuardUpstreamBadGateway(), astra200()}, nil, []int64{1, 2}, 3, 3},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -322,7 +328,8 @@ func TestOpenAISchedulerGuardWritesStickyAccountAfterSuccess(t *testing.T) {
 					}
 				},
 			}
-			handler := newOpenAIResponsesFailoverTestHandlerWithCache(t, upstream, schedulerGuardFailoverCache{cooling: tc.cooling}, sticky)
+			cooldown := &schedulerGuardFailoverCache{cooling: tc.cooling}
+			handler := newOpenAIResponsesFailoverTestHandlerWithCache(t, upstream, cooldown, sticky)
 			enableSchedulerGuardForFailoverTest(t, handler)
 			c, rec := newAstraProFailoverContext(t, astraProRequestBody)
 			c.Request.Header.Set("session_id", "warm-cache-session")
@@ -334,6 +341,7 @@ func TestOpenAISchedulerGuardWritesStickyAccountAfterSuccess(t *testing.T) {
 			require.Equal(t, tc.bound, sticky.accountID)
 			if len(bindingsDuringAttempts) < len(tc.attempts) {
 				require.Equal(t, http.StatusOK, rec.Code)
+				cooldown.cooling = nil
 				c, rec = newAstraProFailoverContext(t, astraProRequestBody)
 				c.Request.Header.Set("session_id", "warm-cache-session")
 				handler.Responses(c)
@@ -346,10 +354,14 @@ func TestOpenAISchedulerGuardWritesStickyAccountAfterSuccess(t *testing.T) {
 }
 
 func schedulerGuardUpstreamBadGateway() *http.Response {
+	return schedulerGuardTemporaryHTTPError(http.StatusBadGateway, `{"error":{"type":"server_error","message":"Bad gateway"}}`)
+}
+
+func schedulerGuardTemporaryHTTPError(status int, body string) *http.Response {
 	return &http.Response{
-		StatusCode: http.StatusBadGateway,
+		StatusCode: status,
 		Header:     http.Header{"Content-Type": {"application/json"}},
-		Body:       io.NopCloser(strings.NewReader(`{"error":{"type":"server_error","message":"Bad gateway"}}`)),
+		Body:       io.NopCloser(strings.NewReader(body)),
 	}
 }
 
@@ -369,7 +381,7 @@ func TestOpenAISchedulerGuardKeepsSuccessfulFallbackWithProfitControl(t *testing
 		wantBound    int64
 		wantNext     int64
 	}{
-		{"cooldown moves binding after success", 0.25, []int64{originalID}, nil, fallbackID, fallbackID},
+		{"cooldown preserves the original binding", 0.25, []int64{originalID}, nil, originalID, originalID},
 		{"upstream account failure moves binding after success", 0.25, nil, schedulerGuardUpstreamBadGateway(), fallbackID, fallbackID},
 		{"request-scoped HTTP overload keeps the old binding", 0.25, nil, capacityShedHTTPOverloadResponse("10"), originalID, originalID},
 		{"request-scoped SSE overload keeps the old binding", 0.25, nil, capacityShedSSEOverloadResponse("1"), originalID, originalID},
