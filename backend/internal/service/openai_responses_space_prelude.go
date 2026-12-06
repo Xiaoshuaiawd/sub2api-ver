@@ -45,7 +45,7 @@ func (s *OpenAIGatewayService) StartOpenAIResponsesSpacePrelude(c *gin.Context, 
 		fields[3].String() != "" || fields[4].Type != gjson.Null || fields[5].Exists() {
 		return nil, nil, nil
 	}
-	// A standalone whitespace item cannot be decoded as a structured response.
+	// A transient text delta is incompatible with structured output parsing.
 	for _, format := range gjson.GetManyBytes(body, "text.format.type", "response_format.type") {
 		if format := strings.TrimSpace(format.String()); format != "" && format != "text" {
 			return nil, nil, nil
@@ -74,10 +74,6 @@ func (s *OpenAIGatewayService) StartOpenAIResponsesSpacePrelude(c *gin.Context, 
 		createdAt:      time.Now().Unix(),
 		model:          model,
 	}
-	writer.placeholder = marshalResponsesPrelude(gin.H{
-		"id": writer.itemID, "type": "message", "role": "assistant", "status": "completed",
-		"content": []any{responsesPreludePart(" ")},
-	})
 	c.Header("Content-Type", "text/event-stream")
 	c.Header("Cache-Control", "no-cache")
 	c.Header("X-Accel-Buffering", "no")
@@ -106,20 +102,18 @@ func (s *OpenAIGatewayService) StartOpenAIResponsesSpacePrelude(c *gin.Context, 
 
 type openAIResponsesPreludeWriter struct {
 	gin.ResponseWriter
-	mu          sync.Mutex
-	pending     []byte
-	responseID  string
-	itemID      string
-	createdAt   int64
-	model       string
-	sequence    int64
-	placeholder json.RawMessage
-	terminal    bool
-	writeErr    error
-}
-
-func responsesPreludePart(text string) gin.H {
-	return gin.H{"type": "output_text", "text": text, "annotations": []any{}, "logprobs": []any{}}
+	mu              sync.Mutex
+	pending         []byte
+	responseID      string
+	itemID          string
+	createdAt       int64
+	model           string
+	sequence        int64
+	firstOutputSeen bool
+	firstItemAdded  []byte
+	mergedItemID    string
+	terminal        bool
+	writeErr        error
 }
 
 func marshalResponsesPrelude(value any) []byte {
@@ -138,8 +132,6 @@ func (w *openAIResponsesPreludeWriter) initialResponse() gin.H {
 }
 
 func (w *openAIResponsesPreludeWriter) writePrelude() (int, error) {
-	part := responsesPreludePart(" ")
-	output := gin.H{"output_index": 0, "content_index": 0, "item_id": w.itemID}
 	events := []struct {
 		name    string
 		payload gin.H
@@ -149,13 +141,11 @@ func (w *openAIResponsesPreludeWriter) writePrelude() (int, error) {
 		{"response.output_item.added", gin.H{"output_index": 0, "item": gin.H{
 			"id": w.itemID, "type": "message", "role": "assistant", "status": "in_progress", "content": []any{},
 		}}},
-		{"response.content_part.added", gin.H{"output_index": 0, "content_index": 0, "item_id": w.itemID, "part": responsesPreludePart("")}},
+		{"response.content_part.added", gin.H{"output_index": 0, "content_index": 0, "item_id": w.itemID, "part": gin.H{
+			"type": "output_text", "text": "", "annotations": []any{}, "logprobs": []any{},
+		}}},
 		{"response.output_text.delta", gin.H{"output_index": 0, "content_index": 0, "item_id": w.itemID, "delta": " ", "logprobs": []any{}}},
-		{"response.output_text.done", gin.H{"output_index": 0, "content_index": 0, "item_id": w.itemID, "text": " ", "logprobs": []any{}}},
-		{"response.content_part.done", output},
-		{"response.output_item.done", gin.H{"output_index": 0, "item": w.placeholder}},
 	}
-	output["part"] = part
 	var buffer bytes.Buffer
 	for _, event := range events {
 		event.payload["type"] = event.name
@@ -235,6 +225,9 @@ func (w *openAIResponsesPreludeWriter) writeFrame(frame []byte) error {
 		return nil
 	}
 	if bytes.Equal(bytes.TrimSpace(data), []byte("[DONE]")) {
+		if err := w.forwardFirstItemAdded(); err != nil {
+			return err
+		}
 		_, err := io.WriteString(w.ResponseWriter, "data: [DONE]\n\n")
 		w.terminal = err == nil
 		return err
@@ -260,6 +253,54 @@ func (w *openAIResponsesPreludeWriter) writeFrame(frame []byte) error {
 		message := extractOpenAISSEErrorMessage(data)
 		return w.writeFailed(code, message)
 	}
+	forward, err := w.matchPreludeItem(eventName, data)
+	if err != nil || !forward {
+		return err
+	}
+	return w.writeEvent(eventName, data)
+}
+
+// The provisional item can share index zero with the first upstream message if
+// its first content part is text. If a tool, reasoning item, or refusal arrives
+// first, keep their original order and leave the provisional item uncommitted.
+func (w *openAIResponsesPreludeWriter) matchPreludeItem(eventName string, data []byte) (bool, error) {
+	index := gjson.GetBytes(data, "output_index")
+	item := gjson.GetBytes(data, "item")
+	if len(w.firstItemAdded) != 0 {
+		id := gjson.GetBytes(w.firstItemAdded, "item.id").String()
+		itemID := gjson.GetBytes(data, "item_id").String()
+		if eventName == "response.content_part.added" && index.Int() == 0 && itemID == id &&
+			gjson.GetBytes(data, "content_index").Int() == 0 && gjson.GetBytes(data, "part.type").String() == "output_text" &&
+			gjson.GetBytes(data, "part.text").String() == "" {
+			w.mergedItemID = id
+			w.firstItemAdded = nil
+			return false, nil
+		}
+		if index.Exists() || item.Exists() || itemID != "" || openAIStreamEventTypeIsTerminal(eventName) {
+			return true, w.forwardFirstItemAdded()
+		}
+	}
+	if !w.firstOutputSeen && (index.Exists() || item.Exists() || gjson.GetBytes(data, "item_id").Exists()) {
+		w.firstOutputSeen = true
+		if eventName == "response.output_item.added" && index.Int() == 0 && item.Get("id").String() != "" &&
+			item.Get("type").String() == "message" && item.Get("role").String() == "assistant" && len(item.Get("content").Array()) == 0 {
+			w.firstItemAdded = data
+			return false, nil
+		}
+	}
+	return true, nil
+}
+
+func (w *openAIResponsesPreludeWriter) forwardFirstItemAdded() error {
+	if len(w.firstItemAdded) == 0 {
+		return nil
+	}
+	data := w.firstItemAdded
+	w.firstItemAdded = nil
+	return w.writeEvent("response.output_item.added", data)
+}
+
+func (w *openAIResponsesPreludeWriter) writeEvent(eventName string, data []byte) error {
 	// Renumber only SSE events delivered on this downstream response. Each
 	// provider attempt has its own sequence, ID and output index space.
 	var err error
@@ -273,10 +314,21 @@ func (w *openAIResponsesPreludeWriter) writeFrame(frame []byte) error {
 			return err
 		}
 	}
-	if index := gjson.GetBytes(data, "output_index"); index.Type == gjson.Number || gjson.GetBytes(data, "item_id").Exists() || gjson.GetBytes(data, "item").IsObject() {
-		data, err = sjson.SetBytes(data, "output_index", index.Int()+1)
-		if err != nil {
-			return err
+	if w.mergedItemID == "" {
+		if index := gjson.GetBytes(data, "output_index"); index.Type == gjson.Number || gjson.GetBytes(data, "item_id").Exists() || gjson.GetBytes(data, "item").IsObject() {
+			data, err = sjson.SetBytes(data, "output_index", index.Int()+1)
+			if err != nil {
+				return err
+			}
+		}
+	} else {
+		for _, path := range []string{"item_id", "item.id"} {
+			if gjson.GetBytes(data, path).String() == w.mergedItemID {
+				data, err = sjson.SetBytes(data, path, w.itemID)
+				if err != nil {
+					return err
+				}
+			}
 		}
 	}
 	if gjson.GetBytes(data, "response").IsObject() {
@@ -310,11 +362,10 @@ func (w *openAIResponsesPreludeWriter) rewriteResponse(data []byte) ([]byte, err
 	if err != nil {
 		return nil, err
 	}
-	output := []json.RawMessage{w.placeholder}
-	for _, item := range gjson.GetBytes(data, "response.output").Array() {
-		output = append(output, json.RawMessage(item.Raw))
+	if w.mergedItemID != "" && gjson.GetBytes(data, "response.output.0.id").String() == w.mergedItemID {
+		return sjson.SetBytes(data, "response.output.0.id", w.itemID)
 	}
-	return sjson.SetBytes(data, "response.output", output)
+	return data, nil
 }
 
 func (w *openAIResponsesPreludeWriter) finish() {
@@ -345,7 +396,6 @@ func (w *openAIResponsesPreludeWriter) writeFailed(code, message string) error {
 	}
 	response := w.initialResponse()
 	response["status"] = "failed"
-	response["output"] = []json.RawMessage{w.placeholder}
 	response["error"] = gin.H{"code": code, "message": message}
 	data := marshalResponsesPrelude(gin.H{"type": "response.failed", "sequence_number": w.sequence, "response": response})
 	if _, err := io.WriteString(w.ResponseWriter, "event: response.failed\ndata: "+string(data)+"\n\n"); err != nil {

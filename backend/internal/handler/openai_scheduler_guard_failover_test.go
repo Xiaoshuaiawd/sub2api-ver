@@ -234,8 +234,17 @@ data: {"type":"response.content_part.added","sequence_number":3,"output_index":0
 event: response.output_text.delta
 data: {"type":"response.output_text.delta","sequence_number":4,"output_index":0,"content_index":0,"item_id":"msg_real","delta":"Hello"}
 
+event: response.output_text.done
+data: {"type":"response.output_text.done","sequence_number":5,"output_index":0,"content_index":0,"item_id":"msg_real","text":"Hello"}
+
+event: response.content_part.done
+data: {"type":"response.content_part.done","sequence_number":6,"output_index":0,"content_index":0,"item_id":"msg_real","part":{"type":"output_text","text":"Hello"}}
+
+event: response.output_item.done
+data: {"type":"response.output_item.done","sequence_number":7,"output_index":0,"item":{"id":"msg_real","type":"message","role":"assistant","content":[{"type":"output_text","text":"Hello"}]}}
+
 event: response.completed
-data: {"type":"response.completed","sequence_number":5,"response":{"id":"resp_b","status":"completed","output":[{"id":"msg_real","type":"message","role":"assistant","content":[{"type":"output_text","text":"Hello"}]}],"usage":{"input_tokens":2,"output_tokens":1}}}
+data: {"type":"response.completed","sequence_number":8,"response":{"id":"resp_b","status":"completed","output":[{"id":"msg_real","type":"message","role":"assistant","content":[{"type":"output_text","text":"Hello"}]}],"usage":{"input_tokens":2,"output_tokens":1}}}
 
 `
 	stream := func(body string) *http.Response {
@@ -320,7 +329,7 @@ data: {"type":"response.completed","sequence_number":5,"response":{"id":"resp_b"
 					events = append(events, gjson.Parse(payload))
 				}
 			}
-			require.GreaterOrEqual(t, len(events), 9)
+			require.GreaterOrEqual(t, len(events), 6)
 			for index, event := range events {
 				require.Equal(t, int64(index), event.Get("sequence_number").Int())
 			}
@@ -334,15 +343,23 @@ data: {"type":"response.completed","sequence_number":5,"response":{"id":"resp_b"
 			require.Equal(t, 1, strings.Count(rec.Body.String(), `"delta":" "`))
 			last := events[len(events)-1]
 			require.Equal(t, events[0].Get("response.id").String(), last.Get("response.id").String())
-			require.Equal(t, " ", last.Get("response.output.0.content.0.text").String())
+			for _, event := range events {
+				if event.Get("type").String() == "response.output_item.done" {
+					require.Equal(t, "Hello", event.Get("item.content.0.text").String())
+				}
+			}
 			if tc.winner {
 				require.Equal(t, "response.completed", last.Get("type").String())
-				require.Equal(t, "Hello", last.Get("response.output.1.content.0.text").String())
+				require.Len(t, last.Get("response.output").Array(), 1)
+				require.Equal(t, "Hello", last.Get("response.output.0.content.0.text").String())
+				require.Equal(t, "Hello", events[5].Get("delta").String())
+				require.Equal(t, events[4].Get("item_id").String(), events[5].Get("item_id").String())
+				require.Equal(t, events[4].Get("item_id").String(), last.Get("response.output.0.id").String())
 				require.Equal(t, int64(1), last.Get("response.usage.output_tokens").Int())
-				require.Contains(t, rec.Body.String(), `"output_index":1`)
 				require.NotContains(t, rec.Body.String(), "overloaded")
 			} else {
 				require.Equal(t, "response.failed", last.Get("type").String())
+				require.Empty(t, last.Get("response.output").Array())
 				require.Contains(t, last.Get("response.error.message").String(), "overloaded")
 			}
 			require.Equal(t, 1, strings.Count(rec.Body.String(), "event: response.created"))
@@ -374,7 +391,8 @@ data: {"type":"response.completed","sequence_number":5,"response":{"id":"resp_b"
 		t.Run("Codex early output and continuation/"+route.name, func(t *testing.T) {
 			passthrough, accountIDs := route.passthrough, route.accountIDs
 			const header = "X-Codex-Turn-State"
-			const body = `{"model":"gpt-6-luna","input":"hello","stream":true,"store":false,"reasoning":{"effort":"xhigh"}}`
+			const firstUserItem = `{"type":"message","role":"user","content":[{"type":"input_text","text":"hello"}]}`
+			const body = `{"model":"gpt-6-luna","input":[` + firstUserItem + `],"prompt_cache_key":"codex-session","stream":true,"store":false,"reasoning":{"effort":"xhigh"}}`
 			failed := capacityShedSSEOverloadResponse("1")
 			failed.Header.Set(header, "abandoned-state")
 			winner := success()
@@ -418,15 +436,39 @@ data: {"type":"response.completed","sequence_number":5,"response":{"id":"resp_b"
 			require.Equal(t, 1, strings.Count(rec.Body.String(), `"delta":" "`))
 			require.Contains(t, rec.Body.String(), "event: response.completed")
 
-			followup, followupRec := newAstraProFailoverContext(t, body)
+			// Codex saves completed items and replays assistant messages without IDs.
+			var history []json.RawMessage
+			for _, line := range strings.Split(rec.Body.String(), "\n") {
+				payload, ok := strings.CutPrefix(line, "data: ")
+				if !ok {
+					continue
+				}
+				event := gjson.Parse(payload)
+				if event.Get("type").String() == "response.output_item.done" {
+					item := event.Get("item")
+					message, err := json.Marshal(gin.H{"type": item.Get("type").String(), "role": item.Get("role").String(), "content": json.RawMessage(item.Get("content").Raw)})
+					require.NoError(t, err)
+					history = append(history, message)
+				}
+			}
+			require.Len(t, history, 1)
+			followupBody := strings.Replace(body, firstUserItem, firstUserItem+","+string(history[0])+`,{"type":"message","role":"user","content":[{"type":"input_text","text":"continue"}]}`, 1)
+			followup, followupRec := newAstraProFailoverContext(t, followupBody)
 			followup.Request.Header.Set("User-Agent", "codex_cli_rs/0.100.0")
 			followup.Request.Header.Set("session_id", "codex-session")
 			followup.Request.Header.Set(header, turn)
 			handler.Responses(followup)
 
-			_, accounts, _ := upstream.snapshot()
+			_, accounts, sentBodies := upstream.snapshot()
 			require.Equal(t, []int64{accountIDs[0], accountIDs[1], accountIDs[0], accountIDs[1]}, accounts)
 			require.Equal(t, []string{"", "", "", "winner-state"}, sentStates)
+			first := gjson.ParseBytes(sentBodies[1])
+			next := gjson.ParseBytes(sentBodies[3])
+			require.NotEmpty(t, first.Get("prompt_cache_key").String())
+			require.Equal(t, first.Get("prompt_cache_key").String(), next.Get("prompt_cache_key").String())
+			require.JSONEq(t, first.Get("input.0").Raw, next.Get("input.0").Raw)
+			require.Len(t, next.Get("input").Array(), 3)
+			require.Equal(t, "Hello", next.Get("input.1.content.0.text").String())
 			require.Equal(t, turn, followupRec.Result().Header.Get(header))
 			require.Contains(t, followupRec.Body.String(), "event: response.completed")
 		})
