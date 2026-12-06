@@ -104,9 +104,11 @@ func (s *OpenAIGatewayService) CommitOpenAISchedulerStickyAccount(ctx context.Co
 	var replaceable []int64
 	if !selection.ProfitGateActive() && !gatewayProfitControlGateActive(ctx) {
 		replaceable = slices.Collect(maps.Keys(failed))
-		if sticky.coolingAccountID > 0 {
-			replaceable = append(replaceable, sticky.coolingAccountID)
-		}
+	}
+	// The shared cooldown independently disqualified this account. The
+	// replacement already passed profit admission and served the request.
+	if sticky.coolingAccountID > 0 {
+		replaceable = append(replaceable, sticky.coolingAccountID)
 	}
 	writeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), openAISchedulerGuardRedisTimeout)
 	defer cancel()

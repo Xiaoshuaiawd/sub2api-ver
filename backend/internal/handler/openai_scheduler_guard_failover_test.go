@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/ctxkey"
 	"github.com/Wei-Shaw/sub2api/internal/service"
 	pluginv1 "github.com/Wei-Shaw/sub2api/pkg/pluginapi/v1"
 	"github.com/gin-gonic/gin"
@@ -253,6 +254,58 @@ func TestOpenAISchedulerGuardWritesStickyAccountAfterSuccess(t *testing.T) {
 type schedulerGuardObservedUpstream struct {
 	*astraProCapturedUpstream
 	beforeAttempt func(*http.Request, int64)
+}
+
+func TestOpenAISchedulerGuardKeepsSuccessfulFallbackWithProfitControl(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	const originalID, fallbackID int64 = 3, 4
+	for _, tc := range []struct {
+		name         string
+		originalRate float64
+		cooling      []int64
+		wantBound    int64
+	}{
+		{"cooldown moves binding after success", 0.25, []int64{originalID}, fallbackID},
+		{"profit rejection keeps the old binding", 0.75, nil, originalID},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			original := service.Account{
+				ID: originalID, Platform: service.PlatformOpenAI, Type: service.AccountTypeOAuth,
+				Status: service.StatusActive, Schedulable: true, RateMultiplier: &tc.originalRate,
+				Credentials: map[string]any{"access_token": "token-original"},
+			}
+			fallbackRate := 0.25
+			fallback := service.Account{
+				ID: fallbackID, Platform: service.PlatformOpenAI, Type: service.AccountTypeOAuth,
+				Status: service.StatusActive, Schedulable: true, RateMultiplier: &fallbackRate,
+				Credentials: map[string]any{"access_token": "token-fallback"},
+			}
+			sticky := &schedulerGuardStickyTestCache{stickyWritebackCache: stickyWritebackCache{accountID: originalID}}
+			upstream := newAstraProCapturedUpstream(astra200(), astra200())
+			cooldown := &schedulerGuardFailoverCache{cooling: tc.cooling}
+			handler := newOpenAIResponsesFailoverTestHandlerWithCache(t, upstream, cooldown, sticky, original, fallback)
+			enableSchedulerGuardForFailoverTest(t, handler)
+
+			group := &service.Group{
+				ID: 3132, Platform: service.PlatformOpenAI, Status: service.StatusActive,
+				Hydrated: true, RateMultiplier: 1.0, ProfitControlEnabled: true, ProfitMinMargin: 0.5,
+			}
+			for i := range 2 {
+				c, rec := newAstraProFailoverContext(t, astraProRequestBody)
+				c.Request = c.Request.WithContext(context.WithValue(c.Request.Context(), ctxkey.Group, group))
+				c.Request.Header.Set("session_id", "warm-cache-session")
+				sticky.key = "openai:" + handler.gatewayService.GenerateSessionHash(c, []byte(astraProRequestBody))
+				handler.Responses(c)
+				require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+				require.Equal(t, tc.wantBound, sticky.accountID)
+				if i == 0 {
+					cooldown.cooling = nil
+				}
+			}
+			_, selected, _ := upstream.snapshot()
+			require.Equal(t, []int64{fallbackID, fallbackID}, selected)
+		})
+	}
 }
 
 func (u schedulerGuardObservedUpstream) Do(req *http.Request, proxy string, accountID int64, concurrency int) (*http.Response, error) {
