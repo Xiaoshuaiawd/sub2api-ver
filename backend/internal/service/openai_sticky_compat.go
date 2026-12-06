@@ -152,7 +152,7 @@ func (s *OpenAIGatewayService) getStickySessionAccountID(ctx context.Context, gr
 }
 
 func (s *OpenAIGatewayService) setStickySessionAccountID(ctx context.Context, groupID *int64, sessionHash string, accountID int64, ttl time.Duration) error {
-	if s == nil || s.cache == nil || accountID <= 0 {
+	if s == nil || s.cache == nil || accountID <= 0 || openAISchedulerStickyWritebackFromContext(ctx) != nil {
 		return nil
 	}
 	primaryKey := s.openAISessionCacheKey(sessionHash)
@@ -176,6 +176,26 @@ func (s *OpenAIGatewayService) setStickySessionAccountID(ctx context.Context, gr
 	}
 	openAIStickyLegacyDualWriteTotal.Add(1)
 	return nil
+}
+
+func (s *OpenAIGatewayService) compareAndBindOpenAIStickySession(ctx context.Context, groupID *int64, sessionHash string, accountID int64, replaceable []int64) error {
+	cache, ok := s.cache.(GatewayStickySessionCompareCache)
+	if !ok {
+		return nil
+	}
+	group := derefGroupID(groupID)
+	ttl := s.openAIWSSessionStickyTTL()
+	bound, err := cache.CompareAndBindSessionAccountID(ctx, group, s.openAISessionCacheKey(sessionHash), accountID, replaceable, ttl)
+	if err != nil || !bound || !s.openAISessionHashDualWriteOldEnabled() {
+		return err
+	}
+	if legacyKey := s.openAILegacySessionCacheKey(ctx, sessionHash); legacyKey != "" {
+		bound, err = cache.CompareAndBindSessionAccountID(ctx, group, legacyKey, accountID, replaceable, s.openAIStickyLegacyTTL(ttl))
+		if bound && err == nil {
+			openAIStickyLegacyDualWriteTotal.Add(1)
+		}
+	}
+	return err
 }
 
 func (s *OpenAIGatewayService) refreshStickySessionTTL(ctx context.Context, groupID *int64, sessionHash string, ttl time.Duration) error {

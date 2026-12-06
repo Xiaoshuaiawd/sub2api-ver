@@ -689,6 +689,9 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 	c.Request = c.Request.WithContext(service.WithOpenAIGuardianParentAffinity(
 		c.Request.Context(), c, sessionHashBody, reqModel,
 	))
+	if requestPlatform == service.PlatformOpenAI && !imageIntent && !legacyCompact && !nativeV2 && previousResponseID == "" {
+		c.Request = c.Request.WithContext(h.gatewayService.WithOpenAISchedulerStickyWriteback(c.Request.Context(), sessionHash))
+	}
 	requireCompact := legacyCompact
 
 	maxAccountSwitches := h.maxAccountSwitches
@@ -1087,6 +1090,11 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 			}
 		}
 		if result != nil {
+			if err == nil && !result.ClientDisconnect && openAIForwardSucceededForScheduling(result) {
+				if bindErr := h.gatewayService.CommitOpenAISchedulerStickyAccount(c.Request.Context(), apiKey.GroupID, sessionHash, selection, failedAccountIDs); bindErr != nil {
+					reqLog.Warn("openai.bind_successful_sticky_account_failed", zap.Int64("account_id", account.ID), zap.Error(bindErr))
+				}
+			}
 			// 排除 spark 影子:其 codex_* 仅由 QueryUsage(/wham/usage bengalfox)更新(外审第7轮 P1)。
 			if account.Type == service.AccountTypeOAuth && !account.IsShadow() {
 				h.gatewayService.UpdateCodexUsageSnapshotFromHeaders(c.Request.Context(), account.ID, result.ResponseHeaders)

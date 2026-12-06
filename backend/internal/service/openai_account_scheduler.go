@@ -2186,7 +2186,7 @@ func (s *OpenAIGatewayService) selectAccountWithScheduler(
 	useUpstreamTokenCost bool,
 ) (*AccountSelectionResult, OpenAIAccountScheduleDecision, error) {
 	if NormalizeOpenAICompatiblePlatform(platform) == PlatformOpenAI && s.OpenAISchedulerGuardEnabled() {
-		return s.selectWithOpenAISchedulerGuard(ctx, excludedIDs, func(filtered map[int64]struct{}) (*AccountSelectionResult, OpenAIAccountScheduleDecision, error) {
+		return s.selectWithOpenAISchedulerGuard(ctx, groupID, sessionHash, excludedIDs, func(filtered map[int64]struct{}) (*AccountSelectionResult, OpenAIAccountScheduleDecision, error) {
 			return s.selectOpenAIAccountWithProxyFailOpen(ctx, groupID, previousResponseID, sessionHash, requestedModel, filtered, requiredTransport, requiredCapability, requiredImageCapability, requireCompact, platform, previousResponseCanMove, useUpstreamTokenCost)
 		})
 	}

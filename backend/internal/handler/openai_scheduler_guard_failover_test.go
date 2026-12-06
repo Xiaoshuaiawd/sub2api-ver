@@ -27,13 +27,14 @@ import (
 type schedulerGuardFailoverCache struct {
 	service.ConcurrencyCache
 	beforeSelection func()
+	cooling         []int64
 }
 
 func (cache schedulerGuardFailoverCache) OpenAISchedulerGuardAccounts(context.Context) ([]int64, []int64, error) {
 	if cache.beforeSelection != nil {
 		cache.beforeSelection()
 	}
-	return nil, nil, nil
+	return cache.cooling, nil, nil
 }
 
 func (schedulerGuardFailoverCache) AdmitOpenAISchedulerGuardAccount(context.Context, int64, string) (bool, bool, error) {
@@ -141,6 +142,68 @@ func TestOpenAISchedulerGuardSwitchesOverloadedAccountsOnce(t *testing.T) {
 	require.Equal(t, []int64{1, 2, 3}, accountIDs)
 	require.Equal(t, http.StatusOK, rec.Code)
 	require.Equal(t, "completed", gjson.GetBytes(rec.Body.Bytes(), "status").String())
+}
+
+type schedulerGuardStickyTestCache struct {
+	stickyWritebackCache
+	key string
+}
+
+func (c *schedulerGuardStickyTestCache) SetSessionAccountID(ctx context.Context, groupID int64, key string, accountID int64, ttl time.Duration) error {
+	if key != c.key {
+		return nil // Response ownership uses the same cache interface with independent keys.
+	}
+	return c.stickyWritebackCache.SetSessionAccountID(ctx, groupID, key, accountID, ttl)
+}
+
+func TestOpenAISchedulerGuardWritesStickyAccountAfterSuccess(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	for _, tc := range []struct {
+		name         string
+		answers      []*http.Response
+		cooling      []int64
+		attempts     []int64
+		bound        int64
+		concurrentID int64
+	}{
+		{"all accounts fail", []*http.Response{capacityShedHTTPOverloadResponse("10"), capacityShedHTTPOverloadResponse("10")}, nil, []int64{1, 2}, 1, 0},
+		{"replacement succeeds", []*http.Response{capacityShedHTTPOverloadResponse("10"), astra200(), astra200()}, nil, []int64{1, 2, 2}, 2, 0},
+		{"cooling account has a successful replacement", []*http.Response{astra200(), astra200()}, []int64{1}, []int64{2, 2}, 2, 0},
+		{"preserves a concurrent change", []*http.Response{capacityShedHTTPOverloadResponse("10"), astra200()}, nil, []int64{1, 2}, 3, 3},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			sticky := &schedulerGuardStickyTestCache{stickyWritebackCache: stickyWritebackCache{accountID: 1}}
+			var bindingsDuringAttempts []int64
+			upstream := schedulerGuardPreludeUpstream{
+				astraProCapturedUpstream: newAstraProCapturedUpstream(tc.answers...),
+				beforeAttempt: func(_ *http.Request, accountID int64) {
+					bindingsDuringAttempts = append(bindingsDuringAttempts, sticky.accountID)
+					if tc.concurrentID != 0 && accountID == 2 {
+						sticky.accountID = tc.concurrentID
+					}
+				},
+			}
+			handler := newOpenAIResponsesFailoverTestHandlerWithCache(t, upstream, schedulerGuardFailoverCache{cooling: tc.cooling}, sticky)
+			enableSchedulerGuardForFailoverTest(t, handler)
+			c, rec := newAstraProFailoverContext(t, astraProRequestBody)
+			c.Request.Header.Set("session_id", "warm-cache-session")
+			sticky.key = "openai:" + handler.gatewayService.GenerateSessionHash(c, []byte(astraProRequestBody))
+			handler.Responses(c)
+			for _, binding := range bindingsDuringAttempts {
+				require.Equal(t, int64(1), binding, "attempts must leave the last served account bound until completion")
+			}
+			require.Equal(t, tc.bound, sticky.accountID)
+			if tc.bound == 2 {
+				require.Equal(t, http.StatusOK, rec.Code)
+				c, rec = newAstraProFailoverContext(t, astraProRequestBody)
+				c.Request.Header.Set("session_id", "warm-cache-session")
+				handler.Responses(c)
+				require.Equal(t, http.StatusOK, rec.Code)
+			}
+			_, accounts, _ := upstream.snapshot()
+			require.Equal(t, tc.attempts, accounts)
+		})
+	}
 }
 
 type schedulerGuardPreludeUpstream struct {
