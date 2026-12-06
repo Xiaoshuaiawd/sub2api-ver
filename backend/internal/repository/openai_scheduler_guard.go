@@ -37,7 +37,10 @@ var admitOpenAISchedulerGuardAccount = redis.NewScript(`redis.replicate_commands
 var observeOpenAISchedulerGuardOutput = redis.NewScript(`redis.replicate_commands()` + schedulerGuardRedisTime + `
 	local duration = tonumber(ARGV[3])
 	if duration > 0 then
-		redis.call('ZADD', KEYS[1], now + duration, ARGV[1])
+		local deadline = redis.call('ZSCORE', KEYS[1], ARGV[1])
+		if not deadline or tonumber(deadline) < now + duration then
+			redis.call('ZADD', KEYS[1], now + duration, ARGV[1])
+		end
 		redis.call('DEL', KEYS[2])
 	elseif ARGV[2] ~= '' and redis.call('GET', KEYS[2]) == ARGV[2] then
 		redis.call('ZREM', KEYS[1], ARGV[1])

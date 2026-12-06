@@ -27,21 +27,26 @@ import (
 type schedulerGuardFailoverCache struct {
 	service.ConcurrencyCache
 	beforeSelection func()
+	observeCooldown func(int64, time.Duration)
 	cooling         []int64
+	recovering      []int64
 }
 
 func (cache schedulerGuardFailoverCache) OpenAISchedulerGuardAccounts(context.Context) ([]int64, []int64, error) {
 	if cache.beforeSelection != nil {
 		cache.beforeSelection()
 	}
-	return cache.cooling, nil, nil
+	return cache.cooling, cache.recovering, nil
 }
 
 func (schedulerGuardFailoverCache) AdmitOpenAISchedulerGuardAccount(context.Context, int64, string) (bool, bool, error) {
 	return true, false, nil
 }
 
-func (schedulerGuardFailoverCache) ObserveOpenAISchedulerGuardOutput(context.Context, int64, string, time.Duration) error {
+func (cache schedulerGuardFailoverCache) ObserveOpenAISchedulerGuardOutput(_ context.Context, id int64, _ string, cooldown time.Duration) error {
+	if cache.observeCooldown != nil {
+		cache.observeCooldown(id, cooldown)
+	}
 	return nil
 }
 
@@ -142,6 +147,45 @@ func TestOpenAISchedulerGuardSwitchesOverloadedAccountsOnce(t *testing.T) {
 	require.Equal(t, []int64{1, 2, 3}, accountIDs)
 	require.Equal(t, http.StatusOK, rec.Code)
 	require.Equal(t, "completed", gjson.GetBytes(rec.Body.Bytes(), "status").String())
+}
+
+func TestOpenAISchedulerGuardSchedulesExpiredAccountWithHealthyCandidates(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	upstream := newAstraProCapturedUpstream(astra200())
+	cache := schedulerGuardFailoverCache{recovering: []int64{1}}
+	handler := newOpenAIResponsesFailoverTestHandler(t, upstream, cache)
+	enableSchedulerGuardForFailoverTest(t, handler)
+	c, rec := newAstraProFailoverContext(t, astraProRequestBody)
+	handler.Responses(c)
+
+	_, accountIDs, _ := upstream.snapshot()
+	require.Equal(t, []int64{1}, accountIDs)
+	require.Equal(t, http.StatusOK, rec.Code)
+}
+
+func TestOpenAISchedulerGuardSkipsOAuth429AccountOnNextRequest(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	limited := &http.Response{
+		StatusCode: http.StatusTooManyRequests,
+		Header:     http.Header{"Retry-After": {"12"}},
+		Body:       io.NopCloser(strings.NewReader(`{"error":{"code":"rate_limit_exceeded","message":"Rate limit exceeded"}}`)),
+	}
+	upstream := newAstraProCapturedUpstream(limited, astra200(), astra200())
+	cache := &schedulerGuardFailoverCache{}
+	cache.observeCooldown = func(id int64, cooldown time.Duration) {
+		require.Equal(t, 12*time.Second, cooldown)
+		cache.cooling = append(cache.cooling, id)
+	}
+	handler := newOpenAIResponsesFailoverTestHandler(t, upstream, cache)
+	enableSchedulerGuardForFailoverTest(t, handler)
+
+	for range 2 {
+		c, rec := newAstraProFailoverContext(t, astraProRequestBody)
+		handler.Responses(c)
+		require.Equal(t, http.StatusOK, rec.Code)
+	}
+	_, accountIDs, _ := upstream.snapshot()
+	require.Equal(t, []int64{1, 2, 2}, accountIDs)
 }
 
 type schedulerGuardStickyTestCache struct {

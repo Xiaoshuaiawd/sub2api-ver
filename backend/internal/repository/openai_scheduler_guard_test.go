@@ -52,3 +52,27 @@ func TestOpenAISchedulerGuardSharedCooldownAndProbe(t *testing.T) {
 	require.NoError(t, err)
 	require.Empty(t, recovery)
 }
+
+func TestOpenAISchedulerGuardShares429CooldownWithoutShorteningExistingCooldown(t *testing.T) {
+	ctx := context.Background()
+	server := miniredis.RunT(t)
+	start := time.Unix(10000, 0)
+	server.SetTime(start)
+	firstClient := redis.NewClient(&redis.Options{Addr: server.Addr()})
+	secondClient := redis.NewClient(&redis.Options{Addr: server.Addr()})
+	t.Cleanup(func() { _ = firstClient.Close(); _ = secondClient.Close() })
+	first := &concurrencyCache{rdb: firstClient}
+	second := &concurrencyCache{rdb: secondClient}
+
+	require.NoError(t, first.ObserveOpenAISchedulerGuardOutput(ctx, 7, "429", 12*time.Second))
+	require.NoError(t, second.ObserveOpenAISchedulerGuardOutput(ctx, 7, "concurrent-429", 5*time.Second))
+	server.SetTime(start.Add(6 * time.Second))
+	allowed, _, err := second.AdmitOpenAISchedulerGuardAccount(ctx, 7, "next-request")
+	require.NoError(t, err)
+	require.False(t, allowed)
+
+	server.SetTime(start.Add(12 * time.Second))
+	allowed, claimed, err := second.AdmitOpenAISchedulerGuardAccount(ctx, 7, "recovery-probe")
+	require.NoError(t, err)
+	require.True(t, allowed && claimed)
+}

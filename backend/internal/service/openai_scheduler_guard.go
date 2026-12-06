@@ -2,7 +2,6 @@ package service
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"log/slog"
 	"maps"
@@ -27,24 +26,6 @@ type OpenAISchedulerGuardCache interface {
 	ReleaseOpenAISchedulerGuardProbe(ctx context.Context, accountID int64, owner string) error
 }
 
-type openAISchedulerGuardPool struct {
-	cooling, recovering []int64
-}
-
-func (p openAISchedulerGuardPool) exclude(excluded map[int64]struct{}, allowRecovery bool) map[int64]struct{} {
-	ids := make(map[int64]struct{}, len(excluded)+len(p.cooling)+len(p.recovering))
-	maps.Copy(ids, excluded)
-	for _, id := range p.cooling {
-		ids[id] = struct{}{}
-	}
-	if !allowRecovery {
-		for _, id := range p.recovering {
-			ids[id] = struct{}{}
-		}
-	}
-	return ids
-}
-
 func (s *OpenAIGatewayService) OpenAISchedulerGuardEnabled() bool {
 	return s != nil && s.pluginManager.OpenAISchedulerGuardEnabled()
 }
@@ -66,13 +47,13 @@ func (s *OpenAIGatewayService) selectWithOpenAISchedulerGuard(
 		return nil, OpenAIAccountScheduleDecision{}, fmt.Errorf("%w: scheduler cooldown unavailable", ErrNoAvailableAccounts)
 	}
 	readCtx, cancel := context.WithTimeout(ctx, openAISchedulerGuardRedisTimeout)
-	cooling, recovering, err := cache.OpenAISchedulerGuardAccounts(readCtx)
+	cooling, _, err := cache.OpenAISchedulerGuardAccounts(readCtx)
 	cancel()
 	if err != nil {
 		slog.WarnContext(ctx, "openai_scheduler_guard_read_failed", "error", err)
 		return nil, OpenAIAccountScheduleDecision{}, fmt.Errorf("%w: scheduler cooldown unavailable", ErrNoAvailableAccounts)
 	}
-	if len(cooling) == 0 && len(recovering) == 0 {
+	if len(cooling) == 0 {
 		return selectAccount(excluded)
 	}
 	if sticky := openAISchedulerStickyWritebackFromContext(ctx); sticky != nil && sticky.coolingAccountID == 0 && len(cooling) > 0 {
@@ -80,12 +61,14 @@ func (s *OpenAIGatewayService) selectWithOpenAISchedulerGuard(
 			sticky.coolingAccountID = id
 		}
 	}
-	pool := openAISchedulerGuardPool{cooling: cooling, recovering: recovering}
-	result, decision, err := selectAccount(pool.exclude(excluded, false))
-	if len(recovering) == 0 || (!errors.Is(err, ErrNoAvailableAccounts) && !errors.Is(err, ErrNoAvailableCompactAccounts)) {
-		return result, decision, err
+	filtered := make(map[int64]struct{}, len(excluded)+len(cooling))
+	maps.Copy(filtered, excluded)
+	for _, id := range cooling {
+		filtered[id] = struct{}{}
 	}
-	return selectAccount(pool.exclude(excluded, true))
+	// Expired cooldowns re-enter normal selection. Admission still grants only
+	// one recovery probe per account across gateway instances.
+	return selectAccount(filtered)
 }
 
 type openAISchedulerStickyWritebackKey struct{}
@@ -181,19 +164,23 @@ func (s *OpenAIGatewayService) ObserveOpenAISchedulerGuardOutput(ctx context.Con
 	if elapsed < 0 || !s.OpenAISchedulerGuardForAccount(account) || ctx.Err() != nil {
 		return
 	}
-	cache := s.openAISchedulerGuardCache()
-	if cache == nil {
-		return
-	}
 	var cooldown time.Duration
 	if elapsed > openAISchedulerGuardTTFT {
 		cooldown = openAISchedulerGuardCooldown
 	}
-	writeCtx, cancel := context.WithTimeout(ctx, openAISchedulerGuardRedisTimeout)
-	defer cancel()
-	if err := cache.ObserveOpenAISchedulerGuardOutput(writeCtx, account.ID, openAISchedulerGuardOwner(ctx), cooldown); err != nil {
+	if err := s.updateOpenAISchedulerGuardCooldown(ctx, account.ID, cooldown); err != nil {
 		slog.WarnContext(ctx, "openai_scheduler_guard_observe_failed", "account_id", account.ID, "error", err)
 	}
+}
+
+func (s *OpenAIGatewayService) updateOpenAISchedulerGuardCooldown(ctx context.Context, accountID int64, cooldown time.Duration) error {
+	cache := s.openAISchedulerGuardCache()
+	if cache == nil {
+		return fmt.Errorf("scheduler cooldown unavailable")
+	}
+	writeCtx, cancel := context.WithTimeout(ctx, openAISchedulerGuardRedisTimeout)
+	defer cancel()
+	return cache.ObserveOpenAISchedulerGuardOutput(writeCtx, accountID, openAISchedulerGuardOwner(ctx), cooldown)
 }
 
 // firstOpenAISchedulerGuardOutput records the first actual model output once.

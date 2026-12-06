@@ -179,8 +179,8 @@ func (s *OpenAIGatewayService) handleOpenAIAccountUpstreamError(ctx context.Cont
 		s.rateLimitService.HandleOpenAICodexSparkRateLimit(stateCtx, account, canonicalModel[0], statusCode, headers, responseBody) {
 		return false
 	}
-	if statusCode == http.StatusTooManyRequests {
-		s.markOpenAIOAuth429RateLimited(stateCtx, account, headers, responseBody)
+	if statusCode == http.StatusTooManyRequests && s.markOpenAIOAuth429RateLimited(stateCtx, account, headers, responseBody) {
+		return false
 	}
 	if s.rateLimitService == nil {
 		return false
@@ -227,19 +227,27 @@ func shouldCooldownOpenAITransientUpstreamError(statusCode int, responseBody []b
 	}
 }
 
-func (s *OpenAIGatewayService) markOpenAIOAuth429RateLimited(ctx context.Context, account *Account, headers http.Header, responseBody []byte) {
+// markOpenAIOAuth429RateLimited reports whether the scheduler guard has
+// handled a transient 429 using its shared cooldown.
+func (s *OpenAIGatewayService) markOpenAIOAuth429RateLimited(ctx context.Context, account *Account, headers http.Header, responseBody []byte) bool {
 	if s == nil || !isOpenAIOAuthAccount(account) {
-		return
+		return false
 	}
 	// Spark 影子：不按 /responses 429 的 global x-codex-* 信号做内存运行时熔断(同 handle429,外审第8轮 P1)。
 	// 同时避免把 spark 的 429 计入全局 429 storm 计数(recordOpenAIOAuth429),否则会误伤母账号 failover 决策。
 	if account.IsShadow() {
-		return
+		return false
 	}
 	s.recordOpenAIOAuth429()
 	disposition, resetAt := classifyOpenAIOAuth429(headers, responseBody)
-	if disposition == openAIOAuth429Transient && s.openAIOAuth429RetryWindowActive(account) {
-		return
+	if disposition == openAIOAuth429Transient {
+		if s.OpenAISchedulerGuardForAccount(account) {
+			s.cooldownOpenAISchedulerGuardOAuth429(ctx, account, headers, responseBody)
+			return true
+		}
+		if s.openAIOAuth429RetryWindowActive(account) {
+			return false
+		}
 	}
 
 	now := time.Now()
@@ -250,12 +258,35 @@ func (s *OpenAIGatewayService) markOpenAIOAuth429RateLimited(ctx context.Context
 		cooldown, ok := s.rateLimitService.get429FallbackCooldown(ctx, account)
 		if !ok || cooldown <= 0 {
 			s.openaiOAuth429RetryStartedAt.Delete(account.ID)
-			return
+			return false
 		}
 		cooldownUntil = now.Add(cooldown)
 	}
 	s.BlockAccountScheduling(account, cooldownUntil, "429")
 	s.openaiOAuth429RetryStartedAt.Delete(account.ID)
+	return false
+}
+
+func (s *OpenAIGatewayService) cooldownOpenAISchedulerGuardOAuth429(ctx context.Context, account *Account, headers http.Header, responseBody []byte) {
+	cooldown, explicit := parseUpstreamRetryAfterDelay(headers, responseBody)
+	if explicit && cooldown > 0 {
+		cooldown = min(cooldown, maxRateLimit429CooldownSeconds*time.Second)
+		if cooldown < time.Millisecond {
+			cooldown = time.Millisecond
+		}
+	} else if s.rateLimitService != nil {
+		var enabled bool
+		cooldown, enabled = s.rateLimitService.get429FallbackCooldown(ctx, account)
+		if !enabled {
+			return
+		}
+	} else {
+		cooldown = openAIOAuth429FallbackCooldown
+	}
+	if err := s.updateOpenAISchedulerGuardCooldown(ctx, account.ID, cooldown); err != nil {
+		s.BlockAccountScheduling(account, time.Now().Add(cooldown), "429")
+		slog.WarnContext(ctx, "openai_scheduler_guard_429_cooldown_failed", "account_id", account.ID, "error", err)
+	}
 }
 
 func (s *OpenAIGatewayService) shouldRetryOpenAIOAuth429OnSameAccount(account *Account, statusCode int, shouldDisable bool) bool {
@@ -263,7 +294,7 @@ func (s *OpenAIGatewayService) shouldRetryOpenAIOAuth429OnSameAccount(account *A
 }
 
 func (s *OpenAIGatewayService) shouldRetryOpenAIOAuth429OnSameAccountWithResponse(account *Account, statusCode int, shouldDisable bool, headers http.Header, responseBody []byte) bool {
-	if shouldDisable || statusCode != http.StatusTooManyRequests || !isOpenAIOAuthAccount(account) || account.IsShadow() {
+	if shouldDisable || statusCode != http.StatusTooManyRequests || !isOpenAIOAuthAccount(account) || account.IsShadow() || s.OpenAISchedulerGuardForAccount(account) {
 		return false
 	}
 	disposition, _ := classifyOpenAIOAuth429(headers, responseBody)
