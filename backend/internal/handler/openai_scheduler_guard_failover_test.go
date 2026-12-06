@@ -212,9 +212,10 @@ func TestOpenAISchedulerGuardWritesStickyAccountAfterSuccess(t *testing.T) {
 		concurrentID int64
 	}{
 		{"all accounts fail", []*http.Response{capacityShedHTTPOverloadResponse("10"), capacityShedHTTPOverloadResponse("10")}, nil, []int64{1, 2}, 1, 0},
-		{"replacement succeeds", []*http.Response{capacityShedHTTPOverloadResponse("10"), astra200(), astra200()}, nil, []int64{1, 2, 2}, 2, 0},
+		{"request-scoped overload preserves an existing binding", []*http.Response{capacityShedHTTPOverloadResponse("10"), astra200(), astra200()}, nil, []int64{1, 2, 1}, 1, 0},
+		{"upstream account failure moves binding after success", []*http.Response{schedulerGuardUpstreamBadGateway(), astra200(), astra200()}, nil, []int64{1, 2, 2}, 2, 0},
 		{"cooling account has a successful replacement", []*http.Response{astra200(), astra200()}, []int64{1}, []int64{2, 2}, 2, 0},
-		{"preserves a concurrent change", []*http.Response{capacityShedHTTPOverloadResponse("10"), astra200()}, nil, []int64{1, 2}, 3, 3},
+		{"preserves a concurrent change", []*http.Response{schedulerGuardUpstreamBadGateway(), astra200()}, nil, []int64{1, 2}, 3, 3},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			sticky := &schedulerGuardStickyTestCache{stickyWritebackCache: stickyWritebackCache{accountID: 1}}
@@ -238,7 +239,7 @@ func TestOpenAISchedulerGuardWritesStickyAccountAfterSuccess(t *testing.T) {
 				require.Equal(t, int64(1), binding, "attempts must leave the last served account bound until completion")
 			}
 			require.Equal(t, tc.bound, sticky.accountID)
-			if tc.bound == 2 {
+			if len(bindingsDuringAttempts) < len(tc.attempts) {
 				require.Equal(t, http.StatusOK, rec.Code)
 				c, rec = newAstraProFailoverContext(t, astraProRequestBody)
 				c.Request.Header.Set("session_id", "warm-cache-session")
@@ -248,6 +249,14 @@ func TestOpenAISchedulerGuardWritesStickyAccountAfterSuccess(t *testing.T) {
 			_, accounts, _ := upstream.snapshot()
 			require.Equal(t, tc.attempts, accounts)
 		})
+	}
+}
+
+func schedulerGuardUpstreamBadGateway() *http.Response {
+	return &http.Response{
+		StatusCode: http.StatusBadGateway,
+		Header:     http.Header{"Content-Type": {"application/json"}},
+		Body:       io.NopCloser(strings.NewReader(`{"error":{"type":"server_error","message":"Bad gateway"}}`)),
 	}
 }
 
@@ -263,12 +272,15 @@ func TestOpenAISchedulerGuardKeepsSuccessfulFallbackWithProfitControl(t *testing
 		name         string
 		originalRate float64
 		cooling      []int64
-		overload     bool
+		firstFailure *http.Response
 		wantBound    int64
+		wantNext     int64
 	}{
-		{"cooldown moves binding after success", 0.25, []int64{originalID}, false, fallbackID},
-		{"upstream overload moves binding after success", 0.25, nil, true, fallbackID},
-		{"profit rejection keeps the old binding", 0.75, nil, false, originalID},
+		{"cooldown moves binding after success", 0.25, []int64{originalID}, nil, fallbackID, fallbackID},
+		{"upstream account failure moves binding after success", 0.25, nil, schedulerGuardUpstreamBadGateway(), fallbackID, fallbackID},
+		{"request-scoped HTTP overload keeps the old binding", 0.25, nil, capacityShedHTTPOverloadResponse("10"), originalID, originalID},
+		{"request-scoped SSE overload keeps the old binding", 0.25, nil, capacityShedSSEOverloadResponse("1"), originalID, originalID},
+		{"profit rejection keeps the old binding", 0.75, nil, nil, originalID, fallbackID},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			original := service.Account{
@@ -284,9 +296,9 @@ func TestOpenAISchedulerGuardKeepsSuccessfulFallbackWithProfitControl(t *testing
 			}
 			sticky := &schedulerGuardStickyTestCache{stickyWritebackCache: stickyWritebackCache{accountID: originalID}}
 			responses := []*http.Response{astra200(), astra200()}
-			wantAccounts := []int64{fallbackID, fallbackID}
-			if tc.overload {
-				responses = append([]*http.Response{capacityShedHTTPOverloadResponse("10")}, responses...)
+			wantAccounts := []int64{fallbackID, tc.wantNext}
+			if tc.firstFailure != nil {
+				responses = append([]*http.Response{tc.firstFailure}, responses...)
 				wantAccounts = append([]int64{originalID}, wantAccounts...)
 			}
 			upstream := newAstraProCapturedUpstream(responses...)

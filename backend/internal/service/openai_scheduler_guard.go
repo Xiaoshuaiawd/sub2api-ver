@@ -104,7 +104,7 @@ func (s *OpenAIGatewayService) CommitOpenAISchedulerStickyAccount(ctx context.Co
 	}
 	replaceable := forwardFailedAccountIDs
 	// The replacement passed admission and served the request. A prior binding
-	// is replaceable if forwarding failed or shared cooldown excluded it.
+	// is replaceable after an account failure or exclusion by shared cooldown.
 	if sticky.coolingAccountID > 0 {
 		replaceable = append(replaceable, sticky.coolingAccountID)
 	}

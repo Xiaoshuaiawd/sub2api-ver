@@ -1019,7 +1019,9 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 					}
 					h.gatewayService.RecordOpenAIAccountSwitch()
 					failedAccountIDs[account.ID] = struct{}{}
-					if h.gatewayService.OpenAISchedulerGuardForAccount(account) && failoverErr.Stage != service.GatewayFailureStageRequestCompatibility {
+					// A request-scoped overload warrants a retry, but the current
+					// session binding can still point to a healthy, warm account.
+					if h.gatewayService.OpenAISchedulerGuardForAccount(account) && failoverErr.ShouldReportAccountScheduleFailure() {
 						forwardFailedAccountIDs = append(forwardFailedAccountIDs, account.ID)
 					}
 					lastFailoverErr = failoverErr
