@@ -98,9 +98,6 @@ func (s *OpenAIGatewayService) handleStreamingResponseWithReasoning(ctx context.
 				c.Writer.Header().Add(key, value)
 			}
 		}
-		if token := openAICodexPreludeToken(c); token != "" {
-			c.Header(openAICodexTurnStateHeader, token)
-		}
 		// 暂存头此刻才真正写给客户端：turn-state 溯源在这里记录（见
 		// noteStagedOpenAICodexTurnStateCommitted 的 failover 说明）。
 		s.noteStagedOpenAICodexTurnStateCommitted(c, account, attemptResponseHeaders)
@@ -357,9 +354,6 @@ func (s *OpenAIGatewayService) handleStreamingResponseWithReasoning(ctx context.
 		eventInProgress = false
 		if !clientDisconnected {
 			if completedProgressEvent {
-				if !clientOutputStarted && !sawFailedEvent {
-					s.bindOpenAICodexPreludeTurnState(c, account, attemptResponseHeaders)
-				}
 				applyAttemptResponseHeaders()
 			}
 			if shouldFlush {

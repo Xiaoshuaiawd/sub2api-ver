@@ -21,32 +21,23 @@ import (
 const openAICodexTurnStateHeader = "x-codex-turn-state"
 
 const (
-	openAICodexPreludeTokenPrefix = "s2a-turn-v1-"
-	openAICodexPreludeTokenKey    = "openai_codex_prelude_turn_token"
-	openAICodexPreludeCacheWait   = 300 * time.Millisecond
+	legacyCodexTurnStateTokenPrefix   = "s2a-turn-v1-"
+	legacyCodexTurnStateLookupTimeout = 300 * time.Millisecond
 )
 
-type openAICodexPreludeStateCache interface {
-	GetOpenAICodexPreludeTurnState(ctx context.Context, key string) (string, error)
-	BindOpenAICodexPreludeTurnState(ctx context.Context, key, state string, ttl time.Duration) error
+type legacyCodexTurnStateCache interface {
+	GetLegacyCodexTurnState(ctx context.Context, key string) (string, error)
 }
 
-func parseOpenAICodexPreludeToken(value string) string {
-	id, ok := strings.CutPrefix(value, openAICodexPreludeTokenPrefix)
+func parseLegacyCodexTurnStateToken(value string) string {
+	id, ok := strings.CutPrefix(value, legacyCodexTurnStateTokenPrefix)
 	if !ok || len(id) != 36 || uuid.Validate(id) != nil {
 		return ""
 	}
 	return value
 }
 
-func openAICodexPreludeToken(c *gin.Context) string {
-	if token := c.GetString(openAICodexPreludeTokenKey); token != "" {
-		return token
-	}
-	return parseOpenAICodexPreludeToken(strings.TrimSpace(c.GetHeader(openAICodexTurnStateHeader)))
-}
-
-func openAICodexPreludeStateKey(c *gin.Context, account *Account, token string) string {
+func legacyCodexTurnStateKey(c *gin.Context, account *Account, token string) string {
 	if c == nil || c.Request == nil || account == nil || !account.IsOpenAI() || account.ID <= 0 || token == "" {
 		return ""
 	}
@@ -59,46 +50,25 @@ func openAICodexPreludeStateKey(c *gin.Context, account *Account, token string) 
 	return "codex-http-prelude:" + hex.EncodeToString(digest[:])
 }
 
-// The client echoes the gateway token for this turn. Only the account that
-// issued a state can receive it, even if the turn fails over more than once.
-func (s *OpenAIGatewayService) resolveOpenAICodexPreludeTurnState(c *gin.Context, account *Account, token string) string {
-	key := openAICodexPreludeStateKey(c, account, parseOpenAICodexPreludeToken(token))
+// Resolve tokens already issued by older gateways until their Redis TTL ends.
+// Only the account that produced the upstream state can receive it.
+func (s *OpenAIGatewayService) resolveLegacyCodexTurnState(c *gin.Context, account *Account, token string) string {
+	key := legacyCodexTurnStateKey(c, account, parseLegacyCodexTurnStateToken(token))
 	if key == "" {
 		return ""
 	}
-	if cache, ok := s.cache.(openAICodexPreludeStateCache); ok {
-		ctx, cancel := context.WithTimeout(c.Request.Context(), openAICodexPreludeCacheWait)
+	if cache, ok := s.cache.(legacyCodexTurnStateCache); ok {
+		ctx, cancel := context.WithTimeout(c.Request.Context(), legacyCodexTurnStateLookupTimeout)
 		defer cancel()
-		state, err := cache.GetOpenAICodexPreludeTurnState(ctx, key)
+		state, err := cache.GetLegacyCodexTurnState(ctx, key)
 		if err == nil {
 			return state
 		}
-		slog.WarnContext(ctx, "openai_codex_prelude_turn_state_read_failed", "error", err)
+		slog.WarnContext(ctx, "openai_legacy_codex_turn_state_read_failed", "error", err)
 		return ""
 	}
 	state, _ := s.getOpenAIWSStateStore().GetSessionTurnState(0, key)
 	return state
-}
-
-func (s *OpenAIGatewayService) bindOpenAICodexPreludeTurnState(c *gin.Context, account *Account, upstream http.Header) {
-	state := extractOpenAICodexTurnState(upstream)
-	if state == "" {
-		return
-	}
-	key := openAICodexPreludeStateKey(c, account, openAICodexPreludeToken(c))
-	if key == "" {
-		return
-	}
-	ttl := s.openAIWSSessionStickyTTL()
-	if cache, ok := s.cache.(openAICodexPreludeStateCache); ok {
-		ctx, cancel := context.WithTimeout(c.Request.Context(), openAICodexPreludeCacheWait)
-		defer cancel()
-		if err := cache.BindOpenAICodexPreludeTurnState(ctx, key, state, ttl); err != nil {
-			slog.WarnContext(ctx, "openai_codex_prelude_turn_state_bind_failed", "error", err)
-		}
-		return
-	}
-	s.getOpenAIWSStateStore().BindSessionTurnState(0, key, state, ttl)
 }
 
 // turn-state blob 是上游在"出站身份"（含 #5553 指纹收敛改写后的
@@ -136,11 +106,6 @@ func (s *OpenAIGatewayService) relayOpenAICodexTurnState(c *gin.Context, account
 		return
 	}
 	canonical := http.CanonicalHeaderKey(openAICodexTurnStateHeader)
-	if token := openAICodexPreludeToken(c); token != "" {
-		s.bindOpenAICodexPreludeTurnState(c, account, upstream)
-		c.Writer.Header().Set(canonical, token)
-		return
-	}
 	state := extractOpenAICodexTurnState(upstream)
 	if state == "" {
 		c.Writer.Header().Del(canonical)
@@ -192,7 +157,7 @@ func extractOpenAICodexTurnState(upstream http.Header) string {
 
 // noteOpenAICodexTurnStateProvenance 记录（下游会话 → 铸造账号）。
 func (s *OpenAIGatewayService) noteOpenAICodexTurnStateProvenance(c *gin.Context, account *Account) {
-	if s == nil || c == nil || account == nil || account.ID <= 0 || openAICodexPreludeToken(c) != "" {
+	if s == nil || c == nil || account == nil || account.ID <= 0 {
 		return
 	}
 	seed := openAICodexTurnStateSeed(c)
@@ -218,9 +183,9 @@ func (s *OpenAIGatewayService) guardOpenAICodexTurnStateEcho(c *gin.Context, acc
 	if state == "" {
 		return
 	}
-	if strings.HasPrefix(state, openAICodexPreludeTokenPrefix) {
+	if strings.HasPrefix(state, legacyCodexTurnStateTokenPrefix) {
 		h.Del(openAICodexTurnStateHeader)
-		if resolved := s.resolveOpenAICodexPreludeTurnState(c, account, state); resolved != "" {
+		if resolved := s.resolveLegacyCodexTurnState(c, account, state); resolved != "" {
 			h.Set(openAICodexTurnStateHeader, resolved)
 		}
 		return

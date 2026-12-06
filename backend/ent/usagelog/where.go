@@ -235,11 +235,6 @@ func FirstTokenMs(v int) predicate.UsageLog {
 	return predicate.UsageLog(sql.FieldEQ(FieldFirstTokenMs, v))
 }
 
-// SpacePreludeMs applies equality check predicate on the "space_prelude_ms" field. It's identical to SpacePreludeMsEQ.
-func SpacePreludeMs(v int) predicate.UsageLog {
-	return predicate.UsageLog(sql.FieldEQ(FieldSpacePreludeMs, v))
-}
-
 // UserAgent applies equality check predicate on the "user_agent" field. It's identical to UserAgentEQ.
 func UserAgent(v string) predicate.UsageLog {
 	return predicate.UsageLog(sql.FieldEQ(FieldUserAgent, v))
@@ -1878,56 +1873,6 @@ func FirstTokenMsIsNil() predicate.UsageLog {
 // FirstTokenMsNotNil applies the NotNil predicate on the "first_token_ms" field.
 func FirstTokenMsNotNil() predicate.UsageLog {
 	return predicate.UsageLog(sql.FieldNotNull(FieldFirstTokenMs))
-}
-
-// SpacePreludeMsEQ applies the EQ predicate on the "space_prelude_ms" field.
-func SpacePreludeMsEQ(v int) predicate.UsageLog {
-	return predicate.UsageLog(sql.FieldEQ(FieldSpacePreludeMs, v))
-}
-
-// SpacePreludeMsNEQ applies the NEQ predicate on the "space_prelude_ms" field.
-func SpacePreludeMsNEQ(v int) predicate.UsageLog {
-	return predicate.UsageLog(sql.FieldNEQ(FieldSpacePreludeMs, v))
-}
-
-// SpacePreludeMsIn applies the In predicate on the "space_prelude_ms" field.
-func SpacePreludeMsIn(vs ...int) predicate.UsageLog {
-	return predicate.UsageLog(sql.FieldIn(FieldSpacePreludeMs, vs...))
-}
-
-// SpacePreludeMsNotIn applies the NotIn predicate on the "space_prelude_ms" field.
-func SpacePreludeMsNotIn(vs ...int) predicate.UsageLog {
-	return predicate.UsageLog(sql.FieldNotIn(FieldSpacePreludeMs, vs...))
-}
-
-// SpacePreludeMsGT applies the GT predicate on the "space_prelude_ms" field.
-func SpacePreludeMsGT(v int) predicate.UsageLog {
-	return predicate.UsageLog(sql.FieldGT(FieldSpacePreludeMs, v))
-}
-
-// SpacePreludeMsGTE applies the GTE predicate on the "space_prelude_ms" field.
-func SpacePreludeMsGTE(v int) predicate.UsageLog {
-	return predicate.UsageLog(sql.FieldGTE(FieldSpacePreludeMs, v))
-}
-
-// SpacePreludeMsLT applies the LT predicate on the "space_prelude_ms" field.
-func SpacePreludeMsLT(v int) predicate.UsageLog {
-	return predicate.UsageLog(sql.FieldLT(FieldSpacePreludeMs, v))
-}
-
-// SpacePreludeMsLTE applies the LTE predicate on the "space_prelude_ms" field.
-func SpacePreludeMsLTE(v int) predicate.UsageLog {
-	return predicate.UsageLog(sql.FieldLTE(FieldSpacePreludeMs, v))
-}
-
-// SpacePreludeMsIsNil applies the IsNil predicate on the "space_prelude_ms" field.
-func SpacePreludeMsIsNil() predicate.UsageLog {
-	return predicate.UsageLog(sql.FieldIsNull(FieldSpacePreludeMs))
-}
-
-// SpacePreludeMsNotNil applies the NotNil predicate on the "space_prelude_ms" field.
-func SpacePreludeMsNotNil() predicate.UsageLog {
-	return predicate.UsageLog(sql.FieldNotNull(FieldSpacePreludeMs))
 }
 
 // UserAgentEQ applies the EQ predicate on the "user_agent" field.

@@ -44830,8 +44830,6 @@ type UsageLogMutation struct {
 	addduration_ms               *int
 	first_token_ms               *int
 	addfirst_token_ms            *int
-	space_prelude_ms             *int
-	addspace_prelude_ms          *int
 	user_agent                   *string
 	ip_address                   *string
 	image_count                  *int
@@ -46831,76 +46829,6 @@ func (m *UsageLogMutation) ResetFirstTokenMs() {
 	delete(m.clearedFields, usagelog.FieldFirstTokenMs)
 }
 
-// SetSpacePreludeMs sets the "space_prelude_ms" field.
-func (m *UsageLogMutation) SetSpacePreludeMs(i int) {
-	m.space_prelude_ms = &i
-	m.addspace_prelude_ms = nil
-}
-
-// SpacePreludeMs returns the value of the "space_prelude_ms" field in the mutation.
-func (m *UsageLogMutation) SpacePreludeMs() (r int, exists bool) {
-	v := m.space_prelude_ms
-	if v == nil {
-		return
-	}
-	return *v, true
-}
-
-// OldSpacePreludeMs returns the old "space_prelude_ms" field's value of the UsageLog entity.
-// If the UsageLog object wasn't provided to the builder, the object is fetched from the database.
-// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
-func (m *UsageLogMutation) OldSpacePreludeMs(ctx context.Context) (v *int, err error) {
-	if !m.op.Is(OpUpdateOne) {
-		return v, errors.New("OldSpacePreludeMs is only allowed on UpdateOne operations")
-	}
-	if m.id == nil || m.oldValue == nil {
-		return v, errors.New("OldSpacePreludeMs requires an ID field in the mutation")
-	}
-	oldValue, err := m.oldValue(ctx)
-	if err != nil {
-		return v, fmt.Errorf("querying old value for OldSpacePreludeMs: %w", err)
-	}
-	return oldValue.SpacePreludeMs, nil
-}
-
-// AddSpacePreludeMs adds i to the "space_prelude_ms" field.
-func (m *UsageLogMutation) AddSpacePreludeMs(i int) {
-	if m.addspace_prelude_ms != nil {
-		*m.addspace_prelude_ms += i
-	} else {
-		m.addspace_prelude_ms = &i
-	}
-}
-
-// AddedSpacePreludeMs returns the value that was added to the "space_prelude_ms" field in this mutation.
-func (m *UsageLogMutation) AddedSpacePreludeMs() (r int, exists bool) {
-	v := m.addspace_prelude_ms
-	if v == nil {
-		return
-	}
-	return *v, true
-}
-
-// ClearSpacePreludeMs clears the value of the "space_prelude_ms" field.
-func (m *UsageLogMutation) ClearSpacePreludeMs() {
-	m.space_prelude_ms = nil
-	m.addspace_prelude_ms = nil
-	m.clearedFields[usagelog.FieldSpacePreludeMs] = struct{}{}
-}
-
-// SpacePreludeMsCleared returns if the "space_prelude_ms" field was cleared in this mutation.
-func (m *UsageLogMutation) SpacePreludeMsCleared() bool {
-	_, ok := m.clearedFields[usagelog.FieldSpacePreludeMs]
-	return ok
-}
-
-// ResetSpacePreludeMs resets all changes to the "space_prelude_ms" field.
-func (m *UsageLogMutation) ResetSpacePreludeMs() {
-	m.space_prelude_ms = nil
-	m.addspace_prelude_ms = nil
-	delete(m.clearedFields, usagelog.FieldSpacePreludeMs)
-}
-
 // SetUserAgent sets the "user_agent" field.
 func (m *UsageLogMutation) SetUserAgent(s string) {
 	m.user_agent = &s
@@ -47716,7 +47644,7 @@ func (m *UsageLogMutation) Type() string {
 // order to get all numeric fields that were incremented/decremented, call
 // AddedFields().
 func (m *UsageLogMutation) Fields() []string {
-	fields := make([]string, 0, 50)
+	fields := make([]string, 0, 49)
 	if m.user != nil {
 		fields = append(fields, usagelog.FieldUserID)
 	}
@@ -47824,9 +47752,6 @@ func (m *UsageLogMutation) Fields() []string {
 	}
 	if m.first_token_ms != nil {
 		fields = append(fields, usagelog.FieldFirstTokenMs)
-	}
-	if m.space_prelude_ms != nil {
-		fields = append(fields, usagelog.FieldSpacePreludeMs)
 	}
 	if m.user_agent != nil {
 		fields = append(fields, usagelog.FieldUserAgent)
@@ -47947,8 +47872,6 @@ func (m *UsageLogMutation) Field(name string) (ent.Value, bool) {
 		return m.DurationMs()
 	case usagelog.FieldFirstTokenMs:
 		return m.FirstTokenMs()
-	case usagelog.FieldSpacePreludeMs:
-		return m.SpacePreludeMs()
 	case usagelog.FieldUserAgent:
 		return m.UserAgent()
 	case usagelog.FieldIPAddress:
@@ -48056,8 +47979,6 @@ func (m *UsageLogMutation) OldField(ctx context.Context, name string) (ent.Value
 		return m.OldDurationMs(ctx)
 	case usagelog.FieldFirstTokenMs:
 		return m.OldFirstTokenMs(ctx)
-	case usagelog.FieldSpacePreludeMs:
-		return m.OldSpacePreludeMs(ctx)
 	case usagelog.FieldUserAgent:
 		return m.OldUserAgent(ctx)
 	case usagelog.FieldIPAddress:
@@ -48345,13 +48266,6 @@ func (m *UsageLogMutation) SetField(name string, value ent.Value) error {
 		}
 		m.SetFirstTokenMs(v)
 		return nil
-	case usagelog.FieldSpacePreludeMs:
-		v, ok := value.(int)
-		if !ok {
-			return fmt.Errorf("unexpected type %T for field %s", value, name)
-		}
-		m.SetSpacePreludeMs(v)
-		return nil
 	case usagelog.FieldUserAgent:
 		v, ok := value.(string)
 		if !ok {
@@ -48511,9 +48425,6 @@ func (m *UsageLogMutation) AddedFields() []string {
 	if m.addfirst_token_ms != nil {
 		fields = append(fields, usagelog.FieldFirstTokenMs)
 	}
-	if m.addspace_prelude_ms != nil {
-		fields = append(fields, usagelog.FieldSpacePreludeMs)
-	}
 	if m.addimage_count != nil {
 		fields = append(fields, usagelog.FieldImageCount)
 	}
@@ -48571,8 +48482,6 @@ func (m *UsageLogMutation) AddedField(name string) (ent.Value, bool) {
 		return m.AddedDurationMs()
 	case usagelog.FieldFirstTokenMs:
 		return m.AddedFirstTokenMs()
-	case usagelog.FieldSpacePreludeMs:
-		return m.AddedSpacePreludeMs()
 	case usagelog.FieldImageCount:
 		return m.AddedImageCount()
 	case usagelog.FieldVideoCount:
@@ -48728,13 +48637,6 @@ func (m *UsageLogMutation) AddField(name string, value ent.Value) error {
 		}
 		m.AddFirstTokenMs(v)
 		return nil
-	case usagelog.FieldSpacePreludeMs:
-		v, ok := value.(int)
-		if !ok {
-			return fmt.Errorf("unexpected type %T for field %s", value, name)
-		}
-		m.AddSpacePreludeMs(v)
-		return nil
 	case usagelog.FieldImageCount:
 		v, ok := value.(int)
 		if !ok {
@@ -48802,9 +48704,6 @@ func (m *UsageLogMutation) ClearedFields() []string {
 	}
 	if m.FieldCleared(usagelog.FieldFirstTokenMs) {
 		fields = append(fields, usagelog.FieldFirstTokenMs)
-	}
-	if m.FieldCleared(usagelog.FieldSpacePreludeMs) {
-		fields = append(fields, usagelog.FieldSpacePreludeMs)
 	}
 	if m.FieldCleared(usagelog.FieldUserAgent) {
 		fields = append(fields, usagelog.FieldUserAgent)
@@ -48885,9 +48784,6 @@ func (m *UsageLogMutation) ClearField(name string) error {
 		return nil
 	case usagelog.FieldFirstTokenMs:
 		m.ClearFirstTokenMs()
-		return nil
-	case usagelog.FieldSpacePreludeMs:
-		m.ClearSpacePreludeMs()
 		return nil
 	case usagelog.FieldUserAgent:
 		m.ClearUserAgent()
@@ -49031,9 +48927,6 @@ func (m *UsageLogMutation) ResetField(name string) error {
 		return nil
 	case usagelog.FieldFirstTokenMs:
 		m.ResetFirstTokenMs()
-		return nil
-	case usagelog.FieldSpacePreludeMs:
-		m.ResetSpacePreludeMs()
 		return nil
 	case usagelog.FieldUserAgent:
 		m.ResetUserAgent()

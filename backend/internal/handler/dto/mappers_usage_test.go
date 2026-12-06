@@ -8,20 +8,6 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func TestUsageLogFirstTokenUsesViewerTiming(t *testing.T) {
-	realMs, spaceMs := 7800, 1735
-	log := &service.UsageLog{FirstTokenMs: &realMs, SpacePreludeMs: &spaceMs}
-	require.Equal(t, &spaceMs, UsageLogFromService(log).FirstTokenMs)
-	require.Equal(t, &realMs, UsageLogFromServiceAdmin(log).FirstTokenMs)
-
-	log.FirstTokenMs = nil
-	require.Equal(t, &spaceMs, UsageLogFromService(log).FirstTokenMs)
-	require.Nil(t, UsageLogFromServiceAdmin(log).FirstTokenMs)
-
-	log.FirstTokenMs, log.SpacePreludeMs = &realMs, nil
-	require.Equal(t, &realMs, UsageLogFromService(log).FirstTokenMs)
-}
-
 func TestUsageLogFromService_IncludesOpenAIWSMode(t *testing.T) {
 	t.Parallel()
 

@@ -43,15 +43,12 @@ func TestOpenAICodexTurnStateSeed(t *testing.T) {
 	require.Empty(t, openAICodexTurnStateSeed(nil))
 }
 
-func TestOpenAICodexTurnStatePreludeScope(t *testing.T) {
+func TestOpenAICodexTurnStateLegacyTokenScope(t *testing.T) {
 	svc := &OpenAIGatewayService{}
 	account := &Account{ID: 42, Platform: PlatformOpenAI}
 	c, _ := newTurnStateTestContext(t, 7, "sess-1")
-	token := openAICodexPreludeTokenPrefix + "3ba609de-0d19-47fa-82db-0e2bdc9362ec"
-	c.Set(openAICodexPreludeTokenKey, token)
-	upstream := http.Header{}
-	upstream.Set(openAICodexTurnStateHeader, "private-state")
-	svc.bindOpenAICodexPreludeTurnState(c, account, upstream)
+	token := legacyCodexTurnStateTokenPrefix + "3ba609de-0d19-47fa-82db-0e2bdc9362ec"
+	svc.getOpenAIWSStateStore().BindSessionTurnState(0, legacyCodexTurnStateKey(c, account, token), "private-state", time.Hour)
 
 	for _, tt := range []struct {
 		name      string
@@ -65,7 +62,7 @@ func TestOpenAICodexTurnStatePreludeScope(t *testing.T) {
 		{"different API key", 8, "sess-1", 42, token, ""},
 		{"different session", 7, "sess-2", 42, token, ""},
 		{"different account", 7, "sess-1", 43, token, ""},
-		{"malformed token", 7, "sess-1", 42, openAICodexPreludeTokenPrefix + "bad", ""},
+		{"malformed token", 7, "sess-1", 42, legacyCodexTurnStateTokenPrefix + "bad", ""},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			followup, _ := newTurnStateTestContext(t, tt.keyID, tt.sessionID)

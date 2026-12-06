@@ -10,23 +10,21 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func TestGatewayCacheOpenAICodexPreludeTurnState(t *testing.T) {
+func TestGatewayCacheReadsLegacyCodexTurnState(t *testing.T) {
 	mr := miniredis.RunT(t)
 	client := redis.NewClient(&redis.Options{Addr: mr.Addr()})
 	t.Cleanup(func() { _ = client.Close() })
-	writer := &gatewayCache{rdb: client}
 	reader := &gatewayCache{rdb: client}
 	ctx := context.Background()
 	const key = "turn-scope"
 
-	require.NoError(t, writer.BindOpenAICodexPreludeTurnState(ctx, key, "first", time.Minute))
-	require.NoError(t, writer.BindOpenAICodexPreludeTurnState(ctx, key, "second", time.Hour))
-	state, err := reader.GetOpenAICodexPreludeTurnState(ctx, key)
+	require.NoError(t, client.Set(ctx, legacyCodexTurnStatePrefix+key, "first", time.Minute).Err())
+	state, err := reader.GetLegacyCodexTurnState(ctx, key)
 	require.NoError(t, err)
 	require.Equal(t, "first", state)
 
 	mr.FastForward(time.Minute)
-	state, err = reader.GetOpenAICodexPreludeTurnState(ctx, key)
+	state, err = reader.GetLegacyCodexTurnState(ctx, key)
 	require.NoError(t, err)
 	require.Empty(t, state)
 }

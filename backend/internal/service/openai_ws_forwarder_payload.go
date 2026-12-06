@@ -139,8 +139,8 @@ func (s *OpenAIGatewayService) buildOpenAIWSHeaders(
 		}
 	}
 	state := strings.TrimSpace(turnState)
-	if strings.HasPrefix(state, openAICodexPreludeTokenPrefix) {
-		state = s.resolveOpenAICodexPreludeTurnState(c, account, state)
+	if strings.HasPrefix(state, legacyCodexTurnStateTokenPrefix) {
+		state = s.resolveLegacyCodexTurnState(c, account, state)
 	}
 	if state != "" {
 		headers.Set(openAIWSTurnStateHeader, state)

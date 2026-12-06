@@ -754,33 +754,6 @@ func (_u *UsageLogUpdate) ClearFirstTokenMs() *UsageLogUpdate {
 	return _u
 }
 
-// SetSpacePreludeMs sets the "space_prelude_ms" field.
-func (_u *UsageLogUpdate) SetSpacePreludeMs(v int) *UsageLogUpdate {
-	_u.mutation.ResetSpacePreludeMs()
-	_u.mutation.SetSpacePreludeMs(v)
-	return _u
-}
-
-// SetNillableSpacePreludeMs sets the "space_prelude_ms" field if the given value is not nil.
-func (_u *UsageLogUpdate) SetNillableSpacePreludeMs(v *int) *UsageLogUpdate {
-	if v != nil {
-		_u.SetSpacePreludeMs(*v)
-	}
-	return _u
-}
-
-// AddSpacePreludeMs adds value to the "space_prelude_ms" field.
-func (_u *UsageLogUpdate) AddSpacePreludeMs(v int) *UsageLogUpdate {
-	_u.mutation.AddSpacePreludeMs(v)
-	return _u
-}
-
-// ClearSpacePreludeMs clears the value of the "space_prelude_ms" field.
-func (_u *UsageLogUpdate) ClearSpacePreludeMs() *UsageLogUpdate {
-	_u.mutation.ClearSpacePreludeMs()
-	return _u
-}
-
 // SetUserAgent sets the "user_agent" field.
 func (_u *UsageLogUpdate) SetUserAgent(v string) *UsageLogUpdate {
 	_u.mutation.SetUserAgent(v)
@@ -1389,15 +1362,6 @@ func (_u *UsageLogUpdate) sqlSave(ctx context.Context) (_node int, err error) {
 	}
 	if _u.mutation.FirstTokenMsCleared() {
 		_spec.ClearField(usagelog.FieldFirstTokenMs, field.TypeInt)
-	}
-	if value, ok := _u.mutation.SpacePreludeMs(); ok {
-		_spec.SetField(usagelog.FieldSpacePreludeMs, field.TypeInt, value)
-	}
-	if value, ok := _u.mutation.AddedSpacePreludeMs(); ok {
-		_spec.AddField(usagelog.FieldSpacePreludeMs, field.TypeInt, value)
-	}
-	if _u.mutation.SpacePreludeMsCleared() {
-		_spec.ClearField(usagelog.FieldSpacePreludeMs, field.TypeInt)
 	}
 	if value, ok := _u.mutation.UserAgent(); ok {
 		_spec.SetField(usagelog.FieldUserAgent, field.TypeString, value)
@@ -2358,33 +2322,6 @@ func (_u *UsageLogUpdateOne) ClearFirstTokenMs() *UsageLogUpdateOne {
 	return _u
 }
 
-// SetSpacePreludeMs sets the "space_prelude_ms" field.
-func (_u *UsageLogUpdateOne) SetSpacePreludeMs(v int) *UsageLogUpdateOne {
-	_u.mutation.ResetSpacePreludeMs()
-	_u.mutation.SetSpacePreludeMs(v)
-	return _u
-}
-
-// SetNillableSpacePreludeMs sets the "space_prelude_ms" field if the given value is not nil.
-func (_u *UsageLogUpdateOne) SetNillableSpacePreludeMs(v *int) *UsageLogUpdateOne {
-	if v != nil {
-		_u.SetSpacePreludeMs(*v)
-	}
-	return _u
-}
-
-// AddSpacePreludeMs adds value to the "space_prelude_ms" field.
-func (_u *UsageLogUpdateOne) AddSpacePreludeMs(v int) *UsageLogUpdateOne {
-	_u.mutation.AddSpacePreludeMs(v)
-	return _u
-}
-
-// ClearSpacePreludeMs clears the value of the "space_prelude_ms" field.
-func (_u *UsageLogUpdateOne) ClearSpacePreludeMs() *UsageLogUpdateOne {
-	_u.mutation.ClearSpacePreludeMs()
-	return _u
-}
-
 // SetUserAgent sets the "user_agent" field.
 func (_u *UsageLogUpdateOne) SetUserAgent(v string) *UsageLogUpdateOne {
 	_u.mutation.SetUserAgent(v)
@@ -3023,15 +2960,6 @@ func (_u *UsageLogUpdateOne) sqlSave(ctx context.Context) (_node *UsageLog, err 
 	}
 	if _u.mutation.FirstTokenMsCleared() {
 		_spec.ClearField(usagelog.FieldFirstTokenMs, field.TypeInt)
-	}
-	if value, ok := _u.mutation.SpacePreludeMs(); ok {
-		_spec.SetField(usagelog.FieldSpacePreludeMs, field.TypeInt, value)
-	}
-	if value, ok := _u.mutation.AddedSpacePreludeMs(); ok {
-		_spec.AddField(usagelog.FieldSpacePreludeMs, field.TypeInt, value)
-	}
-	if _u.mutation.SpacePreludeMsCleared() {
-		_spec.ClearField(usagelog.FieldSpacePreludeMs, field.TypeInt)
 	}
 	if value, ok := _u.mutation.UserAgent(); ok {
 		_spec.SetField(usagelog.FieldUserAgent, field.TypeString, value)

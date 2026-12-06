@@ -1274,8 +1274,8 @@ type openaiNonStreamingResultPassthrough struct {
 
 const openAIStreamKeepaliveBytesKey = "openai_stream_keepalive_bytes"
 
-// RecordOpenAIStreamKeepaliveBytes excludes transport heartbeats and gateway
-// preludes from the byte count used to detect upstream output.
+// RecordOpenAIStreamKeepaliveBytes excludes transport heartbeats from the
+// byte count used to detect upstream output.
 func RecordOpenAIStreamKeepaliveBytes(c *gin.Context, written int) {
 	if c == nil || written <= 0 {
 		return
@@ -2238,9 +2238,6 @@ func (s *OpenAIGatewayService) handleStreamingResponsePassthrough(
 		observer = beginUpstreamResponseModelObservation(c)
 	}
 	writeOpenAIPassthroughResponseHeaders(c.Writer.Header(), resp.Header, s.responseHeaderFilter)
-	if token := openAICodexPreludeToken(c); token != "" {
-		c.Header(openAICodexTurnStateHeader, token)
-	}
 
 	// SSE headers
 	c.Header("Content-Type", "text/event-stream")
@@ -2607,9 +2604,6 @@ func (s *OpenAIGatewayService) handleStreamingResponsePassthrough(
 			// 建立 happens-before —— 之后 ResponseWriter 由本循环独占。
 			if !clientOutputStarted {
 				stopKeepalive()
-				if !sawFailedEvent {
-					s.bindOpenAICodexPreludeTurnState(c, account, resp.Header)
-				}
 			}
 			if !clientOutputStarted && len(pendingLines) > 0 {
 				if !writePendingLines() {

@@ -182,7 +182,6 @@ type UsageLog struct {
 	NativeCompactionV2 bool
 	DurationMs         *int
 	FirstTokenMs       *int
-	SpacePreludeMs     *int // Time from request start to flushing the SSE space placeholder.
 	UserAgent          *string
 	IPAddress          *string
 	// SessionID is the explicit client-provided request correlation identifier

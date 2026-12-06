@@ -491,20 +491,6 @@ func (_c *UsageLogCreate) SetNillableFirstTokenMs(v *int) *UsageLogCreate {
 	return _c
 }
 
-// SetSpacePreludeMs sets the "space_prelude_ms" field.
-func (_c *UsageLogCreate) SetSpacePreludeMs(v int) *UsageLogCreate {
-	_c.mutation.SetSpacePreludeMs(v)
-	return _c
-}
-
-// SetNillableSpacePreludeMs sets the "space_prelude_ms" field if the given value is not nil.
-func (_c *UsageLogCreate) SetNillableSpacePreludeMs(v *int) *UsageLogCreate {
-	if v != nil {
-		_c.SetSpacePreludeMs(*v)
-	}
-	return _c
-}
-
 // SetUserAgent sets the "user_agent" field.
 func (_c *UsageLogCreate) SetUserAgent(v string) *UsageLogCreate {
 	_c.mutation.SetUserAgent(v)
@@ -1146,10 +1132,6 @@ func (_c *UsageLogCreate) createSpec() (*UsageLog, *sqlgraph.CreateSpec) {
 	if value, ok := _c.mutation.FirstTokenMs(); ok {
 		_spec.SetField(usagelog.FieldFirstTokenMs, field.TypeInt, value)
 		_node.FirstTokenMs = &value
-	}
-	if value, ok := _c.mutation.SpacePreludeMs(); ok {
-		_spec.SetField(usagelog.FieldSpacePreludeMs, field.TypeInt, value)
-		_node.SpacePreludeMs = &value
 	}
 	if value, ok := _c.mutation.UserAgent(); ok {
 		_spec.SetField(usagelog.FieldUserAgent, field.TypeString, value)
@@ -1967,30 +1949,6 @@ func (u *UsageLogUpsert) AddFirstTokenMs(v int) *UsageLogUpsert {
 // ClearFirstTokenMs clears the value of the "first_token_ms" field.
 func (u *UsageLogUpsert) ClearFirstTokenMs() *UsageLogUpsert {
 	u.SetNull(usagelog.FieldFirstTokenMs)
-	return u
-}
-
-// SetSpacePreludeMs sets the "space_prelude_ms" field.
-func (u *UsageLogUpsert) SetSpacePreludeMs(v int) *UsageLogUpsert {
-	u.Set(usagelog.FieldSpacePreludeMs, v)
-	return u
-}
-
-// UpdateSpacePreludeMs sets the "space_prelude_ms" field to the value that was provided on create.
-func (u *UsageLogUpsert) UpdateSpacePreludeMs() *UsageLogUpsert {
-	u.SetExcluded(usagelog.FieldSpacePreludeMs)
-	return u
-}
-
-// AddSpacePreludeMs adds v to the "space_prelude_ms" field.
-func (u *UsageLogUpsert) AddSpacePreludeMs(v int) *UsageLogUpsert {
-	u.Add(usagelog.FieldSpacePreludeMs, v)
-	return u
-}
-
-// ClearSpacePreludeMs clears the value of the "space_prelude_ms" field.
-func (u *UsageLogUpsert) ClearSpacePreludeMs() *UsageLogUpsert {
-	u.SetNull(usagelog.FieldSpacePreludeMs)
 	return u
 }
 
@@ -2987,34 +2945,6 @@ func (u *UsageLogUpsertOne) UpdateFirstTokenMs() *UsageLogUpsertOne {
 func (u *UsageLogUpsertOne) ClearFirstTokenMs() *UsageLogUpsertOne {
 	return u.Update(func(s *UsageLogUpsert) {
 		s.ClearFirstTokenMs()
-	})
-}
-
-// SetSpacePreludeMs sets the "space_prelude_ms" field.
-func (u *UsageLogUpsertOne) SetSpacePreludeMs(v int) *UsageLogUpsertOne {
-	return u.Update(func(s *UsageLogUpsert) {
-		s.SetSpacePreludeMs(v)
-	})
-}
-
-// AddSpacePreludeMs adds v to the "space_prelude_ms" field.
-func (u *UsageLogUpsertOne) AddSpacePreludeMs(v int) *UsageLogUpsertOne {
-	return u.Update(func(s *UsageLogUpsert) {
-		s.AddSpacePreludeMs(v)
-	})
-}
-
-// UpdateSpacePreludeMs sets the "space_prelude_ms" field to the value that was provided on create.
-func (u *UsageLogUpsertOne) UpdateSpacePreludeMs() *UsageLogUpsertOne {
-	return u.Update(func(s *UsageLogUpsert) {
-		s.UpdateSpacePreludeMs()
-	})
-}
-
-// ClearSpacePreludeMs clears the value of the "space_prelude_ms" field.
-func (u *UsageLogUpsertOne) ClearSpacePreludeMs() *UsageLogUpsertOne {
-	return u.Update(func(s *UsageLogUpsert) {
-		s.ClearSpacePreludeMs()
 	})
 }
 
@@ -4213,34 +4143,6 @@ func (u *UsageLogUpsertBulk) UpdateFirstTokenMs() *UsageLogUpsertBulk {
 func (u *UsageLogUpsertBulk) ClearFirstTokenMs() *UsageLogUpsertBulk {
 	return u.Update(func(s *UsageLogUpsert) {
 		s.ClearFirstTokenMs()
-	})
-}
-
-// SetSpacePreludeMs sets the "space_prelude_ms" field.
-func (u *UsageLogUpsertBulk) SetSpacePreludeMs(v int) *UsageLogUpsertBulk {
-	return u.Update(func(s *UsageLogUpsert) {
-		s.SetSpacePreludeMs(v)
-	})
-}
-
-// AddSpacePreludeMs adds v to the "space_prelude_ms" field.
-func (u *UsageLogUpsertBulk) AddSpacePreludeMs(v int) *UsageLogUpsertBulk {
-	return u.Update(func(s *UsageLogUpsert) {
-		s.AddSpacePreludeMs(v)
-	})
-}
-
-// UpdateSpacePreludeMs sets the "space_prelude_ms" field to the value that was provided on create.
-func (u *UsageLogUpsertBulk) UpdateSpacePreludeMs() *UsageLogUpsertBulk {
-	return u.Update(func(s *UsageLogUpsert) {
-		s.UpdateSpacePreludeMs()
-	})
-}
-
-// ClearSpacePreludeMs clears the value of the "space_prelude_ms" field.
-func (u *UsageLogUpsertBulk) ClearSpacePreludeMs() *UsageLogUpsertBulk {
-	return u.Update(func(s *UsageLogUpsert) {
-		s.ClearSpacePreludeMs()
 	})
 }
 
