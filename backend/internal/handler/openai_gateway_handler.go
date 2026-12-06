@@ -693,6 +693,7 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 	firstOutputTimeoutSwitchCount := 0
 	profitVetoCount := 0
 	failedAccountIDs := make(map[int64]struct{})
+	var forwardFailedAccountIDs []int64
 	sameAccountRetryCount := make(map[int64]int)
 	var lastFailoverErr *service.UpstreamFailoverError
 	var oauth429FailoverState service.OpenAIOAuth429FailoverState
@@ -1018,6 +1019,9 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 					}
 					h.gatewayService.RecordOpenAIAccountSwitch()
 					failedAccountIDs[account.ID] = struct{}{}
+					if h.gatewayService.OpenAISchedulerGuardForAccount(account) && failoverErr.Stage != service.GatewayFailureStageRequestCompatibility {
+						forwardFailedAccountIDs = append(forwardFailedAccountIDs, account.ID)
+					}
 					lastFailoverErr = failoverErr
 					if switchCount >= maxAccountSwitches {
 						h.handleFailoverExhausted(c, failoverErr, streamStarted)
@@ -1071,7 +1075,10 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 		}
 		if result != nil {
 			if err == nil && !result.ClientDisconnect && openAIForwardSucceededForScheduling(result) {
-				if bindErr := h.gatewayService.CommitOpenAISchedulerStickyAccount(c.Request.Context(), apiKey.GroupID, sessionHash, selection, failedAccountIDs); bindErr != nil {
+				if !result.Stream {
+					h.gatewayService.CompleteOpenAISchedulerGuardBufferedProbe(c.Request.Context(), account)
+				}
+				if bindErr := h.gatewayService.CommitOpenAISchedulerStickyAccount(c.Request.Context(), apiKey.GroupID, sessionHash, selection, forwardFailedAccountIDs); bindErr != nil {
 					reqLog.Warn("openai.bind_successful_sticky_account_failed", zap.Int64("account_id", account.ID), zap.Error(bindErr))
 				}
 			}

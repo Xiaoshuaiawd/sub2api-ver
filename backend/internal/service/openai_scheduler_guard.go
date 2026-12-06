@@ -7,6 +7,7 @@ import (
 	"maps"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/google/uuid"
@@ -96,17 +97,14 @@ func (s *OpenAIGatewayService) WithOpenAISchedulerStickyWriteback(ctx context.Co
 
 // CommitOpenAISchedulerStickyAccount keeps the account that actually served
 // the conversation without overwriting an unrelated concurrent binding.
-func (s *OpenAIGatewayService) CommitOpenAISchedulerStickyAccount(ctx context.Context, groupID *int64, sessionHash string, selection *AccountSelectionResult, failed map[int64]struct{}) error {
+func (s *OpenAIGatewayService) CommitOpenAISchedulerStickyAccount(ctx context.Context, groupID *int64, sessionHash string, selection *AccountSelectionResult, forwardFailedAccountIDs []int64) error {
 	sticky := openAISchedulerStickyWritebackFromContext(ctx)
 	if sticky == nil || selection == nil || selection.Account == nil {
 		return nil
 	}
-	var replaceable []int64
-	if !selection.ProfitGateActive() && !gatewayProfitControlGateActive(ctx) {
-		replaceable = slices.Collect(maps.Keys(failed))
-	}
-	// The shared cooldown independently disqualified this account. The
-	// replacement already passed profit admission and served the request.
+	replaceable := forwardFailedAccountIDs
+	// The replacement passed admission and served the request. A prior binding
+	// is replaceable if forwarding failed or shared cooldown excluded it.
 	if sticky.coolingAccountID > 0 {
 		replaceable = append(replaceable, sticky.coolingAccountID)
 	}
@@ -117,17 +115,29 @@ func (s *OpenAIGatewayService) CommitOpenAISchedulerStickyAccount(ctx context.Co
 
 type openAISchedulerGuardOwnerKey struct{}
 
+type openAISchedulerGuardRequest struct {
+	owner          string
+	probeAccountID atomic.Int64
+}
+
 // WithOpenAISchedulerGuardOwner gives each gateway request a server-generated lease owner.
 func (s *OpenAIGatewayService) WithOpenAISchedulerGuardOwner(ctx context.Context) context.Context {
-	if !s.OpenAISchedulerGuardEnabled() || openAISchedulerGuardOwner(ctx) != "" {
+	if !s.OpenAISchedulerGuardEnabled() || openAISchedulerGuardRequestFromContext(ctx) != nil {
 		return ctx
 	}
-	return context.WithValue(ctx, openAISchedulerGuardOwnerKey{}, uuid.NewString())
+	return context.WithValue(ctx, openAISchedulerGuardOwnerKey{}, &openAISchedulerGuardRequest{owner: uuid.NewString()})
+}
+
+func openAISchedulerGuardRequestFromContext(ctx context.Context) *openAISchedulerGuardRequest {
+	request, _ := ctx.Value(openAISchedulerGuardOwnerKey{}).(*openAISchedulerGuardRequest)
+	return request
 }
 
 func openAISchedulerGuardOwner(ctx context.Context) string {
-	owner, _ := ctx.Value(openAISchedulerGuardOwnerKey{}).(string)
-	return owner
+	if request := openAISchedulerGuardRequestFromContext(ctx); request != nil {
+		return request.owner
+	}
+	return ""
 }
 
 func (s *OpenAIGatewayService) openAISchedulerGuardVeto(ctx context.Context, account *Account) (bool, string) {
@@ -150,6 +160,9 @@ func (s *OpenAIGatewayService) openAISchedulerGuardVeto(ctx context.Context, acc
 		return true, "scheduler_guard_cooling_or_recovering"
 	}
 	if claimed {
+		if request := openAISchedulerGuardRequestFromContext(ctx); request != nil {
+			request.probeAccountID.Store(account.ID)
+		}
 		context.AfterFunc(ctx, func() {
 			releaseCtx, cancel := context.WithTimeout(context.Background(), openAISchedulerGuardRedisTimeout)
 			defer cancel()
@@ -159,6 +172,18 @@ func (s *OpenAIGatewayService) openAISchedulerGuardVeto(ctx context.Context, acc
 		})
 	}
 	return false, ""
+}
+
+// CompleteOpenAISchedulerGuardBufferedProbe confirms recovery after a successful
+// buffered response. Buffered responses have no first-output latency sample.
+func (s *OpenAIGatewayService) CompleteOpenAISchedulerGuardBufferedProbe(ctx context.Context, account *Account) {
+	request := openAISchedulerGuardRequestFromContext(ctx)
+	if request == nil || account == nil || account.ID <= 0 || !request.probeAccountID.CompareAndSwap(account.ID, 0) {
+		return
+	}
+	if err := s.updateOpenAISchedulerGuardCooldown(context.WithoutCancel(ctx), account.ID, 0); err != nil {
+		slog.WarnContext(ctx, "openai_scheduler_guard_buffered_probe_failed", "account_id", account.ID, "error", err)
+	}
 }
 
 // ObserveOpenAISchedulerGuardOutput receives only the first semantic output in an upstream attempt.

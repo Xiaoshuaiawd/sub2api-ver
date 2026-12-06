@@ -833,11 +833,10 @@ func (e *UpstreamFailoverError) IsCredentialFailure() bool {
 	return e != nil && e.Stage == GatewayFailureStageAccountAuth
 }
 
-// ShouldReportAccountScheduleFailure prevents provider- and request-scoped
-// credential failures and local request incompatibility from being misattributed
-// to account health. Legacy and inference failures retain their existing behavior.
+// ShouldReportAccountScheduleFailure excludes request-scoped transients, local
+// request incompatibility, and credential failures outside the account's scope.
 func (e *UpstreamFailoverError) ShouldReportAccountScheduleFailure() bool {
-	if e == nil || e.Stage == GatewayFailureStageRequestCompatibility {
+	if e == nil || e.RequestScopedTransient || e.Stage == GatewayFailureStageRequestCompatibility {
 		return false
 	}
 	return !e.IsCredentialFailure() || e.Scope == GatewayFailureScopeAccount

@@ -263,10 +263,12 @@ func TestOpenAISchedulerGuardKeepsSuccessfulFallbackWithProfitControl(t *testing
 		name         string
 		originalRate float64
 		cooling      []int64
+		overload     bool
 		wantBound    int64
 	}{
-		{"cooldown moves binding after success", 0.25, []int64{originalID}, fallbackID},
-		{"profit rejection keeps the old binding", 0.75, nil, originalID},
+		{"cooldown moves binding after success", 0.25, []int64{originalID}, false, fallbackID},
+		{"upstream overload moves binding after success", 0.25, nil, true, fallbackID},
+		{"profit rejection keeps the old binding", 0.75, nil, false, originalID},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			original := service.Account{
@@ -281,7 +283,13 @@ func TestOpenAISchedulerGuardKeepsSuccessfulFallbackWithProfitControl(t *testing
 				Credentials: map[string]any{"access_token": "token-fallback"},
 			}
 			sticky := &schedulerGuardStickyTestCache{stickyWritebackCache: stickyWritebackCache{accountID: originalID}}
-			upstream := newAstraProCapturedUpstream(astra200(), astra200())
+			responses := []*http.Response{astra200(), astra200()}
+			wantAccounts := []int64{fallbackID, fallbackID}
+			if tc.overload {
+				responses = append([]*http.Response{capacityShedHTTPOverloadResponse("10")}, responses...)
+				wantAccounts = append([]int64{originalID}, wantAccounts...)
+			}
+			upstream := newAstraProCapturedUpstream(responses...)
 			cooldown := &schedulerGuardFailoverCache{cooling: tc.cooling}
 			handler := newOpenAIResponsesFailoverTestHandlerWithCache(t, upstream, cooldown, sticky, original, fallback)
 			enableSchedulerGuardForFailoverTest(t, handler)
@@ -303,7 +311,80 @@ func TestOpenAISchedulerGuardKeepsSuccessfulFallbackWithProfitControl(t *testing
 				}
 			}
 			_, selected, _ := upstream.snapshot()
-			require.Equal(t, []int64{fallbackID, fallbackID}, selected)
+			require.Equal(t, wantAccounts, selected)
+		})
+	}
+}
+
+type schedulerGuardRecoveryTestCache struct {
+	schedulerGuardFailoverCache
+	recoveryAccountID int64
+	claimedOwner      string
+	recovered         []int64
+}
+
+func (cache *schedulerGuardRecoveryTestCache) AdmitOpenAISchedulerGuardAccount(_ context.Context, id int64, owner string) (bool, bool, error) {
+	if id != cache.recoveryAccountID {
+		return true, false, nil
+	}
+	cache.claimedOwner = owner
+	return true, true, nil
+}
+
+func (cache *schedulerGuardRecoveryTestCache) ObserveOpenAISchedulerGuardOutput(_ context.Context, id int64, owner string, cooldown time.Duration) error {
+	if cooldown == 0 && owner != "" && owner == cache.claimedOwner {
+		cache.recovered = append(cache.recovered, id)
+	}
+	return nil
+}
+
+func TestOpenAISchedulerGuardCompletesBufferedResponsesRecoveryProbe(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	for _, tc := range []struct {
+		name           string
+		passthrough    bool
+		claimsRecovery bool
+	}{
+		{"native", false, true},
+		{"passthrough", true, true},
+		{"no recovery claim", false, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			const id int64 = 3
+			account := service.Account{
+				ID: id, Platform: service.PlatformOpenAI, Type: service.AccountTypeOAuth,
+				Status: service.StatusActive, Schedulable: true, Priority: -1,
+				Credentials: map[string]any{"access_token": "token-recovery"},
+				Extra:       map[string]any{"openai_passthrough": tc.passthrough},
+			}
+			cache := &schedulerGuardRecoveryTestCache{}
+			var wantRecovered []int64
+			if tc.claimsRecovery {
+				cache.recoveryAccountID = id
+				cache.recovering = []int64{id}
+				wantRecovered = []int64{id}
+			}
+			const stream = `data: {"type":"response.output_text.delta","delta":"OK"}
+
+data: {"type":"response.completed","response":{"id":"resp_ok","status":"completed","output":[{"type":"message","role":"assistant","content":[{"type":"output_text","text":"OK"}]}],"usage":{"input_tokens":2,"output_tokens":1}}}
+
+`
+			upstream := newAstraProCapturedUpstream(&http.Response{
+				StatusCode: http.StatusOK,
+				Header:     http.Header{"Content-Type": {"text/event-stream"}},
+				Body:       io.NopCloser(strings.NewReader(stream)),
+			})
+			handler := newOpenAIResponsesFailoverTestHandler(t, upstream, cache, account)
+			enableSchedulerGuardForFailoverTest(t, handler)
+			c, rec := newAstraProFailoverContext(t, astraProRequestBody)
+			handler.Responses(c)
+
+			require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+			require.Equal(t, "completed", gjson.GetBytes(rec.Body.Bytes(), "status").String())
+			_, selected, _ := upstream.snapshot()
+			require.Equal(t, []int64{id}, selected)
+			require.Equal(t, tc.claimsRecovery, cache.claimedOwner != "")
+			require.Equal(t, wantRecovered, cache.recovered)
 		})
 	}
 }

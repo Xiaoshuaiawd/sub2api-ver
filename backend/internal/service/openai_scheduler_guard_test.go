@@ -58,6 +58,33 @@ func TestOpenAISchedulerGuardCountsActualOutput(t *testing.T) {
 	require.True(t, openAIChatPayloadHasGuardOutput(`{"choices":[{"delta":{"content":"Hello"}}]}`))
 }
 
+func TestOpenAISchedulerGuardRequestOverloadKeepsStickyAccountHealthy(t *testing.T) {
+	stats := newOpenAIAccountRuntimeStats()
+	scheduler := &defaultOpenAIAccountScheduler{stats: stats}
+	const accountID int64 = 42
+	cfg := openAIStickyEscapeConfig{enabled: true, errorRate: 0.5, ttftMs: 15000}
+	body := []byte(`{"error":{"code":"server_is_overloaded","message":"Our servers are currently overloaded. Please try again later."}}`)
+	failure := newOpenAIUpstreamFailoverError(http.StatusServiceUnavailable, nil, body, "", false)
+	require.True(t, failure.RequestScopedTransient)
+	require.True(t, failure.ShouldRetryNextAccount())
+	for range 4 {
+		if failure.ShouldReportAccountScheduleFailure() {
+			stats.report(accountID, false, nil)
+		}
+	}
+	_, _, _, escaped := scheduler.shouldEscapeStickyAccount(accountID, cfg)
+	require.False(t, escaped)
+
+	accountFailure := &UpstreamFailoverError{StatusCode: http.StatusBadGateway}
+	require.True(t, accountFailure.ShouldReportAccountScheduleFailure())
+	for range 4 {
+		stats.report(accountID, false, nil)
+	}
+	reason, _, _, escaped := scheduler.shouldEscapeStickyAccount(accountID, cfg)
+	require.True(t, escaped)
+	require.Equal(t, "error_rate", reason)
+}
+
 func TestOpenAISchedulerGuardStickySelectionUsesSharedLatencyCooldown(t *testing.T) {
 	resetOpenAIAdvancedSchedulerSettingCacheForTest()
 	t.Cleanup(resetOpenAIAdvancedSchedulerSettingCacheForTest)
