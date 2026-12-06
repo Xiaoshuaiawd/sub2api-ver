@@ -691,7 +691,7 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 	maxAccountSwitches := h.maxAccountSwitches
 	switchCount := 0
 	firstOutputTimeoutSwitchCount := 0
-	profitVetoCount := 0
+	var accountVetoes openAIAccountVetoes
 	failedAccountIDs := make(map[int64]struct{})
 	var forwardFailedAccountIDs []int64
 	sameAccountRetryCount := make(map[int64]int)
@@ -844,11 +844,9 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 		setOpsSelectedAccount(c, account.ID, account.Platform)
 
 		accountReleaseFunc, slotResult := h.acquireResponsesAccountSlot(c, apiKey.GroupID, sessionHash, selection, reqStream, &streamStarted, reqLog)
-		if slotResult == openAISlotAcquireProfitVetoed {
-			// 利润终检否决：排除该账号重新选号，全池耗尽由下一轮选号报错；
-			// 否决次数达上限则直接终止，避免排队抢槽后才终检的延迟放大。
-			if !recordOpenAIProfitVeto(failedAccountIDs, account.ID, &profitVetoCount) {
-				h.handleOpenAIProfitVetoExhausted(c, streamStarted, reqLog, profitVetoCount)
+		if slotResult.vetoed() {
+			if !accountVetoes.record(failedAccountIDs, account.ID, slotResult) {
+				h.handleOpenAIAccountVetoesExhausted(c, streamStarted, reqLog, accountVetoes)
 				return
 			}
 			continue
@@ -1393,7 +1391,7 @@ func (h *OpenAIGatewayHandler) Messages(c *gin.Context) {
 
 	maxAccountSwitches := h.maxAccountSwitches
 	switchCount := 0
-	profitVetoCount := 0
+	var accountVetoes openAIAccountVetoes
 	failedAccountIDs := make(map[int64]struct{})
 	sameAccountRetryCount := make(map[int64]int)
 	var lastFailoverErr *service.UpstreamFailoverError
@@ -1472,11 +1470,9 @@ func (h *OpenAIGatewayHandler) Messages(c *gin.Context) {
 		setOpsSelectedAccount(c, account.ID, account.Platform)
 
 		accountReleaseFunc, slotResult := h.acquireResponsesAccountSlot(c, apiKey.GroupID, sessionHash, selection, reqStream, &streamStarted, reqLog)
-		if slotResult == openAISlotAcquireProfitVetoed {
-			// 利润终检否决：排除该账号重新选号，全池耗尽由下一轮选号报错；
-			// 否决次数达上限则直接终止，避免排队抢槽后才终检的延迟放大。
-			if !recordOpenAIProfitVeto(failedAccountIDs, account.ID, &profitVetoCount) {
-				h.handleOpenAIProfitVetoExhausted(c, streamStarted, reqLog, profitVetoCount)
+		if slotResult.vetoed() {
+			if !accountVetoes.record(failedAccountIDs, account.ID, slotResult) {
+				h.handleOpenAIAccountVetoesExhausted(c, streamStarted, reqLog, accountVetoes)
 				return
 			}
 			continue
@@ -2428,18 +2424,29 @@ func (h *OpenAIGatewayHandler) acquireResponsesUserSlot(
 	return wrapReleaseOnDone(ctx, userReleaseFunc), true
 }
 
-// openAISlotAcquireResult 是账号槽位获取的三态结果。
+// openAISlotAcquireResult describes slot acquisition and terminal admission.
 type openAISlotAcquireResult int
 
 const (
 	openAISlotAcquireOK openAISlotAcquireResult = iota
 	// openAISlotAcquireFailed：错误响应已写出，调用方直接 return。
 	openAISlotAcquireFailed
-	// openAISlotAcquireProfitVetoed：槽位获取成功后利润终检否决。槽位已释放、
-	// 未写任何响应；调用方应经 recordOpenAIProfitVeto 把该账号加入本请求排除集
-	// 后重新选号，全池耗尽由下一轮选号返回标准 no available accounts。
+	// A veto releases the slot and leaves the response unwritten so the caller
+	// can exclude the account and try the next candidate.
 	openAISlotAcquireProfitVetoed
+	openAISlotAcquireRoutingVetoed
 )
+
+func (result openAISlotAcquireResult) vetoed() bool {
+	return result == openAISlotAcquireProfitVetoed || result == openAISlotAcquireRoutingVetoed
+}
+
+func openAIAccountSlotVeto(reason string) openAISlotAcquireResult {
+	if service.IsOpenAIProfitControlVeto(reason) {
+		return openAISlotAcquireProfitVetoed
+	}
+	return openAISlotAcquireRoutingVetoed
+}
 
 // openAIWSTurnPricing 持有 WebSocket 连接内「当前 turn」的计费定价时刻。
 // 由 BeforeTurn 在每个 turn 开始时冻结，AfterTurn 的用量提交读取它；turn 在
@@ -2564,32 +2571,34 @@ func withOpenAIWSTurnBillingGroup(ctx context.Context, turnKey *service.APIKey) 
 	return context.WithValue(ctx, ctxkey.Group, turnKey.Group)
 }
 
-// recordOpenAIProfitVeto 记录 OpenAI 侧选号循环的一次利润门终检否决：把账号
-// 加入本请求排除集并递增否决计数。返回 false 表示否决次数已达
-// maxProfitVetoAttempts，调用方必须停止重选并按「无可用账号」终止。
-//
-// OpenAI 路径用的是各自的 failedAccountIDs map + for 循环（不是 FailoverState），
-// 这里用一个独立计数器复用同一上限语义。上限是必需的：WaitPlan 分支先阻塞
-// 排队（sticky 45s / fallback 30s）拿到槽位才终检，无上限重选会把单次请求的
-// 延迟放大到 N × WaitPlan.Timeout。
-func recordOpenAIProfitVeto(failedAccountIDs map[int64]struct{}, accountID int64, vetoCount *int) bool {
-	failedAccountIDs[accountID] = struct{}{}
-	*vetoCount++
-	return *vetoCount < maxProfitVetoAttempts
+type openAIAccountVetoes struct {
+	total  int
+	profit int
 }
 
-// handleOpenAIProfitVetoExhausted 在利润否决预算耗尽时写出错误响应。
-// 与 acquireResponsesAccountSlot 内部的 no-available-accounts 失败分支同形，
-// 保证同一调用方在两条路径上拿到一致的响应格式。
-func (h *OpenAIGatewayHandler) handleOpenAIProfitVetoExhausted(
+// record bounds request-local reselection because each candidate can enqueue.
+func (v *openAIAccountVetoes) record(failedAccountIDs map[int64]struct{}, accountID int64, result openAISlotAcquireResult) bool {
+	failedAccountIDs[accountID] = struct{}{}
+	v.total++
+	if result == openAISlotAcquireProfitVetoed {
+		v.profit++
+	}
+	return v.total < maxProfitVetoAttempts
+}
+
+func (h *OpenAIGatewayHandler) handleOpenAIAccountVetoesExhausted(
 	c *gin.Context,
 	streamStarted bool,
 	reqLog *zap.Logger,
-	vetoCount int,
+	vetoes openAIAccountVetoes,
 ) {
-	reqLog.Warn("openai.profit_veto_attempts_exhausted", zap.Int("profit_veto_count", vetoCount))
+	reqLog.Warn("openai.account_admission_attempts_exhausted", zap.Int("veto_count", vetoes.total), zap.Int("profit_veto_count", vetoes.profit))
 	markOpsRoutingCapacityLimited(c)
-	h.handleStreamingAwareError(c, http.StatusServiceUnavailable, "api_error", profitVetoExhaustedMessage, streamStarted)
+	message := "No available accounts"
+	if vetoes.total == vetoes.profit {
+		message = profitVetoExhaustedMessage
+	}
+	h.handleStreamingAwareError(c, http.StatusServiceUnavailable, "api_error", message, streamStarted)
 }
 
 func (h *OpenAIGatewayHandler) acquireResponsesAccountSlot(
@@ -2641,8 +2650,8 @@ func (h *OpenAIGatewayHandler) acquireOpenAIAccountSlot(
 			if selection.ReleaseFunc != nil {
 				selection.ReleaseFunc()
 			}
-			reqLog.Debug("openai.account_slot_profit_vetoed", zap.Int64("account_id", account.ID), zap.String("reason", reason))
-			return nil, openAISlotAcquireProfitVetoed
+			reqLog.Debug("openai.account_slot_admission_vetoed", zap.Int64("account_id", account.ID), zap.String("reason", reason))
+			return nil, openAIAccountSlotVeto(reason)
 		}
 		account = latest
 		selection.Account = latest
@@ -2680,8 +2689,8 @@ func (h *OpenAIGatewayHandler) acquireOpenAIAccountSlot(
 			if fastReleaseFunc != nil {
 				fastReleaseFunc()
 			}
-			reqLog.Debug("openai.account_slot_profit_vetoed", zap.Int64("account_id", account.ID), zap.String("reason", reason))
-			return nil, openAISlotAcquireProfitVetoed
+			reqLog.Debug("openai.account_slot_admission_vetoed", zap.Int64("account_id", account.ID), zap.String("reason", reason))
+			return nil, openAIAccountSlotVeto(reason)
 		}
 		account = latest
 		selection.Account = latest
@@ -2736,8 +2745,8 @@ func (h *OpenAIGatewayHandler) acquireOpenAIAccountSlot(
 		if accountReleaseFunc != nil {
 			accountReleaseFunc()
 		}
-		reqLog.Debug("openai.account_slot_profit_vetoed", zap.Int64("account_id", account.ID), zap.String("reason", reason))
-		return nil, openAISlotAcquireProfitVetoed
+		reqLog.Debug("openai.account_slot_admission_vetoed", zap.Int64("account_id", account.ID), zap.String("reason", reason))
+		return nil, openAIAccountSlotVeto(reason)
 	}
 	account = latest
 	selection.Account = latest
@@ -3083,7 +3092,7 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 	ctx = service.WithOpenAIGuardianParentAffinity(ctx, c, firstMessage, reqModel)
 	maxAccountSwitches := h.maxAccountSwitches
 	switchCount := 0
-	profitVetoCount := 0
+	var accountVetoes openAIAccountVetoes
 	failedAccountIDs := make(map[int64]struct{})
 	sameAccountRetryCount := make(map[int64]int)
 	var lastFailoverErr *service.UpstreamFailoverError
@@ -3238,9 +3247,9 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 				if accountReleaseFunc != nil {
 					accountReleaseFunc()
 				}
-				reqLog.Debug("openai.websocket_account_slot_profit_vetoed", zap.Int64("account_id", account.ID), zap.String("reason", reason))
-				if !recordOpenAIProfitVeto(failedAccountIDs, account.ID, &profitVetoCount) {
-					reqLog.Warn("openai.websocket_profit_veto_attempts_exhausted", zap.Int("profit_veto_count", profitVetoCount))
+				reqLog.Debug("openai.websocket_account_slot_admission_vetoed", zap.Int64("account_id", account.ID), zap.String("reason", reason))
+				if !accountVetoes.record(failedAccountIDs, account.ID, openAIAccountSlotVeto(reason)) {
+					reqLog.Warn("openai.websocket_account_admission_attempts_exhausted", zap.Int("veto_count", accountVetoes.total), zap.Int("profit_veto_count", accountVetoes.profit))
 					closeOpenAIClientWS(wsConn, coderws.StatusTryAgainLater, "no available account")
 					return
 				}
@@ -3275,9 +3284,9 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 				if fastReleaseFunc != nil {
 					fastReleaseFunc()
 				}
-				reqLog.Debug("openai.websocket_account_slot_profit_vetoed", zap.Int64("account_id", account.ID), zap.String("reason", reason))
-				if !recordOpenAIProfitVeto(failedAccountIDs, account.ID, &profitVetoCount) {
-					reqLog.Warn("openai.websocket_profit_veto_attempts_exhausted", zap.Int("profit_veto_count", profitVetoCount))
+				reqLog.Debug("openai.websocket_account_slot_admission_vetoed", zap.Int64("account_id", account.ID), zap.String("reason", reason))
+				if !accountVetoes.record(failedAccountIDs, account.ID, openAIAccountSlotVeto(reason)) {
+					reqLog.Warn("openai.websocket_account_admission_attempts_exhausted", zap.Int("veto_count", accountVetoes.total), zap.Int("profit_veto_count", accountVetoes.profit))
 					closeOpenAIClientWS(wsConn, coderws.StatusTryAgainLater, "no available account")
 					return
 				}
@@ -3494,7 +3503,7 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 				turnBillingCtx := turnBillingAPIKeys.begin(ctx, h.apiKeyService, turn, apiKey)
 				turnCtx, turnAt := h.gatewayService.WithOpenAITurnPricingContext(service.WithIntelligenceRoutingRequired(turnBillingCtx, turnNeedsIntelligence.Load()), apiKey.GroupID)
 				if _, vetoed, reason := h.gatewayService.ProfitControlVetoLatest(turnCtx, account); vetoed {
-					reqLog.Info("openai.websocket_turn_profit_vetoed",
+					reqLog.Info("openai.websocket_turn_admission_vetoed",
 						zap.Int("turn", turn),
 						zap.Int64("account_id", account.ID),
 						zap.String("reason", reason))

@@ -326,6 +326,11 @@ func OpenAIProfitControlVeto(ctx context.Context, account *Account) (bool, strin
 	return openAIProfitControlVetoReason(ctx, account)
 }
 
+// IsOpenAIProfitControlVeto identifies a rejection caused by the profit gate.
+func IsOpenAIProfitControlVeto(reason string) bool {
+	return reason == openAIProfitFilterReasonThreshold || reason == openAIProfitFilterReasonInvalidAccountRate
+}
+
 // ProfitControlVetoLatest performs the handler-side terminal check after a
 // concurrency slot is actually acquired. The latest cached account replaces
 // the selection snapshot when available, so a probe/manual rate change during

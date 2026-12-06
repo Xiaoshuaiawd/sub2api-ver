@@ -9,6 +9,7 @@ package handler
 
 import (
 	"context"
+	"net/http"
 	"net/http/httptest"
 	"sync/atomic"
 	"testing"
@@ -18,8 +19,38 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/service"
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/require"
+	"github.com/tidwall/gjson"
 	"go.uber.org/zap"
 )
+
+func TestOpenAIAccountAdmissionExhaustionReportsProfitOnlyForProfitVetoes(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	for _, tc := range []struct {
+		name    string
+		reasons []string
+		message string
+	}{
+		{"profit", []string{"profit_threshold", "profit_invalid_account_rate"}, profitVetoExhaustedMessage},
+		{"mixed", []string{"profit_threshold", "scheduler_guard_cooling_or_recovering"}, "No available accounts"},
+		{"routing", []string{"intelligence_routing_state_unavailable"}, "No available accounts"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var vetoes openAIAccountVetoes
+			excluded := make(map[int64]struct{})
+			for i := range maxProfitVetoAttempts {
+				result := openAIAccountSlotVeto(tc.reasons[i%len(tc.reasons)])
+				require.True(t, result.vetoed())
+				require.Equal(t, i+1 < maxProfitVetoAttempts, vetoes.record(excluded, int64(i+1), result))
+			}
+			w := httptest.NewRecorder()
+			c, _ := gin.CreateTestContext(w)
+			c.Request = httptest.NewRequest(http.MethodPost, "/v1/responses", nil)
+			(&OpenAIGatewayHandler{}).handleOpenAIAccountVetoesExhausted(c, false, zap.NewNop(), vetoes)
+			require.Equal(t, http.StatusServiceUnavailable, w.Code)
+			require.Equal(t, tc.message, gjson.GetBytes(w.Body.Bytes(), "error.message").String())
+		})
+	}
+}
 
 type profitCountingConcurrencyCache struct {
 	fakeConcurrencyCache

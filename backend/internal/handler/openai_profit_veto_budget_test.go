@@ -6,25 +6,25 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// TestRecordOpenAIProfitVetoBounded 钉死 OpenAI 侧选号循环的利润否决预算：
+// TestOpenAIAccountVetoesBounded 钉死 OpenAI 侧选号循环的利润否决预算：
 // 账号被加入排除集，且第 maxProfitVetoAttempts 次否决返回 false 要求终止。
 //
 // 上限是必需的：acquireResponsesAccountSlot 的 WaitPlan 分支先阻塞排队
 // （sticky 45s / fallback 30s）拿到槽位才做利润终检，无上限重选会把单次请求
 // 的延迟放大到 N × WaitPlan.Timeout。
-func TestRecordOpenAIProfitVetoBounded(t *testing.T) {
+func TestOpenAIAccountVetoesBounded(t *testing.T) {
 	failed := make(map[int64]struct{})
-	count := 0
+	var vetoes openAIAccountVetoes
 
 	for i := int64(1); i < int64(maxProfitVetoAttempts); i++ {
-		require.True(t, recordOpenAIProfitVeto(failed, i, &count), "第 %d 次否决应允许继续重选", i)
+		require.True(t, vetoes.record(failed, i, openAISlotAcquireProfitVetoed), "第 %d 次否决应允许继续重选", i)
 		require.Contains(t, failed, i, "否决的账号必须进入本请求排除集")
 	}
 
 	require.False(t,
-		recordOpenAIProfitVeto(failed, int64(maxProfitVetoAttempts), &count),
+		vetoes.record(failed, int64(maxProfitVetoAttempts), openAISlotAcquireProfitVetoed),
 		"第 %d 次否决应耗尽预算并要求终止", maxProfitVetoAttempts)
-	require.Equal(t, maxProfitVetoAttempts, count)
+	require.Equal(t, maxProfitVetoAttempts, vetoes.profit)
 	require.Len(t, failed, maxProfitVetoAttempts)
 }
 
@@ -32,7 +32,7 @@ func TestRecordOpenAIProfitVetoBounded(t *testing.T) {
 // 循环：整池越线时必须在常数步内终止，而不是把候选池逐个排队一遍。
 func TestOpenAIProfitVetoLoopTerminates(t *testing.T) {
 	failed := make(map[int64]struct{})
-	count := 0
+	var vetoes openAIAccountVetoes
 	terminated := false
 	iterations := 0
 
@@ -42,7 +42,7 @@ func TestOpenAIProfitVetoLoopTerminates(t *testing.T) {
 		if _, excluded := failed[accountID]; excluded {
 			continue
 		}
-		if !recordOpenAIProfitVeto(failed, accountID, &count) {
+		if !vetoes.record(failed, accountID, openAISlotAcquireProfitVetoed) {
 			terminated = true
 			break
 		}
@@ -57,15 +57,15 @@ func TestOpenAIProfitVetoLoopTerminates(t *testing.T) {
 func TestProfitVetoBudgetSharedWithFailoverState(t *testing.T) {
 	fs := NewFailoverState(10, false)
 	failed := make(map[int64]struct{})
-	count := 0
+	var vetoes openAIAccountVetoes
 
 	var fsStoppedAt, openAIStoppedAt int
 	for i := int64(1); i <= int64(maxProfitVetoAttempts)+5; i++ {
 		if fsStoppedAt == 0 && fs.RecordProfitVeto(i) == FailoverExhausted {
 			fsStoppedAt = fs.ProfitVetoCount()
 		}
-		if openAIStoppedAt == 0 && !recordOpenAIProfitVeto(failed, i, &count) {
-			openAIStoppedAt = count
+		if openAIStoppedAt == 0 && !vetoes.record(failed, i, openAISlotAcquireProfitVetoed) {
+			openAIStoppedAt = vetoes.total
 		}
 	}
 

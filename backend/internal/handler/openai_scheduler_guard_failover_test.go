@@ -29,6 +29,7 @@ type schedulerGuardFailoverCache struct {
 	service.ConcurrencyCache
 	beforeSelection func()
 	observeCooldown func(int64, time.Duration)
+	denyAdmission   bool
 	cooling         []int64
 	recovering      []int64
 }
@@ -40,8 +41,8 @@ func (cache schedulerGuardFailoverCache) OpenAISchedulerGuardAccounts(context.Co
 	return cache.cooling, cache.recovering, nil
 }
 
-func (schedulerGuardFailoverCache) AdmitOpenAISchedulerGuardAccount(context.Context, int64, string) (bool, bool, error) {
-	return true, false, nil
+func (cache schedulerGuardFailoverCache) AdmitOpenAISchedulerGuardAccount(context.Context, int64, string) (bool, bool, error) {
+	return !cache.denyAdmission, false, nil
 }
 
 func (cache schedulerGuardFailoverCache) ObserveOpenAISchedulerGuardOutput(_ context.Context, id int64, _ string, cooldown time.Duration) error {
@@ -162,6 +163,28 @@ func TestOpenAISchedulerGuardSchedulesExpiredAccountWithHealthyCandidates(t *tes
 	_, accountIDs, _ := upstream.snapshot()
 	require.Equal(t, []int64{1}, accountIDs)
 	require.Equal(t, http.StatusOK, rec.Code)
+}
+
+func TestOpenAISchedulerGuardAdmissionRejectionsDoNotReportProfitControl(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	upstream := newAstraProCapturedUpstream()
+	var accounts []service.Account
+	for id := int64(3); id <= maxProfitVetoAttempts; id++ {
+		accounts = append(accounts, service.Account{
+			ID: id, Platform: service.PlatformOpenAI, Type: service.AccountTypeOAuth,
+			Status: service.StatusActive, Schedulable: true, Priority: int(id),
+			Credentials: map[string]any{"access_token": "test-token"},
+		})
+	}
+	handler := newOpenAIResponsesFailoverTestHandler(t, upstream, schedulerGuardFailoverCache{denyAdmission: true}, accounts...)
+	enableSchedulerGuardForFailoverTest(t, handler)
+	c, rec := newAstraProFailoverContext(t, astraProRequestBody)
+	handler.Responses(c)
+
+	_, selected, _ := upstream.snapshot()
+	require.Empty(t, selected)
+	require.Equal(t, http.StatusServiceUnavailable, rec.Code)
+	require.Equal(t, "No available accounts", gjson.GetBytes(rec.Body.Bytes(), "error.message").String())
 }
 
 func TestOpenAISchedulerGuardSkipsOAuth429AccountOnNextRequest(t *testing.T) {
