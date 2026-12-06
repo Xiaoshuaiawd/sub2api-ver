@@ -34,6 +34,7 @@ type schedulerGuardFailoverCache struct {
 	cooling         []int64
 	recovering      []int64
 	busyProbes      []int64
+	activeSlots     map[int64]int
 }
 
 func (cache schedulerGuardFailoverCache) OpenAISchedulerGuardAccounts(context.Context) ([]int64, []int64, error) {
@@ -62,8 +63,23 @@ func (schedulerGuardFailoverCache) ReleaseOpenAISchedulerGuardProbe(context.Cont
 	return nil
 }
 
-func (schedulerGuardFailoverCache) GetAccountsLoadBatch(context.Context, []service.AccountWithConcurrency) (map[int64]*service.AccountLoadInfo, error) {
-	return nil, nil
+func (cache schedulerGuardFailoverCache) AcquireAccountSlot(_ context.Context, id int64, limit int, _ string) (bool, error) {
+	return cache.activeSlots[id] < limit, nil
+}
+
+func (schedulerGuardFailoverCache) ReleaseAccountSlot(context.Context, int64, string) error {
+	return nil
+}
+
+func (cache schedulerGuardFailoverCache) GetAccountsLoadBatch(_ context.Context, accounts []service.AccountWithConcurrency) (map[int64]*service.AccountLoadInfo, error) {
+	if cache.activeSlots == nil {
+		return nil, nil
+	}
+	loads := make(map[int64]*service.AccountLoadInfo, len(accounts))
+	for _, account := range accounts {
+		loads[account.ID] = &service.AccountLoadInfo{AccountID: account.ID, CurrentConcurrency: cache.activeSlots[account.ID]}
+	}
+	return loads, nil
 }
 
 type schedulerGuardFailoverPluginRepo struct {
@@ -248,6 +264,27 @@ func TestOpenAISchedulerGuardSkipsOAuth429AccountOnNextRequest(t *testing.T) {
 type schedulerGuardStickyTestCache struct {
 	stickyWritebackCache
 	key string
+}
+
+func TestOpenAISchedulerGuardResponsesReturnsToWarmAccountAfterSpillover(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	upstream := newAstraProCapturedUpstream(astra200(), astra200())
+	sticky := &schedulerGuardStickyTestCache{stickyWritebackCache: stickyWritebackCache{accountID: 1}}
+	cache := &schedulerGuardFailoverCache{activeSlots: map[int64]int{1: 2}}
+	handler := newOpenAIResponsesFailoverTestHandlerWithCache(t, upstream, cache, sticky)
+	enableSchedulerGuardForFailoverTest(t, handler)
+
+	for _, busySlots := range []int{2, 1} {
+		cache.activeSlots[1] = busySlots
+		c, rec := newAstraProFailoverContext(t, astraProRequestBody)
+		c.Request.Header.Set("session_id", "warm-cache-capacity-spillover")
+		sticky.key = "openai:" + handler.gatewayService.GenerateSessionHash(c, []byte(astraProRequestBody))
+		handler.Responses(c)
+		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+		require.Equal(t, int64(1), sticky.accountID)
+	}
+	_, accounts, _ := upstream.snapshot()
+	require.Equal(t, []int64{2, 1}, accounts)
 }
 
 func (c *schedulerGuardStickyTestCache) SetSessionAccountID(ctx context.Context, groupID int64, key string, accountID int64, ttl time.Duration) error {

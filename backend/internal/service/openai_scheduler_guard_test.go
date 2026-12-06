@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"net/http"
+	"strconv"
 	"testing"
 	"time"
 
@@ -60,6 +61,153 @@ func TestOpenAISchedulerGuardCountsActualOutput(t *testing.T) {
 	require.True(t, openAIResponsesPayloadHasGuardOutput(`{"type":"response.output_text.delta","delta":"Hello"}`, ""))
 	require.False(t, openAIChatPayloadHasGuardOutput(`{"choices":[{"delta":{"role":"assistant","content":" "}}]}`))
 	require.True(t, openAIChatPayloadHasGuardOutput(`{"choices":[{"delta":{"content":"Hello"}}]}`))
+}
+
+func TestOpenAISchedulerGuardLooksPastFullTopKInLargePool(t *testing.T) {
+	resetOpenAIAdvancedSchedulerSettingCacheForTest()
+	t.Cleanup(resetOpenAIAdvancedSchedulerSettingCacheForTest)
+	const topK = 7
+	groupID := int64(17)
+	accounts := make([]Account, 0, 900)
+	load := make(map[int64]*AccountLoadInfo)
+	for id := int64(1); id <= 900; id++ {
+		account := Account{
+			ID: id, Platform: PlatformOpenAI, Type: AccountTypeOAuth, Status: StatusActive,
+			Schedulable: true, Concurrency: 1, Priority: 1, GroupIDs: []int64{groupID},
+		}
+		if id <= topK {
+			account.Priority = 0
+			load[id] = &AccountLoadInfo{AccountID: id, CurrentConcurrency: 1, LoadRate: 100}
+		}
+		accounts = append(accounts, account)
+	}
+	var acquired []int64
+	concurrency := &schedulerGuard429TestCache{ConcurrencyCache: schedulerTestConcurrencyCache{
+		loadMap: load, acquiredIDs: &acquired,
+	}}
+	manager := &PluginManager{}
+	manager.schedulerGuardID.Store(1)
+	cfg := &config.Config{}
+	cfg.Gateway.OpenAIWS.LBTopK = topK
+	cfg.Gateway.OpenAIWS.SchedulerScoreWeights.Priority = 10
+	cfg.Gateway.OpenAIWS.SchedulerScoreWeights.Load = 1
+	svc := &OpenAIGatewayService{
+		accountRepo: schedulerTestOpenAIAccountRepo{accounts: accounts},
+		cfg:         cfg, pluginManager: manager, concurrencyService: NewConcurrencyService(concurrency),
+		rateLimitService: newOpenAIAdvancedSchedulerRateLimitService("true"),
+	}
+
+	selection, decision, err := svc.SelectAccountWithScheduler(context.Background(), &groupID, "", "", "gpt-5.1", nil, OpenAIUpstreamTransportAny, false)
+	require.NoError(t, err)
+	require.NotNil(t, selection)
+	if selection.ReleaseFunc != nil {
+		defer selection.ReleaseFunc()
+	}
+	require.Equal(t, 900, decision.CandidateCount)
+	require.Equal(t, topK, decision.TopK)
+	require.True(t, selection.Acquired, "an idle account outside TopK should be used before creating a wait plan")
+	require.Greater(t, selection.Account.ID, int64(topK))
+	require.Equal(t, []int64{selection.Account.ID}, acquired)
+}
+
+type schedulerGuardSlotTestCache struct {
+	schedulerGuard429TestCache
+	active map[int64]int
+}
+
+func (c *schedulerGuardSlotTestCache) AcquireAccountSlot(_ context.Context, id int64, limit int, _ string) (bool, error) {
+	if c.active[id] >= limit {
+		return false, nil
+	}
+	c.active[id]++
+	return true, nil
+}
+
+func (c *schedulerGuardSlotTestCache) ReleaseAccountSlot(_ context.Context, id int64, _ string) error {
+	c.active[id]--
+	return nil
+}
+
+func (c *schedulerGuardSlotTestCache) GetAccountsLoadBatch(_ context.Context, accounts []AccountWithConcurrency) (map[int64]*AccountLoadInfo, error) {
+	load := make(map[int64]*AccountLoadInfo, len(accounts))
+	for _, account := range accounts {
+		load[account.ID] = &AccountLoadInfo{AccountID: account.ID, CurrentConcurrency: c.active[account.ID]}
+	}
+	return load, nil
+}
+
+func TestOpenAISchedulerGuardSpreadsNewSessionsBeforeReusingActiveAccounts(t *testing.T) {
+	resetOpenAIAdvancedSchedulerSettingCacheForTest()
+	t.Cleanup(resetOpenAIAdvancedSchedulerSettingCacheForTest)
+	const size = 12
+	groupID := int64(17)
+	accounts := make([]Account, 0, size)
+	for id := int64(1); id <= size; id++ {
+		accounts = append(accounts, Account{ID: id, Platform: PlatformOpenAI, Type: AccountTypeOAuth,
+			Status: StatusActive, Schedulable: true, Concurrency: 8, Priority: int(id), GroupIDs: []int64{groupID}})
+	}
+	cache := &schedulerGuardSlotTestCache{active: make(map[int64]int)}
+	manager := &PluginManager{}
+	manager.schedulerGuardID.Store(1)
+	cfg := &config.Config{}
+	cfg.Gateway.OpenAIWS.LBTopK = 1
+	cfg.Gateway.OpenAIWS.SchedulerScoreWeights.Priority = 10
+	svc := &OpenAIGatewayService{
+		accountRepo: schedulerTestOpenAIAccountRepo{accounts: accounts}, cfg: cfg,
+		pluginManager: manager, concurrencyService: NewConcurrencyService(cache),
+		rateLimitService: newOpenAIAdvancedSchedulerRateLimitService("false"),
+	}
+	ctx := context.Background()
+	for i := 0; i < 2*size; i++ {
+		selection, _, err := svc.SelectAccountWithScheduler(ctx, &groupID, "", "session-"+strconv.Itoa(i), "gpt-5.1", nil, OpenAIUpstreamTransportAny, false)
+		require.NoError(t, err)
+		require.True(t, selection.Acquired)
+		defer selection.ReleaseFunc()
+		require.Equal(t, int64(1+i%size), selection.Account.ID)
+		require.Equal(t, 1+i/size, cache.active[selection.Account.ID])
+	}
+	selection, _, err := svc.SelectAccountWithScheduler(ctx, &groupID, "", "overflow", "gpt-5.1", nil, OpenAIUpstreamTransportAny, false)
+	require.NoError(t, err)
+	require.False(t, selection.Acquired)
+	require.Equal(t, 2, selection.WaitPlan.MaxConcurrency)
+}
+
+func TestOpenAISchedulerGuardKeepsStickyBindingAcrossCapacitySpillover(t *testing.T) {
+	resetOpenAIAdvancedSchedulerSettingCacheForTest()
+	t.Cleanup(resetOpenAIAdvancedSchedulerSettingCacheForTest)
+	groupID := int64(17)
+	accounts := []Account{
+		{ID: 1, Platform: PlatformOpenAI, Type: AccountTypeOAuth, Status: StatusActive, Schedulable: true, Concurrency: 8, GroupIDs: []int64{groupID}},
+		{ID: 2, Platform: PlatformOpenAI, Type: AccountTypeOAuth, Status: StatusActive, Schedulable: true, Concurrency: 8, GroupIDs: []int64{groupID}},
+	}
+	cache := &schedulerGuardSlotTestCache{active: map[int64]int{1: 1}}
+	sticky := &schedulerTestGatewayCache{sessionBindings: map[string]int64{"openai:warm": 1}}
+	manager := &PluginManager{}
+	manager.schedulerGuardID.Store(1)
+	svc := &OpenAIGatewayService{
+		accountRepo: schedulerTestOpenAIAccountRepo{accounts: accounts}, cfg: &config.Config{}, cache: sticky,
+		pluginManager: manager, concurrencyService: NewConcurrencyService(cache),
+		rateLimitService: newOpenAIAdvancedSchedulerRateLimitService("true"),
+	}
+	selectWarm := func() *AccountSelectionResult {
+		t.Helper()
+		selection, _, err := svc.SelectAccountWithScheduler(context.Background(), &groupID, "", "warm", "gpt-5.1", nil, OpenAIUpstreamTransportAny, false)
+		require.NoError(t, err)
+		require.NotNil(t, selection)
+		require.True(t, selection.Acquired)
+		return selection
+	}
+	warm := selectWarm()
+	require.EqualValues(t, 1, warm.Account.ID)
+	spillover := selectWarm()
+	require.EqualValues(t, 2, spillover.Account.ID)
+	defer spillover.ReleaseFunc()
+	require.True(t, spillover.PreservesStickyBinding())
+	require.EqualValues(t, 1, sticky.sessionBindings["openai:warm"])
+	warm.ReleaseFunc()
+	resumed := selectWarm()
+	defer resumed.ReleaseFunc()
+	require.EqualValues(t, 1, resumed.Account.ID)
 }
 
 func TestOpenAISchedulerGuardRequestOverloadKeepsStickyAccountHealthy(t *testing.T) {

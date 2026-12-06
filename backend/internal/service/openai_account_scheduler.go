@@ -31,7 +31,7 @@ const (
 const (
 	openAIAdvancedSchedulerSettingCacheTTL  = 5 * time.Second
 	openAIAdvancedSchedulerSettingDBTimeout = 2 * time.Second
-	// ponytail: cap probes added when cost ordering expands configured Top-K;
+	// Cap probes when selection expands beyond the configured Top-K;
 	// use bulk acquisition if a measured workload needs a higher ceiling.
 	openAIAccountSelectionProbeLimit = 64
 )
@@ -148,6 +148,7 @@ type openAIAccountLoadPlan struct {
 	topK                      int
 	loadSkew                  float64
 	includeOverflowFallback   bool
+	leastConcurrencyFirst     bool
 }
 
 type openAIAccountLoadSelectionAttempt struct {
@@ -454,7 +455,9 @@ func (s *defaultOpenAIAccountScheduler) Select(
 		}
 	}
 
-	if !req.StickyWeighted {
+	guarded := req.Platform == PlatformOpenAI && s.service.OpenAISchedulerGuardEnabled()
+	guardedStickySpillover := false
+	if !req.StickyWeighted || guarded {
 		selection, escapedSticky, err := s.selectBySessionHash(ctx, req)
 		if err != nil {
 			return nil, decision, err
@@ -468,6 +471,10 @@ func (s *defaultOpenAIAccountScheduler) Select(
 		}
 		if escapedSticky {
 			req.PreserveStickyBinding = true
+			if guarded {
+				guardedStickySpillover = true
+				req.StickyAccountID = 0
+			}
 		}
 	}
 
@@ -480,6 +487,7 @@ func (s *defaultOpenAIAccountScheduler) Select(
 		return nil, decision, err
 	}
 	if selection != nil && selection.Account != nil {
+		selection.preserveStickyBinding = guardedStickySpillover
 		decision.SelectedAccountID = selection.Account.ID
 		decision.SelectedAccountType = selection.Account.Type
 		if req.StickyWeighted {
@@ -579,7 +587,8 @@ func (s *defaultOpenAIAccountScheduler) selectBySessionHash(
 		)
 		return nil, true, nil
 	}
-	result, acquireErr := s.service.tryAcquireAccountSlot(ctx, accountID, account.Concurrency)
+	limit := s.service.OpenAIAccountConcurrencyLimit(account)
+	result, acquireErr := s.service.tryAcquireAccountSlot(ctx, accountID, limit)
 	if acquireErr != nil && req.DisableStickyEscape {
 		return nil, false, acquireErr
 	}
@@ -595,9 +604,10 @@ func (s *defaultOpenAIAccountScheduler) selectBySessionHash(
 	}
 
 	cfg := s.service.schedulingConfig()
-	// WaitPlan.MaxConcurrency 使用 Concurrency（非 EffectiveLoadFactor），因为 WaitPlan 控制的是 Redis 实际并发槽位等待。
+	// WaitPlan uses the same real slot limit as acquisition.
 	if s.service.concurrencyService != nil {
-		if escapeCfg.enabled && !req.DisableStickyEscape && acquireErr == nil && result != nil && !result.Acquired {
+		canSpill := escapeCfg.enabled || s.service.OpenAISchedulerGuardForAccount(account) && req.GuardianParentAccountID == 0
+		if canSpill && !req.DisableStickyEscape && acquireErr == nil && result != nil && !result.Acquired {
 			errorRate, ttft, _ := s.stats.snapshot(accountID)
 			slog.Info("sticky_escape_triggered",
 				"account_id", accountID,
@@ -611,7 +621,7 @@ func (s *defaultOpenAIAccountScheduler) selectBySessionHash(
 			Account: account,
 			WaitPlan: &AccountWaitPlan{
 				AccountID:      accountID,
-				MaxConcurrency: account.Concurrency,
+				MaxConcurrency: limit,
 				Timeout:        cfg.StickySessionWaitTimeout,
 				MaxWaiting:     cfg.StickySessionMaxWaiting,
 			},
@@ -889,6 +899,7 @@ func (s *defaultOpenAIAccountScheduler) buildOpenAIAccountLoadPlan(
 		candidates:                candidates,
 		staleSnapshotCompactRetry: staleSnapshotCompactRetry,
 		candidateCount:            len(candidates),
+		leastConcurrencyFirst:     req.Platform == PlatformOpenAI && s.service.OpenAISchedulerGuardEnabled(),
 	}
 	if len(candidates) == 0 {
 		plan.selectionOrder = s.buildOpenAISelectionOrder(req, plan)
@@ -1047,6 +1058,9 @@ func (s *defaultOpenAIAccountScheduler) buildOpenAISelectionOrder(
 		if len(pool) == 0 || plan.topK <= 0 {
 			return nil
 		}
+		if plan.leastConcurrencyFirst {
+			return s.buildOpenAIGuardedSelectionOrder(req, pool)
+		}
 		groupTopK := plan.topK
 		if groupTopK > len(pool) {
 			groupTopK = len(pool)
@@ -1116,6 +1130,56 @@ func (s *defaultOpenAIAccountScheduler) buildOpenAISelectionOrder(
 	return buildSelectionOrder(plan.candidates)
 }
 
+func (s *defaultOpenAIAccountScheduler) buildOpenAIGuardedSelectionOrder(req OpenAIAccountScheduleRequest, pool []openAIAccountCandidateScore) []openAIAccountCandidateScore {
+	type rankedCandidate struct {
+		candidate openAIAccountCandidateScore
+		full      bool
+		tieBreak  uint64
+	}
+	ranked := make([]rankedCandidate, 0, len(pool))
+	rng := newOpenAISelectionRNG(deriveOpenAISelectionSeed(req))
+	for _, candidate := range pool {
+		limit := s.service.OpenAIAccountConcurrencyLimit(candidate.account)
+		ranked = append(ranked, rankedCandidate{
+			candidate: candidate,
+			full:      candidate.loadKnown && candidate.loadInfo.CurrentConcurrency >= limit,
+			tieBreak:  rng.nextUint64(),
+		})
+	}
+	sort.Slice(ranked, func(i, j int) bool {
+		a, b := ranked[i], ranked[j]
+		left, right := a.candidate, b.candidate
+		if a.full != b.full {
+			return !a.full
+		}
+		if left.loadKnown != right.loadKnown {
+			return left.loadKnown
+		}
+		if a.full && left.loadInfo.WaitingCount != right.loadInfo.WaitingCount {
+			return left.loadInfo.WaitingCount < right.loadInfo.WaitingCount
+		}
+		if left.loadInfo.CurrentConcurrency != right.loadInfo.CurrentConcurrency {
+			return left.loadInfo.CurrentConcurrency < right.loadInfo.CurrentConcurrency
+		}
+		if req.SubscriptionPriority {
+			leftSubscribed := left.account.IsOpenAIChatGPTSubscription()
+			rightSubscribed := right.account.IsOpenAIChatGPTSubscription()
+			if leftSubscribed != rightSubscribed {
+				return leftSubscribed
+			}
+		}
+		if left.score != right.score || left.priority != right.priority || !left.loadKnown {
+			return isOpenAIAccountCandidateBetter(left, right)
+		}
+		return a.tieBreak < b.tieBreak
+	})
+	order := make([]openAIAccountCandidateScore, len(ranked))
+	for i, entry := range ranked {
+		order[i] = entry.candidate
+	}
+	return order
+}
+
 func sortOpenAICompactRetryCandidates(pool []openAIAccountCandidateScore) []openAIAccountCandidateScore {
 	if len(pool) == 0 {
 		return nil
@@ -1173,12 +1237,12 @@ func (s *defaultOpenAIAccountScheduler) tryAcquireOpenAISelectionOrderWithBudget
 		if candidate.account == nil {
 			continue
 		}
-		if candidate.loadKnown && candidate.account.Concurrency > 0 &&
-			candidate.loadInfo.CurrentConcurrency >= candidate.account.Concurrency {
+		limit := s.service.OpenAIAccountConcurrencyLimit(candidate.account)
+		if candidate.loadKnown && limit > 0 && candidate.loadInfo.CurrentConcurrency >= limit {
 			continue
 		}
 
-		result, attempted, acquireErr := s.tryAcquireOpenAIAccountSlot(ctx, candidate.account.ID, candidate.account.Concurrency, budget)
+		result, attempted, acquireErr := s.tryAcquireOpenAIAccountSlot(ctx, candidate.account.ID, limit, budget)
 		if !attempted {
 			break
 		}
@@ -1209,9 +1273,9 @@ func (s *defaultOpenAIAccountScheduler) tryAcquireOpenAISelectionOrderWithBudget
 			continue
 		}
 
-		if fresh.Concurrency != candidate.account.Concurrency {
+		if freshLimit := s.service.OpenAIAccountConcurrencyLimit(fresh); freshLimit != limit {
 			release(result)
-			result, attempted, acquireErr = s.tryAcquireOpenAIAccountSlot(ctx, fresh.ID, fresh.Concurrency, budget)
+			result, attempted, acquireErr = s.tryAcquireOpenAIAccountSlot(ctx, fresh.ID, freshLimit, budget)
 			if !attempted {
 				continue
 			}
@@ -1308,7 +1372,8 @@ func (s *defaultOpenAIAccountScheduler) tryFallbackToWeightedSticky(
 			isGrokModelQuotaBlocked(account.ID, upstreamModel, now) {
 			continue
 		}
-		result, acquireErr := s.service.tryAcquireAccountSlot(ctx, account.ID, account.Concurrency)
+		limit := s.service.OpenAIAccountConcurrencyLimit(account)
+		result, acquireErr := s.service.tryAcquireAccountSlot(ctx, account.ID, limit)
 		if acquireErr != nil {
 			return nil, acquireErr
 		}
@@ -1328,7 +1393,7 @@ func (s *defaultOpenAIAccountScheduler) tryFallbackToWeightedSticky(
 				Account: account,
 				WaitPlan: &AccountWaitPlan{
 					AccountID:      account.ID,
-					MaxConcurrency: account.Concurrency,
+					MaxConcurrency: limit,
 					Timeout:        cfg.StickySessionWaitTimeout,
 					MaxWaiting:     cfg.StickySessionMaxWaiting,
 				},
@@ -1495,13 +1560,18 @@ func (s *defaultOpenAIAccountScheduler) selectByLoadBalance(
 	}
 
 	loadMap := map[int64]*AccountLoadInfo{}
+	guarded := req.Platform == PlatformOpenAI && s.service.OpenAISchedulerGuardEnabled()
 	if s.service.concurrencyService != nil {
-		if batchLoad, loadErr := s.service.concurrencyService.GetAccountsLoadBatch(ctx, loadReq); loadErr == nil {
+		getLoad := s.service.concurrencyService.GetAccountsLoadBatch
+		if guarded {
+			getLoad = s.service.concurrencyService.GetAccountsLoadBatchFresh
+		}
+		if batchLoad, loadErr := getLoad(ctx, loadReq); loadErr == nil {
 			loadMap = batchLoad
 		}
 	}
 
-	if req.SubscriptionPriority {
+	if req.SubscriptionPriority && !guarded {
 		subscriptionAccounts, regularAccounts := partitionOpenAIChatGPTSubscriptionAccounts(filtered)
 		if len(subscriptionAccounts) > 0 {
 			attempt := s.trySelectByLoadBalancePool(ctx, req, subscriptionAccounts, loadMap, budget)
@@ -1572,7 +1642,7 @@ func (s *defaultOpenAIAccountScheduler) trySelectByLoadBalancePool(
 	budget *openAISelectionProbeBudget,
 ) openAIAccountLoadSelectionAttempt {
 	plan := s.buildOpenAIAccountLoadPlan(ctx, req, filtered, loadMap)
-	if openAICostOverflowExpanded(req, plan) {
+	if plan.leastConcurrencyFirst || openAICostOverflowExpanded(req, plan) {
 		budget.enableLimit()
 	}
 	attempt := openAIAccountLoadSelectionAttempt{
@@ -1696,7 +1766,7 @@ func (s *defaultOpenAIAccountScheduler) finishLoadBalanceSelectionFallback(
 
 	cfg := s.service.schedulingConfig()
 	compactBlocked := attempt.compactBlocked
-	// WaitPlan.MaxConcurrency 使用 Concurrency（非 EffectiveLoadFactor），因为 WaitPlan 控制的是 Redis 实际并发槽位等待。
+	// WaitPlan uses the same real slot limit as acquisition.
 	passes := 1
 	if budget != nil && budget.limited {
 		passes = 4
@@ -1709,8 +1779,8 @@ func (s *defaultOpenAIAccountScheduler) finishLoadBalanceSelectionFallback(
 				continue
 			}
 			if budget != nil && budget.limited {
-				knownFull := candidate.loadKnown && candidate.account.Concurrency > 0 &&
-					candidate.loadInfo.CurrentConcurrency >= candidate.account.Concurrency
+				limit := s.service.OpenAIAccountConcurrencyLimit(candidate.account)
+				knownFull := candidate.loadKnown && limit > 0 && candidate.loadInfo.CurrentConcurrency >= limit
 				if budget.wasAttempted(candidate.account.ID) != wantAttempted || knownFull != wantKnownFull {
 					continue
 				}
@@ -1734,7 +1804,7 @@ func (s *defaultOpenAIAccountScheduler) finishLoadBalanceSelectionFallback(
 				Account: fresh,
 				WaitPlan: &AccountWaitPlan{
 					AccountID:      fresh.ID,
-					MaxConcurrency: fresh.Concurrency,
+					MaxConcurrency: s.service.OpenAIAccountConcurrencyLimit(fresh),
 					Timeout:        cfg.FallbackWaitTimeout,
 					MaxWaiting:     cfg.FallbackMaxWaiting,
 				},
@@ -2090,12 +2160,13 @@ func cloneOpenAIAdvancedSchedulerWeightOverrides(in map[string]float64) map[stri
 }
 
 func (s *OpenAIGatewayService) getOpenAIAccountScheduler(ctx context.Context) OpenAIAccountScheduler {
-	if s == nil {
+	if s == nil || !s.isOpenAIAdvancedSchedulerEnabled(ctx) {
 		return nil
 	}
-	if !s.isOpenAIAdvancedSchedulerEnabled(ctx) {
-		return nil
-	}
+	return s.getOrCreateOpenAIAccountScheduler()
+}
+
+func (s *OpenAIGatewayService) getOrCreateOpenAIAccountScheduler() OpenAIAccountScheduler {
 	s.openaiSchedulerOnce.Do(func() {
 		if s.openaiAccountStats == nil {
 			s.openaiAccountStats = newOpenAIAccountRuntimeStats()
@@ -2407,6 +2478,9 @@ func (s *OpenAIGatewayService) selectAccountWithSchedulerOnce(
 		guardianParentAccountID = s.resolveOpenAIGuardianParentAccountID(ctx, groupID)
 	}
 	scheduler := s.getOpenAIAccountScheduler(ctx)
+	if scheduler == nil && platform == PlatformOpenAI && s.OpenAISchedulerGuardEnabled() {
+		scheduler = s.getOrCreateOpenAIAccountScheduler()
+	}
 	if scheduler == nil {
 		decision.Layer = openAIAccountScheduleLayerLoadBalance
 		if selection, hit, err := s.selectLegacyAccountByPreviousResponse(ctx, groupID, previousResponseID, sessionHash, requestedModel, excludedIDs, requiredTransport, requiredCapability, requiredImageCapability, requireCompact, platform); err != nil {
@@ -2608,6 +2682,9 @@ func (s *OpenAIGatewayService) ReportOpenAIAccountScheduleResult(account *Accoun
 		s.clearOpenAIAccountModelTransientState(accountID, normalizeOpenAIAccountModelTransientModel(model))
 	}
 	scheduler := s.getOpenAIAccountScheduler(context.Background())
+	if scheduler == nil && s.OpenAISchedulerGuardForAccount(account) {
+		scheduler = s.getOrCreateOpenAIAccountScheduler()
+	}
 	if scheduler == nil {
 		return healthTripped
 	}
