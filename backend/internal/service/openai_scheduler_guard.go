@@ -9,8 +9,11 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/Wei-Shaw/sub2api/internal/pkg/ctxkey"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/logger"
 	"github.com/google/uuid"
 	"github.com/tidwall/gjson"
+	"go.uber.org/zap"
 )
 
 const (
@@ -77,18 +80,22 @@ func (s *OpenAIGatewayService) openAISchedulerGuardExclusions(ctx context.Contex
 }
 
 // OpenAI sticky lookups only need to read the bound account's cooldown.
-func (s *OpenAIGatewayService) guardedStickyAccountAvailable(ctx context.Context, accountID int64) bool {
+func (s *OpenAIGatewayService) guardedStickyAccountUnavailableReason(ctx context.Context, accountID int64) string {
 	cache := s.openAISchedulerGuardCache()
 	if cache == nil {
-		return false
+		return "cooldown_store_unavailable"
 	}
 	readCtx, cancel := context.WithTimeout(ctx, openAISchedulerGuardRedisTimeout)
 	defer cancel()
 	available, err := cache.OpenAISchedulerGuardAccountAvailable(readCtx, accountID, openAISchedulerGuardOwner(ctx))
 	if err != nil {
 		slog.WarnContext(ctx, "openai_scheduler_guard_sticky_read_failed", "account_id", accountID, "error", err)
+		return "cooldown_read_error"
 	}
-	return err == nil && available
+	if !available {
+		return "cooling_or_probe_busy"
+	}
+	return ""
 }
 
 type openAISchedulerStickyWritebackKey struct{}
@@ -191,7 +198,7 @@ func (s *OpenAIGatewayService) CompleteOpenAISchedulerGuardBufferedProbe(ctx con
 	if request == nil || account == nil || account.ID <= 0 || !request.probeAccountID.CompareAndSwap(account.ID, 0) {
 		return
 	}
-	if err := s.updateOpenAISchedulerGuardCooldown(context.WithoutCancel(ctx), account.ID, 0); err != nil {
+	if err := s.updateOpenAISchedulerGuardCooldown(context.WithoutCancel(ctx), account.ID, 0, "buffered_probe_success"); err != nil {
 		slog.WarnContext(ctx, "openai_scheduler_guard_buffered_probe_failed", "account_id", account.ID, "error", err)
 	}
 }
@@ -205,19 +212,26 @@ func (s *OpenAIGatewayService) ObserveOpenAISchedulerGuardOutput(ctx context.Con
 	if elapsed >= openAISchedulerGuardTTFT {
 		cooldown = openAISchedulerGuardCooldown
 	}
-	if err := s.updateOpenAISchedulerGuardCooldown(ctx, account.ID, cooldown); err != nil {
+	if err := s.updateOpenAISchedulerGuardCooldown(ctx, account.ID, cooldown, "first_output"); err != nil {
 		slog.WarnContext(ctx, "openai_scheduler_guard_observe_failed", "account_id", account.ID, "error", err)
 	}
 }
 
-func (s *OpenAIGatewayService) updateOpenAISchedulerGuardCooldown(ctx context.Context, accountID int64, cooldown time.Duration) error {
+func (s *OpenAIGatewayService) updateOpenAISchedulerGuardCooldown(ctx context.Context, accountID int64, cooldown time.Duration, reason string) error {
 	cache := s.openAISchedulerGuardCache()
 	if cache == nil {
 		return fmt.Errorf("scheduler cooldown unavailable")
 	}
 	writeCtx, cancel := context.WithTimeout(ctx, openAISchedulerGuardRedisTimeout)
 	defer cancel()
-	return cache.ObserveOpenAISchedulerGuardOutput(writeCtx, accountID, openAISchedulerGuardOwner(ctx), cooldown)
+	err := cache.ObserveOpenAISchedulerGuardOutput(writeCtx, accountID, openAISchedulerGuardOwner(ctx), cooldown)
+	if openAIPromptCacheTraceEnabled(ctx) && (cooldown > 0 || reason == "buffered_probe_success" || err != nil) {
+		requestID, _ := ctx.Value(ctxkey.RequestID).(string)
+		logger.FromContext(ctx).Info("openai.prompt_cache_trace_cooldown",
+			zap.String("request_id", requestID), zap.Int64("account_id", accountID), zap.String("reason", reason),
+			zap.Int64("cooldown_ms", cooldown.Milliseconds()), zap.Bool("write_error", err != nil))
+	}
+	return err
 }
 
 // firstOpenAISchedulerGuardOutput records the first actual model output once.

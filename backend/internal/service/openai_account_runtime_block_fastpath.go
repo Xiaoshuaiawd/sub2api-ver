@@ -110,7 +110,7 @@ func (s *OpenAIGatewayService) handleOpenAIAccountUpstreamError(ctx context.Cont
 			if retryAfter > pause {
 				pause = min(retryAfter, openAISchedulerGuardCooldown)
 			}
-			if err := s.updateOpenAISchedulerGuardCooldown(context.WithoutCancel(ctx), account.ID, pause); err != nil {
+			if err := s.updateOpenAISchedulerGuardCooldown(context.WithoutCancel(ctx), account.ID, pause, "overload"); err != nil {
 				slog.WarnContext(ctx, "openai_scheduler_guard_overload_cooldown_failed", "account_id", account.ID, "error", err)
 			}
 		}
@@ -293,7 +293,7 @@ func (s *OpenAIGatewayService) cooldownOpenAISchedulerGuardOAuth429(ctx context.
 	} else {
 		cooldown = openAIOAuth429FallbackCooldown
 	}
-	if err := s.updateOpenAISchedulerGuardCooldown(ctx, account.ID, cooldown); err != nil {
+	if err := s.updateOpenAISchedulerGuardCooldown(ctx, account.ID, cooldown, "rate_limit_429"); err != nil {
 		s.BlockAccountScheduling(account, time.Now().Add(cooldown), "429")
 		slog.WarnContext(ctx, "openai_scheduler_guard_429_cooldown_failed", "account_id", account.ID, "error", err)
 	}

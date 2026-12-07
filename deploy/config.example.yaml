@@ -364,6 +364,8 @@ gateway:
   # GPT-5.5 is API-only after its ChatGPT Codex retirement; subscription
   # requests skip this retired fallback and keep their selected model.
   openai_compact_model: "gpt-5.5"
+  # Cache and sticky-session trace for HTTP Responses bodies of at least 64 KiB.
+  disable_openai_prompt_cache_trace: false
   # ChatGPT Frameless Live 单会话硬上限（秒）。
   live:
     max_session_duration_seconds: 3600

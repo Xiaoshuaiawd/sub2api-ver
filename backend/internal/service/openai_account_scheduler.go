@@ -409,6 +409,7 @@ func (s *defaultOpenAIAccountScheduler) Select(
 	req.idleFailover = guarded && preferIdle
 	previousResponseID := strings.TrimSpace(req.PreviousResponseID)
 	if req.idleFailover {
+		logOpenAIPromptCacheSticky(ctx, req.GroupID, req.SessionHash, "selection", "idle_failover", req.StickyAccountID)
 		if previousResponseID != "" && !req.PreviousResponseCanMove {
 			return nil, decision, ErrNoAvailableAccounts
 		}
@@ -551,6 +552,7 @@ func (s *defaultOpenAIAccountScheduler) selectBySessionHash(
 	}
 	if req.ExcludedIDs != nil {
 		if _, excluded := req.ExcludedIDs[accountID]; excluded {
+			logOpenAIPromptCacheSticky(ctx, req.GroupID, sessionHash, "selection", "excluded_for_request", accountID)
 			return nil, false, nil
 		}
 	}
@@ -558,11 +560,16 @@ func (s *defaultOpenAIAccountScheduler) selectBySessionHash(
 
 	var account *Account
 	if guarded {
-		if !s.service.guardedStickyAccountAvailable(ctx, accountID) {
+		if reason := s.service.guardedStickyAccountUnavailableReason(ctx, accountID); reason != "" {
+			logOpenAIPromptCacheSticky(ctx, req.GroupID, sessionHash, "eligibility", reason, accountID)
 			return nil, true, nil
 		}
 		var invalidBinding bool
-		account, invalidBinding = s.resolveGuardedStickyAccount(ctx, req, accountID)
+		var reason string
+		account, invalidBinding, reason = s.resolveGuardedStickyAccount(ctx, req, accountID)
+		if reason != "" {
+			logOpenAIPromptCacheSticky(ctx, req.GroupID, sessionHash, "eligibility", reason, accountID)
+		}
 		if invalidBinding {
 			if !req.PreserveStickyBinding {
 				s.service.deleteOpenAIStickyBindingIfMatch(ctx, req.GroupID, sessionHash, accountID)
@@ -620,6 +627,7 @@ func (s *defaultOpenAIAccountScheduler) selectBySessionHash(
 		escapeCfg.ttftMs = math.Inf(1)
 	}
 	if reason, errorRate, ttft, shouldEscape := s.shouldEscapeStickyAccount(accountID, escapeCfg); shouldEscape && !req.DisableStickyEscape {
+		logOpenAIPromptCacheSticky(ctx, req.GroupID, sessionHash, "selection", reason, accountID)
 		slog.Info("sticky_escape_triggered",
 			"account_id", accountID,
 			"reason", reason,
@@ -649,6 +657,7 @@ func (s *defaultOpenAIAccountScheduler) selectBySessionHash(
 	if s.service.concurrencyService != nil {
 		canSpill := escapeCfg.enabled || s.service.OpenAISchedulerGuardForAccount(account) && req.GuardianParentAccountID == 0
 		if canSpill && !req.DisableStickyEscape && acquireErr == nil && result != nil && !result.Acquired {
+			logOpenAIPromptCacheSticky(ctx, req.GroupID, sessionHash, "selection", "concurrency_full", accountID)
 			errorRate, ttft, _ := s.stats.snapshot(accountID)
 			slog.Info("sticky_escape_triggered",
 				"account_id", accountID,

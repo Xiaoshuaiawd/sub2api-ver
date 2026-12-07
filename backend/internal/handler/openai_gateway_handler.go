@@ -683,6 +683,9 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 
 	// Generate session hash (header first; fallback to prompt_cache_key)
 	sessionHash := h.gatewayService.GenerateSessionHash(c, sessionHashBody)
+	if requestPlatform == service.PlatformOpenAI && !legacyCompact && (h.cfg == nil || !h.cfg.Gateway.DisableOpenAIPromptCacheTrace) {
+		service.TraceOpenAIPromptCacheIngress(c, sessionHashBody, sessionHash)
+	}
 	if h.rejectIfCyberSessionBlocked(c, apiKey, sessionHashBody, reqModel, cyberBlockFormatResponses) {
 		return
 	}
@@ -774,6 +777,7 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 			!imageIntent,
 			requestPlatform,
 		)
+		service.TraceOpenAIPromptCacheSelection(c.Request.Context(), sessionHash, scheduleDecision, selection, len(failedAccountIDs), err)
 		if err != nil {
 			if failoverClientGone(c) {
 				reqLog.Info("openai.account_select_aborted_client_disconnected", zap.Error(err))
@@ -823,6 +827,7 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 			reqLog.Debug("openai.account_selected_with_previous_response_id", zap.Int64("account_id", selection.Account.ID))
 		}
 		reqLog.Debug("openai.account_schedule_decision",
+			zap.Int64("account_id", selection.Account.ID),
 			zap.String("layer", scheduleDecision.Layer),
 			zap.Bool("sticky_previous_hit", scheduleDecision.StickyPreviousHit),
 			zap.Bool("sticky_session_hit", scheduleDecision.StickySessionHit),
@@ -895,6 +900,7 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 			}
 			return h.gatewayService.Forward(c.Request.Context(), c, account, attemptBody)
 		}()
+		service.TraceOpenAIPromptCacheForwardResult(c, account.ID, forwardStart, result, err, spacePreludeMs)
 		if h.handleForwardRequestBodyMemoryOverload(c, err, streamStarted) {
 			return
 		}

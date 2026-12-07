@@ -1075,7 +1075,8 @@ type GatewayConfig struct {
 	// OpenAIFirstOutputTimeoutSeconds: native HTTP Responses 首个语义输出超时（秒），0表示禁用。
 	OpenAIFirstOutputTimeoutSeconds int `mapstructure:"openai_first_output_timeout_seconds"`
 	// OpenAIResponsesSpacePrelude emits a gateway-owned space before the upstream response.
-	OpenAIResponsesSpacePrelude bool `mapstructure:"openai_responses_space_prelude"`
+	OpenAIResponsesSpacePrelude   bool `mapstructure:"openai_responses_space_prelude"`
+	DisableOpenAIPromptCacheTrace bool `mapstructure:"disable_openai_prompt_cache_trace"`
 	// OpenAIHighEffortFirstOutputTimeoutSeconds: high/xhigh/max 推理的首个语义输出超时（秒）。
 	// 0 表示回退到 OpenAIFirstOutputTimeoutSeconds。
 	OpenAIHighEffortFirstOutputTimeoutSeconds int `mapstructure:"openai_high_effort_first_output_timeout_seconds"`
@@ -2544,6 +2545,7 @@ func setDefaults() {
 	viper.SetDefault("gateway.grok_response_header_timeout", 120)
 	viper.SetDefault("gateway.openai_first_output_timeout_seconds", 0)
 	viper.SetDefault("gateway.openai_responses_space_prelude", false)
+	viper.SetDefault("gateway.disable_openai_prompt_cache_trace", false)
 	viper.SetDefault("gateway.openai_high_effort_first_output_timeout_seconds", 0)
 	viper.SetDefault("gateway.log_upstream_error_body", true)
 	viper.SetDefault("gateway.log_upstream_error_body_max_bytes", 2048)

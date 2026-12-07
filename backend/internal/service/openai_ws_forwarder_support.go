@@ -553,7 +553,7 @@ func (s *OpenAIGatewayService) resolveAccountByPreviousResponseIDForCapability(
 		}
 	}
 
-	if s.OpenAISchedulerGuardEnabled() && !s.guardedStickyAccountAvailable(ctx, accountID) {
+	if s.OpenAISchedulerGuardEnabled() && s.guardedStickyAccountUnavailableReason(ctx, accountID) != "" {
 		return 0, nil, "", nil
 	}
 

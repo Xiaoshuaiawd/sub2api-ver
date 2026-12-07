@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"strings"
 	"sync/atomic"
@@ -11,6 +12,7 @@ import (
 
 	"github.com/cespare/xxhash/v2"
 	"github.com/gin-gonic/gin"
+	"go.uber.org/zap"
 )
 
 type openAILegacySessionHashContextKey struct{}
@@ -130,6 +132,7 @@ func (s *OpenAIGatewayService) getStickySessionAccountID(ctx context.Context, gr
 	}
 
 	accountID, err := s.cache.GetSessionAccountID(ctx, derefGroupID(groupID), primaryKey)
+	logOpenAIPromptCacheSticky(ctx, groupID, sessionHash, "lookup_primary", openAIStickyLookupOutcome(accountID, err), accountID)
 	if err == nil && accountID > 0 {
 		return accountID, nil
 	}
@@ -144,11 +147,23 @@ func (s *OpenAIGatewayService) getStickySessionAccountID(ctx context.Context, gr
 
 	openAIStickyLegacyReadFallbackTotal.Add(1)
 	legacyAccountID, legacyErr := s.cache.GetSessionAccountID(ctx, derefGroupID(groupID), legacyKey)
+	logOpenAIPromptCacheSticky(ctx, groupID, sessionHash, "lookup_legacy", openAIStickyLookupOutcome(legacyAccountID, legacyErr), legacyAccountID)
 	if legacyErr == nil && legacyAccountID > 0 {
 		openAIStickyLegacyReadFallbackHit.Add(1)
 		return legacyAccountID, nil
 	}
 	return accountID, err
+}
+
+func openAIStickyLookupOutcome(accountID int64, err error) string {
+	switch {
+	case err == nil && accountID > 0:
+		return "hit"
+	case err == nil || errors.Is(err, ErrStickySessionNotFound):
+		return "miss"
+	default:
+		return "read_error"
+	}
 }
 
 func (s *OpenAIGatewayService) setStickySessionAccountID(ctx context.Context, groupID *int64, sessionHash string, accountID int64, ttl time.Duration) error {
@@ -160,7 +175,9 @@ func (s *OpenAIGatewayService) setStickySessionAccountID(ctx context.Context, gr
 		return nil
 	}
 
-	if err := s.cache.SetSessionAccountID(ctx, derefGroupID(groupID), primaryKey, accountID, ttl); err != nil {
+	err := s.cache.SetSessionAccountID(ctx, derefGroupID(groupID), primaryKey, accountID, ttl)
+	logOpenAIStickyWrite(ctx, groupID, sessionHash, "bind_primary", err == nil, err, accountID, ttl, nil)
+	if err != nil {
 		return err
 	}
 
@@ -186,16 +203,30 @@ func (s *OpenAIGatewayService) compareAndBindOpenAIStickySession(ctx context.Con
 	group := derefGroupID(groupID)
 	ttl := s.openAIWSSessionStickyTTL()
 	bound, err := cache.CompareAndBindSessionAccountID(ctx, group, s.openAISessionCacheKey(sessionHash), accountID, replaceable, ttl)
+	logOpenAIStickyWrite(ctx, groupID, sessionHash, "compare_and_bind_primary", bound, err, accountID, ttl, replaceable)
 	if err != nil || !bound || !s.openAISessionHashDualWriteOldEnabled() {
 		return err
 	}
 	if legacyKey := s.openAILegacySessionCacheKey(ctx, sessionHash); legacyKey != "" {
-		bound, err = cache.CompareAndBindSessionAccountID(ctx, group, legacyKey, accountID, replaceable, s.openAIStickyLegacyTTL(ttl))
+		legacyTTL := s.openAIStickyLegacyTTL(ttl)
+		bound, err = cache.CompareAndBindSessionAccountID(ctx, group, legacyKey, accountID, replaceable, legacyTTL)
+		logOpenAIStickyWrite(ctx, groupID, sessionHash, "compare_and_bind_legacy", bound, err, accountID, legacyTTL, replaceable)
 		if bound && err == nil {
 			openAIStickyLegacyDualWriteTotal.Add(1)
 		}
 	}
 	return err
+}
+
+func logOpenAIStickyWrite(ctx context.Context, groupID *int64, sessionHash, operation string, bound bool, err error, accountID int64, ttl time.Duration, replaceable []int64) {
+	outcome := "preserved"
+	if err != nil {
+		outcome = "write_error"
+	} else if bound {
+		outcome = "bound_or_refreshed"
+	}
+	logOpenAIPromptCacheSticky(ctx, groupID, sessionHash, operation, outcome, accountID,
+		zap.Int64("ttl_ms", ttl.Milliseconds()), zap.Int64s("replaceable_account_ids", replaceable))
 }
 
 func (s *OpenAIGatewayService) refreshStickySessionTTL(ctx context.Context, groupID *int64, sessionHash string, ttl time.Duration) error {
@@ -208,6 +239,9 @@ func (s *OpenAIGatewayService) refreshStickySessionTTL(ctx context.Context, grou
 	}
 
 	err := s.cache.RefreshSessionTTL(ctx, derefGroupID(groupID), primaryKey, ttl)
+	if err != nil {
+		logOpenAIPromptCacheSticky(ctx, groupID, sessionHash, "refresh_ttl", "write_error", 0)
+	}
 	if !s.openAISessionHashReadOldFallbackEnabled() && !s.openAISessionHashDualWriteOldEnabled() {
 		return err
 	}
@@ -229,6 +263,11 @@ func (s *OpenAIGatewayService) deleteStickySessionAccountID(ctx context.Context,
 	}
 
 	err := s.cache.DeleteSessionAccountID(ctx, derefGroupID(groupID), primaryKey)
+	outcome := "completed"
+	if err != nil {
+		outcome = "write_error"
+	}
+	logOpenAIPromptCacheSticky(ctx, groupID, sessionHash, "delete_primary", outcome, 0)
 	if !s.openAISessionHashReadOldFallbackEnabled() && !s.openAISessionHashDualWriteOldEnabled() {
 		return err
 	}

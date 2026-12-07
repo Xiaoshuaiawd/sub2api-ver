@@ -31,11 +31,13 @@ type openAIPromptCacheDiagnostic struct {
 }
 
 func (s *OpenAIGatewayService) beginOpenAIPromptCacheDiagnostic(c *gin.Context, account *Account, body []byte) {
-	if !s.OpenAISchedulerGuardForAccount(account) || c == nil || c.Request == nil || c.Request.URL == nil ||
+	if account == nil || account.Platform != PlatformOpenAI || c == nil || c.Request == nil || c.Request.URL == nil ||
 		!strings.HasSuffix(strings.TrimRight(c.Request.URL.Path, "/"), "/responses") {
 		return
 	}
-	if !logger.FromContext(c.Request.Context()).Core().Enabled(zap.InfoLevel) {
+	ctx := c.Request.Context()
+	if (!s.OpenAISchedulerGuardForAccount(account) && !openAIPromptCacheTraceEnabled(ctx)) ||
+		!logger.FromContext(ctx).Core().Enabled(zap.InfoLevel) {
 		return
 	}
 	diagnostic, _ := c.Get(openAIPromptCacheDiagnosticKey)
@@ -107,6 +109,12 @@ func recordOpenAIPromptCacheDiagnostic(c *gin.Context, resp *http.Response, raw 
 	}
 	if cached.Type == gjson.Number {
 		fields = append(fields, zap.Int64("upstream_cached_tokens", cached.Int()))
+	}
+	if openAIPromptCacheTraceEnabled(ctx) {
+		fields = append(fields, zap.String("upstream_response_model", strings.Clone(response.Get("model").String())))
+		if written := usage.Get("input_tokens_details.cache_write_tokens"); written.Type == gjson.Number {
+			fields = append(fields, zap.Int64("upstream_cache_write_tokens", written.Int()))
+		}
 	}
 	logger.FromContext(ctx).Info("openai.prompt_cache_diagnostic", fields...)
 }

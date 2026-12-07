@@ -1148,7 +1148,9 @@ func (s *OpenAIGatewayService) Forward(ctx context.Context, c *gin.Context, acco
 		s.beginOpenAIPromptCacheDiagnostic(c, account, body)
 		resp, err := s.doOpenAIUpstream(upstreamReq, proxyURL, account)
 		SetOpsLatencyMs(c, OpsUpstreamLatencyMsKey, time.Since(upstreamStart).Milliseconds())
-		if headerGuard != nil && headerGuard.stopHeaderWait() {
+		headerTimedOut := headerGuard != nil && headerGuard.stopHeaderWait()
+		recordOpenAIPromptCacheTraceAttempt(c, upstreamReq, body, resp, err, upstreamStart, "http")
+		if headerTimedOut {
 			if resp != nil && resp.Body != nil {
 				_ = resp.Body.Close()
 			}

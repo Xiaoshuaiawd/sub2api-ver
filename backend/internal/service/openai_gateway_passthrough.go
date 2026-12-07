@@ -396,6 +396,7 @@ func (s *OpenAIGatewayService) forwardOpenAIPassthrough(
 		s.beginOpenAIPromptCacheDiagnostic(c, account, body)
 		resp, err = s.doOpenAIUpstream(upstreamReq, proxyURL, account)
 		SetOpsLatencyMs(c, OpsUpstreamLatencyMsKey, time.Since(upstreamStart).Milliseconds())
+		recordOpenAIPromptCacheTraceAttempt(c, upstreamReq, body, resp, err, upstreamStart, "http_passthrough")
 		if err != nil {
 			// Transport-level failure (proxy/DNS/TCP/TLS — no HTTP response). Convert to
 			// a failover so the handler switches to a healthy account.

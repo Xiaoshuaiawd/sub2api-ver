@@ -375,6 +375,8 @@ func (c *schedulerGuardStickyTestCache) SetSessionAccountID(ctx context.Context,
 
 func TestOpenAISchedulerGuardWritesStickyAccountAfterSuccess(t *testing.T) {
 	gin.SetMode(gin.TestMode)
+	body := strings.Replace(astraProRequestBody, `"hello"`, `"`+strings.Repeat("test prompt ", 6000)+`"`, 1)
+	require.Greater(t, len(body), 64<<10)
 	quotaLimit := schedulerGuardTemporaryHTTPError(http.StatusTooManyRequests, `{"error":{"type":"rate_limit_error","message":"Rate limit exceeded"}}`)
 	quotaLimit.Header.Set("x-codex-primary-used-percent", "100")
 	quotaLimit.Header.Set("x-codex-primary-reset-after-seconds", "120")
@@ -409,10 +411,20 @@ func TestOpenAISchedulerGuardWritesStickyAccountAfterSuccess(t *testing.T) {
 			cooldown := &schedulerGuardFailoverCache{cooling: tc.cooling, activeSlots: make(map[int64]int)}
 			handler := newOpenAIResponsesFailoverTestHandlerWithCache(t, upstream, cooldown, sticky)
 			enableSchedulerGuardForFailoverTest(t, handler)
-			c, rec := newAstraProFailoverContext(t, astraProRequestBody)
+			c, rec := newAstraProFailoverContext(t, body)
+			core, logs := observer.New(zap.InfoLevel)
+			c.Request = c.Request.WithContext(logger.IntoContext(c.Request.Context(), zap.New(core)))
 			c.Request.Header.Set("session_id", "warm-cache-session")
-			sticky.key = "openai:" + handler.gatewayService.GenerateSessionHash(c, []byte(astraProRequestBody))
+			sticky.key = "openai:" + handler.gatewayService.GenerateSessionHash(c, []byte(body))
 			handler.Responses(c)
+			traces := logs.FilterMessage("openai.prompt_cache_trace_sticky").All()
+			require.NotEmpty(t, traces)
+			if len(tc.cooling) > 0 {
+				require.NotEmpty(t, logs.FilterMessage("openai.prompt_cache_trace_sticky").FilterField(zap.String("outcome", "cooling_or_probe_busy")).All())
+			}
+			if tc.concurrentID > 0 {
+				require.NotEmpty(t, logs.FilterMessage("openai.prompt_cache_trace_sticky").FilterField(zap.String("outcome", "preserved")).All())
+			}
 			for _, binding := range bindingsDuringAttempts {
 				require.Equal(t, int64(1), binding, "attempts must leave the last served account bound until completion")
 			}
@@ -601,7 +613,7 @@ func (u schedulerGuardObservedUpstream) Do(req *http.Request, proxy string, acco
 func TestOpenAISchedulerGuardPreservesUpstreamResponsesStream(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	const header = "X-Codex-Turn-State"
-	const body = `{"model":"gpt-5.4","input":"hello","stream":true,"store":false,"prompt_cache_key":"diagnostic-key"}`
+	body := `{"model":"gpt-5.4","input":"` + strings.Repeat("test prompt ", 6000) + `","stream":true,"store":false,"prompt_cache_key":"diagnostic-key"}`
 	const stream = `event: response.created
 data: {"type":"response.created","sequence_number":0,"response":{"id":"resp_upstream","status":"in_progress","output":[]}}
 
@@ -619,14 +631,16 @@ data: {"type":"response.completed","sequence_number":4,"response":{"id":"resp_up
 
 `
 	for _, tc := range []struct {
-		name        string
-		passthrough bool
-		firstError  string
-		accounts    []int64
+		name         string
+		passthrough  bool
+		firstError   string
+		accounts     []int64
+		disableTrace bool
 	}{
-		{"native generic 503", false, "Upstream service temporarily unavailable", []int64{1, 2}},
-		{"passthrough chained gateway 503", true, profitVetoExhaustedMessage, []int64{3, 4}},
-		{"passthrough generic 503", true, "Upstream service temporarily unavailable", []int64{3, 4}},
+		{"native generic 503", false, "Upstream service temporarily unavailable", []int64{1, 2}, false},
+		{"passthrough chained gateway 503", true, profitVetoExhaustedMessage, []int64{3, 4}, false},
+		{"passthrough generic 503", true, "Upstream service temporarily unavailable", []int64{3, 4}, false},
+		{"trace disabled", false, "Upstream service temporarily unavailable", []int64{1, 2}, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			c, rec := newAstraProFailoverContext(t, body)
@@ -666,6 +680,9 @@ data: {"type":"response.completed","sequence_number":4,"response":{"id":"resp_up
 				}
 			}
 			handler := newOpenAIResponsesFailoverTestHandler(t, upstream, schedulerGuardFailoverCache{}, accounts...)
+			if tc.disableTrace {
+				handler.cfg = &config.Config{Gateway: config.GatewayConfig{DisableOpenAIPromptCacheTrace: true}}
+			}
 			enableSchedulerGuardForFailoverTest(t, handler)
 			handler.Responses(c)
 
@@ -684,6 +701,43 @@ data: {"type":"response.completed","sequence_number":4,"response":{"id":"resp_up
 			sum := sha256.Sum256([]byte(key))
 			require.Equal(t, hex.EncodeToString(sum[:]), fields["prompt_cache_key_sha256"])
 			require.Len(t, fields["prompt_prefix_sha256"], 64)
+			ingress := logs.FilterMessage("openai.prompt_cache_trace_ingress").All()
+			attempts := logs.FilterMessage("openai.prompt_cache_trace_attempt").All()
+			outcomes := logs.FilterMessage("openai.prompt_cache_trace_forward_result").All()
+			selections := logs.FilterMessage("openai.prompt_cache_trace_selection").All()
+			if !tc.disableTrace {
+				require.Len(t, ingress, 1)
+				in := ingress[0].ContextMap()
+				require.Equal(t, "gateway-request", in["request_id"])
+				require.Len(t, in["sticky_session_sha256"], 64)
+				require.NotEqual(t, "diagnostic-key", in["prompt_cache_key_sha256"])
+				require.Len(t, attempts, 2)
+				require.Len(t, selections, 2)
+				for i, entry := range attempts {
+					attempt := entry.ContextMap()
+					require.Equal(t, "gateway-request", attempt["request_id"])
+					require.EqualValues(t, tc.accounts[i], attempt["account_id"])
+					require.EqualValues(t, tc.accounts[i], selections[i].ContextMap()["account_id"])
+					require.EqualValues(t, i+1, attempt["upstream_attempt"])
+					require.Len(t, attempt["session_id_sha256"], 64)
+					encoded, err := json.Marshal(attempt)
+					require.NoError(t, err)
+					require.NotContains(t, string(encoded), "test prompt")
+				}
+				require.EqualValues(t, http.StatusServiceUnavailable, attempts[0].ContextMap()["upstream_status"])
+				require.EqualValues(t, http.StatusOK, attempts[1].ContextMap()["upstream_status"])
+				require.Equal(t, fields["prompt_cache_key_sha256"], attempts[1].ContextMap()["prompt_cache_key_sha256"])
+				require.Len(t, outcomes, 2)
+				require.Equal(t, true, outcomes[0].ContextMap()["forward_error"])
+				require.EqualValues(t, http.StatusServiceUnavailable, outcomes[0].ContextMap()["failover_status"])
+				require.Equal(t, false, outcomes[1].ContextMap()["forward_error"])
+				require.Contains(t, outcomes[1].ContextMap(), "first_token_ms")
+			} else {
+				require.Empty(t, ingress)
+				require.Empty(t, attempts)
+				require.Empty(t, outcomes)
+				require.Empty(t, selections)
+			}
 			require.Equal(t, http.StatusOK, rec.Code)
 			require.Equal(t, "upstream-state", rec.Result().Header.Get(header))
 			var events []gjson.Result

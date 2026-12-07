@@ -117,6 +117,19 @@ func TestLoadDefaultModelsListReadMaxBytes(t *testing.T) {
 	require.Equal(t, DefaultModelsListReadMaxBytes, cfg.Gateway.ModelsListReadMaxBytes)
 }
 
+func TestLoadOpenAIPromptCacheTraceConfig(t *testing.T) {
+	resetViperWithJWTSecret(t)
+	cfg, err := Load()
+	require.NoError(t, err)
+	require.False(t, cfg.Gateway.DisableOpenAIPromptCacheTrace)
+
+	resetViperWithJWTSecret(t)
+	t.Setenv("GATEWAY_DISABLE_OPENAI_PROMPT_CACHE_TRACE", "true")
+	cfg, err = Load()
+	require.NoError(t, err)
+	require.True(t, cfg.Gateway.DisableOpenAIPromptCacheTrace)
+}
+
 func TestLoadDefaultMinOutputTokens(t *testing.T) {
 	resetViperWithJWTSecret(t)
 	cfg, err := Load()
