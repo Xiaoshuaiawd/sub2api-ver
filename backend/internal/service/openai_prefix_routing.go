@@ -61,6 +61,19 @@ func (s *OpenAIGatewayService) PrepareOpenAISharedPrefixRouting(c *gin.Context, 
 		return
 	}
 	request := parseRawJSONView(body)
+	if len(body) >= 65536 {
+		logger.FromContext(c.Request.Context()).Info("openai.prefix_routing_candidate",
+			zap.Int64("api_key_id", apiKeyID),
+			zap.Bool("store_false", request.Get("store").Type == gjson.False),
+			zap.Bool("has_conversation", request.Get("conversation").Exists()),
+			zap.Bool("has_previous_response", request.Get("previous_response_id").String() != ""),
+			zap.Bool("has_metadata_session", request.Get("client_metadata.session_id").String() != ""),
+			zap.Bool("input_string", request.Get("input").Type == gjson.String),
+			zap.Int64("input_items", request.Get("input.#").Int()),
+			zap.Int64("first_content_parts", request.Get("input.0.content.#").Int()),
+			zap.Int64("tools", request.Get("tools.#").Int()),
+			zap.Bool("has_turn_state", c.GetHeader(openAICodexTurnStateHeader) != ""))
+	}
 	if request.Get("store").Type != gjson.False || request.Get("background").Bool() ||
 		request.Get("previous_response_id").String() != "" || request.Get("conversation").Exists() ||
 		request.Get("client_metadata.session_id").String() != "" {
@@ -88,8 +101,15 @@ func (s *OpenAIGatewayService) PrepareOpenAISharedPrefixRouting(c *gin.Context, 
 				return
 			}
 			content := item.Get("content")
-			if content.IsArray() && content.Get("#").Int() != 1 {
-				return
+			if content.IsArray() {
+				textOnly := true
+				content.ForEach(func(_, part gjson.Result) bool {
+					textOnly = part.Get("type").String() == "input_text" && part.Get("text").Type == gjson.String
+					return textOnly
+				})
+				if !textOnly {
+					return
+				}
 			}
 			text = openAIPreludeContentText(item).String()
 		}

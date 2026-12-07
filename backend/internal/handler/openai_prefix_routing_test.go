@@ -27,7 +27,7 @@ func TestSharedPrefixRoutingPreservesClientIdentityAcrossInstances(t *testing.T)
 	pool := &schedulerGuardFailoverCache{activeSlots: map[int64]int{1: 3}}
 	var headers []http.Header
 	upstream := schedulerGuardObservedUpstream{
-		astraProCapturedUpstream: newAstraProCapturedUpstream(astra200(), astra200(), astra200(), astra200(), astra200(), astra200(), astra200()),
+		astraProCapturedUpstream: newAstraProCapturedUpstream(astra200(), astra200(), astra200(), astra200(), astra200(), astra200(), astra200(), astra200()),
 		beforeAttempt:            func(req *http.Request, _ int64) { headers = append(headers, req.Header.Clone()) },
 	}
 	blue := newOpenAIResponsesFailoverTestHandlerWithCache(t, upstream, pool, cache)
@@ -92,4 +92,14 @@ func TestSharedPrefixRoutingPreservesClientIdentityAcrossInstances(t *testing.T)
 	blue.cfg.Gateway.OpenAISharedPrefixRoutingPercent = 100
 	send(blue, "session-warmed-before-rollout", base, "")
 	require.Equal(t, headers[5].Get("session_id"), headers[6].Get("session_id"))
+
+	// A single user message can carry several text parts without acquiring
+	// state or tools. Preserve every part while reusing the same prefix route.
+	multipart := []map[string]any{{"role": "user", "content": []map[string]string{
+		{"type": "input_text", "text": text}, {"type": "input_text", "text": "new suffix"},
+	}}}
+	send(green, firstKey, multipart, "")
+	require.Equal(t, headers[0].Get("session_id"), headers[7].Get("session_id"))
+	_, _, bodies = upstream.snapshot()
+	require.Equal(t, "new suffix", gjson.GetBytes(bodies[7], "input.0.content.1.text").String())
 }
