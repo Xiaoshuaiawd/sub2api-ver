@@ -760,6 +760,9 @@ func UsageLogFromService(l *service.UsageLog) *UsageLog {
 		return nil
 	}
 	u := usageLogFromServiceUser(l)
+	if l.SpacePreludeMs != nil {
+		u.FirstTokenMs = l.SpacePreludeMs
+	}
 	return &u
 }
 
