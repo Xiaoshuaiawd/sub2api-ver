@@ -27,7 +27,7 @@ func TestSharedPrefixRoutingPreservesClientIdentityAcrossInstances(t *testing.T)
 	pool := &schedulerGuardFailoverCache{activeSlots: map[int64]int{1: 3}}
 	var headers []http.Header
 	upstream := schedulerGuardObservedUpstream{
-		astraProCapturedUpstream: newAstraProCapturedUpstream(astra200(), astra200(), astra200(), astra200(), astra200(), astra200(), astra200(), astra200()),
+		astraProCapturedUpstream: newAstraProCapturedUpstream(astra200(), astra200(), astra200(), astra200(), astra200(), astra200(), astra200(), astra200(), astra200()),
 		beforeAttempt:            func(req *http.Request, _ int64) { headers = append(headers, req.Header.Clone()) },
 	}
 	blue := newOpenAIResponsesFailoverTestHandlerWithCache(t, upstream, pool, cache)
@@ -102,4 +102,21 @@ func TestSharedPrefixRoutingPreservesClientIdentityAcrossInstances(t *testing.T)
 	require.Equal(t, headers[0].Get("session_id"), headers[7].Get("session_id"))
 	_, _, bodies = upstream.snapshot()
 	require.Equal(t, "new suffix", gjson.GetBytes(bodies[7], "input.0.content.1.text").String())
+	newImageKey := ""
+	for i := 0; newImageKey == ""; i++ {
+		key := fmt.Sprintf("fresh-image-prefix-%d", i)
+		sum := sha256.Sum256([]byte(service.DeriveSessionHashFromSeed(key)))
+		if binary.BigEndian.Uint64(sum[8:16])%4 == binary.BigEndian.Uint64(firstHash[8:16])%4 {
+			newImageKey = key
+		}
+	}
+	const imageURL = "data:image/png;base64,unchanged-image-payload"
+	imageInput := []map[string]any{{"role": "user", "content": []map[string]string{
+		{"type": "input_text", "text": text}, {"type": "input_image", "image_url": imageURL},
+	}}}
+	send(green, newImageKey, imageInput, "")
+	require.Equal(t, headers[0].Get("session_id"), headers[8].Get("session_id"))
+	_, accounts, bodies = upstream.snapshot()
+	require.EqualValues(t, 2, accounts[8])
+	require.Equal(t, imageURL, gjson.GetBytes(bodies[8], "input.0.content.1.image_url").String())
 }

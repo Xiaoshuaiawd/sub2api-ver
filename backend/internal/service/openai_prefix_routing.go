@@ -71,6 +71,9 @@ func (s *OpenAIGatewayService) PrepareOpenAISharedPrefixRouting(c *gin.Context, 
 			zap.Bool("input_string", request.Get("input").Type == gjson.String),
 			zap.Int64("input_items", request.Get("input.#").Int()),
 			zap.Int64("first_content_parts", request.Get("input.0.content.#").Int()),
+			zap.String("first_part_type", request.Get("input.0.content.0.type").String()),
+			zap.String("second_part_type", request.Get("input.0.content.1.type").String()),
+			zap.Bool("functions_present", request.Get("functions").Exists()),
 			zap.Int64("tools", request.Get("tools.#").Int()),
 			zap.Bool("has_turn_state", c.GetHeader(openAICodexTurnStateHeader) != ""))
 	}
@@ -102,12 +105,21 @@ func (s *OpenAIGatewayService) PrepareOpenAISharedPrefixRouting(c *gin.Context, 
 			}
 			content := item.Get("content")
 			if content.IsArray() {
-				textOnly := true
-				content.ForEach(func(_, part gjson.Result) bool {
-					textOnly = part.Get("type").String() == "input_text" && part.Get("text").Type == gjson.String
-					return textOnly
+				statelessParts := true
+				content.ForEach(func(index, part gjson.Result) bool {
+					switch part.Get("type").String() {
+					case "input_text":
+						statelessParts = part.Get("text").Type == gjson.String
+					case "input_image":
+						// Image suffixes are always sent in full. They may differ
+						// while the earlier text prefix remains cacheable.
+						statelessParts = index.Int() > 0 && part.Get("image_url").Type == gjson.String && part.Get("image_url").String() != ""
+					default:
+						statelessParts = false
+					}
+					return statelessParts
 				})
-				if !textOnly {
+				if !statelessParts {
 					return
 				}
 			}
