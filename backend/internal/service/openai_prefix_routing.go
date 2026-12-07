@@ -135,6 +135,10 @@ func (s *OpenAIGatewayService) PrepareOpenAISharedPrefixRouting(c *gin.Context, 
 		}
 		_, _ = io.WriteString(prefix, text[:65536])
 		route = fmt.Sprintf("%d:%d:%x:%d", apiKeyID, getOpenAIGroupIDFromContext(c), prefix.Sum(nil), binary.BigEndian.Uint64(sum[8:16])%4)
+		if s.cfg.Gateway.OpenAISharedPrefixMessageBoundary && request.Get("instructions").String() == "" &&
+			!request.Get("input.0.id").Exists() && len(openAISharedPrefixTextBoundaries(text)) > 0 {
+			route = "message-boundary-v1:" + route
+		}
 	}
 	c.Request = c.Request.WithContext(context.WithValue(c.Request.Context(), openAISharedPrefixRoutingKey{}, &openAISharedPrefixRouting{scope: scope, route: route, active: aliasExists, aliasExists: aliasExists}))
 }

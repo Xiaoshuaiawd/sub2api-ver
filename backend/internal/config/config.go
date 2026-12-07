@@ -1079,6 +1079,7 @@ type GatewayConfig struct {
 	DisableOpenAIPromptCacheTrace      bool    `mapstructure:"disable_openai_prompt_cache_trace"`
 	OpenAISharedPrefixRoutingPercent   int     `mapstructure:"openai_shared_prefix_routing_percent"`
 	OpenAISharedPrefixRoutingAPIKeyIDs []int64 `mapstructure:"openai_shared_prefix_routing_api_key_ids"`
+	OpenAISharedPrefixMessageBoundary  bool    `mapstructure:"openai_shared_prefix_message_boundary"`
 	// OpenAIHighEffortFirstOutputTimeoutSeconds: high/xhigh/max 推理的首个语义输出超时（秒）。
 	// 0 表示回退到 OpenAIFirstOutputTimeoutSeconds。
 	OpenAIHighEffortFirstOutputTimeoutSeconds int `mapstructure:"openai_high_effort_first_output_timeout_seconds"`
@@ -2550,6 +2551,7 @@ func setDefaults() {
 	viper.SetDefault("gateway.disable_openai_prompt_cache_trace", false)
 	viper.SetDefault("gateway.openai_shared_prefix_routing_percent", 0)
 	viper.SetDefault("gateway.openai_shared_prefix_routing_api_key_ids", []int64{})
+	viper.SetDefault("gateway.openai_shared_prefix_message_boundary", false)
 	viper.SetDefault("gateway.openai_high_effort_first_output_timeout_seconds", 0)
 	viper.SetDefault("gateway.log_upstream_error_body", true)
 	viper.SetDefault("gateway.log_upstream_error_body_max_bytes", 2048)

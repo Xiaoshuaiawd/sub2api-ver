@@ -16,6 +16,7 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/pkg/openai_compat"
 	"github.com/gin-gonic/gin"
 	"github.com/tidwall/gjson"
+	"go.uber.org/zap"
 )
 
 type openAIClientModelContextKey struct{}
@@ -27,6 +28,14 @@ func (s *OpenAIGatewayService) ForwardWithOriginalModel(ctx context.Context, c *
 
 // Forward forwards request to OpenAI API
 func (s *OpenAIGatewayService) Forward(ctx context.Context, c *gin.Context, account *Account, body []byte) (*OpenAIForwardResult, error) {
+	if state := openAIPrefixRoutingFromContext(ctx); state != nil && state.active && strings.HasPrefix(state.route, "message-boundary-v1:") {
+		if updated, count, err := splitOpenAISharedPrefixMessage(body); err != nil {
+			return nil, err
+		} else if count > 0 {
+			body = updated
+			logger.FromContext(ctx).Info("openai.shared_prefix_message_boundaries", zap.Int("boundaries", count))
+		}
+	}
 	clientModel, _ := ctx.Value(openAIClientModelContextKey{}).(string)
 	beginUpstreamResponseModelObservation(c)
 	ClearActualOpenAIUpstreamEndpoint(c)
