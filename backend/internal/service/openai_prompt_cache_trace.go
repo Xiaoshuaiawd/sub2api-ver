@@ -73,6 +73,12 @@ func recordOpenAIPromptCacheTraceAttempt(c *gin.Context, upstream *http.Request,
 			zap.Bool("transport_error", transportErr != nil),
 			zap.Int64("upstream_headers_ms", time.Since(start).Milliseconds()),
 		}
+		if state := openAIPrefixRoutingFromContext(ctx); state != nil {
+			fields = append(fields, zap.Bool("shared_prefix_routing_active", state.active))
+			if state.active {
+				fields = append(fields, zap.String("shared_prefix_route_sha256", hashOpenAIPromptCacheTraceValue(state.route)))
+			}
+		}
 		if response != nil {
 			fields = append(fields, zap.Int("upstream_status", response.StatusCode),
 				zap.String("upstream_http_protocol", response.Proto),
@@ -214,7 +220,7 @@ func openAIPromptCacheFirstUserTextPrefixes(input gjson.Result) (int, map[string
 		})
 	}
 	prefixes := make(map[string]string)
-	for _, size := range []int{256, 1024, 4096, 16384, 65536} {
+	for _, size := range []int{256, 1024, 4096, 16384, 65536, 131072, 262144} {
 		if len(text) >= size {
 			prefixes[strconv.Itoa(size)] = hashOpenAIPromptCacheTraceValue(text[:size])
 		}

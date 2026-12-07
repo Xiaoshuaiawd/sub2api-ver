@@ -512,6 +512,14 @@ func (s *defaultOpenAIAccountScheduler) Select(
 			return temporary, decision, nil
 		}
 	}
+	if primaryStickyAccountID <= 0 {
+		if selection := s.selectBySharedPrefix(ctx, req); selection != nil && selection.Account != nil {
+			decision.Layer = "shared_prefix"
+			decision.SelectedAccountID = selection.Account.ID
+			decision.SelectedAccountType = selection.Account.Type
+			return selection, decision, nil
+		}
+	}
 
 	selection, candidateCount, topK, loadSkew, err := s.selectByLoadBalance(ctx, req)
 	decision.Layer = openAIAccountScheduleLayerLoadBalance
@@ -2735,7 +2743,13 @@ func (s *OpenAIGatewayService) selectAccountWithSchedulerOnce(
 
 	var stickyAccountID int64
 	if sessionHash != "" && s.cache != nil {
-		if accountID, err := s.getStickySessionAccountID(ctx, groupID, sessionHash); err == nil && accountID > 0 {
+		accountID, err := s.getStickySessionAccountID(ctx, groupID, sessionHash)
+		if state := openAIPrefixRoutingFromContext(ctx); state != nil {
+			if guardianParentAccountID == 0 {
+				s.activateSharedPrefixRouting(ctx, state, accountID, err)
+			}
+		}
+		if err == nil && accountID > 0 {
 			stickyAccountID = accountID
 		}
 	}

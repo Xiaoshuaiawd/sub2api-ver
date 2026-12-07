@@ -1075,8 +1075,10 @@ type GatewayConfig struct {
 	// OpenAIFirstOutputTimeoutSeconds: native HTTP Responses 首个语义输出超时（秒），0表示禁用。
 	OpenAIFirstOutputTimeoutSeconds int `mapstructure:"openai_first_output_timeout_seconds"`
 	// OpenAIResponsesSpacePrelude emits a gateway-owned space before the upstream response.
-	OpenAIResponsesSpacePrelude   bool `mapstructure:"openai_responses_space_prelude"`
-	DisableOpenAIPromptCacheTrace bool `mapstructure:"disable_openai_prompt_cache_trace"`
+	OpenAIResponsesSpacePrelude        bool    `mapstructure:"openai_responses_space_prelude"`
+	DisableOpenAIPromptCacheTrace      bool    `mapstructure:"disable_openai_prompt_cache_trace"`
+	OpenAISharedPrefixRoutingPercent   int     `mapstructure:"openai_shared_prefix_routing_percent"`
+	OpenAISharedPrefixRoutingAPIKeyIDs []int64 `mapstructure:"openai_shared_prefix_routing_api_key_ids"`
 	// OpenAIHighEffortFirstOutputTimeoutSeconds: high/xhigh/max 推理的首个语义输出超时（秒）。
 	// 0 表示回退到 OpenAIFirstOutputTimeoutSeconds。
 	OpenAIHighEffortFirstOutputTimeoutSeconds int `mapstructure:"openai_high_effort_first_output_timeout_seconds"`
@@ -2546,6 +2548,8 @@ func setDefaults() {
 	viper.SetDefault("gateway.openai_first_output_timeout_seconds", 0)
 	viper.SetDefault("gateway.openai_responses_space_prelude", false)
 	viper.SetDefault("gateway.disable_openai_prompt_cache_trace", false)
+	viper.SetDefault("gateway.openai_shared_prefix_routing_percent", 0)
+	viper.SetDefault("gateway.openai_shared_prefix_routing_api_key_ids", []int64{})
 	viper.SetDefault("gateway.openai_high_effort_first_output_timeout_seconds", 0)
 	viper.SetDefault("gateway.log_upstream_error_body", true)
 	viper.SetDefault("gateway.log_upstream_error_body_max_bytes", 2048)
@@ -3537,6 +3541,9 @@ func (c *Config) Validate() error {
 			return fmt.Errorf("gateway.connection_pool_isolation must be one of: %s/%s/%s",
 				ConnectionPoolIsolationProxy, ConnectionPoolIsolationAccount, ConnectionPoolIsolationAccountProxy)
 		}
+	}
+	if c.Gateway.OpenAISharedPrefixRoutingPercent < 0 || c.Gateway.OpenAISharedPrefixRoutingPercent > 100 {
+		return fmt.Errorf("gateway.openai_shared_prefix_routing_percent must be within [0,100]")
 	}
 	if c.Gateway.ImageConcurrency.MaxConcurrentRequests < 0 {
 		return fmt.Errorf("gateway.image_concurrency.max_concurrent_requests must be non-negative")
