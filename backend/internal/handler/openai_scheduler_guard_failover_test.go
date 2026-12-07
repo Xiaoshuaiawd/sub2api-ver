@@ -38,6 +38,7 @@ type schedulerGuardFailoverCache struct {
 	recovering      []int64
 	busyProbes      []int64
 	activeSlots     map[int64]int
+	slotRaceAccount int64
 }
 
 func (cache schedulerGuardFailoverCache) OpenAISchedulerGuardAccounts(context.Context) ([]int64, []int64, error) {
@@ -71,6 +72,10 @@ func (schedulerGuardFailoverCache) ReleaseOpenAISchedulerGuardProbe(context.Cont
 }
 
 func (cache schedulerGuardFailoverCache) AcquireAccountSlot(_ context.Context, id int64, limit int, _ string) (bool, error) {
+	if id == cache.slotRaceAccount {
+		// Another request acquired the account after the load snapshot.
+		return 1 < limit, nil
+	}
 	return cache.activeSlots[id] < limit, nil
 }
 
@@ -157,49 +162,86 @@ func enableSchedulerGuardForFailoverTest(t *testing.T, handler *OpenAIGatewayHan
 	require.True(t, handler.gatewayService.OpenAISchedulerGuardEnabled())
 }
 
-func TestOpenAISchedulerGuardReturnsOverloadAndTemporarilySkipsWarmAccount(t *testing.T) {
+func TestOpenAISchedulerGuardRetriesOverloadAnd429OnHealthyIdleAccount(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	for _, tc := range []struct {
 		name     string
 		failure  *http.Response
 		cooldown time.Duration
+		slotRace bool
+		want     int64
 	}{
-		{"HTTP", capacityShedHTTPOverloadResponse("10"), 30 * time.Second},
-		{"SSE", capacityShedSSEOverloadResponse("90"), 90 * time.Second},
+		{"HTTP", capacityShedHTTPOverloadResponse("10"), 30 * time.Second, false, 5},
+		{"SSE", capacityShedSSEOverloadResponse("90"), 90 * time.Second, false, 5},
+		{"429", schedulerGuardTemporaryHTTPError(http.StatusTooManyRequests, `{"error":{"type":"rate_limit_error","message":"Rate limit exceeded"}}`), 5 * time.Second, false, 5},
+		{"slot race", capacityShedHTTPOverloadResponse("10"), 30 * time.Second, true, 6},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			upstream := newAstraProCapturedUpstream(tc.failure, astra200(), astra200())
 			sticky := &schedulerGuardStickyTestCache{stickyWritebackCache: stickyWritebackCache{accountID: 1}}
-			cache := &schedulerGuardFailoverCache{}
+			cache := &schedulerGuardFailoverCache{activeSlots: map[int64]int{3: 1}}
+			if tc.slotRace {
+				cache.slotRaceAccount = 5
+			}
 			cache.observeCooldown = func(id int64, cooldown time.Duration) {
 				require.Equal(t, int64(1), id)
-				require.Equal(t, tc.cooldown, cooldown)
+				if tc.name == "429" {
+					require.Positive(t, cooldown)
+				} else {
+					require.Equal(t, tc.cooldown, cooldown)
+				}
 				cache.cooling = append(cache.cooling, id)
 			}
-			handler := newOpenAIResponsesFailoverTestHandlerWithCache(t, upstream, cache, sticky)
+			candidate := func(id int64, priority int) service.Account {
+				return service.Account{ID: id, Priority: priority, Concurrency: 8, Type: service.AccountTypeOAuth,
+					Platform: service.PlatformOpenAI, Status: service.StatusActive, Schedulable: true,
+					Credentials: map[string]any{"access_token": "test-token"}}
+			}
+			busy, failing, preferred, lowerPriority := candidate(3, -100), candidate(4, -50), candidate(5, -20), candidate(6, 90)
+			handler := newOpenAIResponsesFailoverTestHandlerWithCache(t, upstream, cache, sticky, busy, failing, preferred, lowerPriority)
 			enableSchedulerGuardForFailoverTest(t, handler)
+			handler.cfg.Gateway.OpenAIWS.SchedulerScoreWeights.Priority = 10
+			fast, slow := 100, 850
+			for range 5 {
+				handler.gatewayService.ReportOpenAIAccountScheduleResult(&preferred, "gpt-5.4", true, &fast)
+				handler.gatewayService.ReportOpenAIAccountScheduleResult(&lowerPriority, "gpt-5.4", true, &slow)
+				handler.gatewayService.ReportOpenAIAccountScheduleResult(&failing, "gpt-5.4", false, nil)
+				handler.gatewayService.ReportOpenAIAccountScheduleResult(&busy, "gpt-5.4", true, &fast)
+			}
 			const body = `{"model":"gpt-5.4","input":"hello","store":false,"prompt_cache_key":"warm-cache"}`
-			for _, status := range []int{http.StatusServiceUnavailable, http.StatusOK, http.StatusOK} {
+			for range 2 {
 				c, rec := newAstraProFailoverContext(t, body)
 				sticky.key = "openai:" + handler.gatewayService.GenerateSessionHash(c, []byte(body))
 				handler.Responses(c)
-				require.Equal(t, status, rec.Code)
+				require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
 				require.Equal(t, int64(1), sticky.accountID)
-				if status == http.StatusServiceUnavailable {
-					require.Equal(t, "Our servers are currently overloaded. Please try again later.", gjson.GetBytes(rec.Body.Bytes(), "error.message").String())
-					_, ids, _ := upstream.snapshot()
-					require.Equal(t, []int64{1}, ids)
-					require.Equal(t, []int64{1}, cache.cooling)
-				} else {
-					cache.cooling = nil
-				}
+				cache.cooling = nil
 			}
 			_, ids, bodies := upstream.snapshot()
-			require.Equal(t, []int64{1, 2, 1}, ids)
+			require.Equal(t, []int64{1, tc.want, 1}, ids)
 			require.NotEmpty(t, gjson.GetBytes(bodies[0], "prompt_cache_key").String())
 			require.JSONEq(t, string(bodies[0]), string(bodies[2]))
 		})
 	}
+}
+
+func TestOpenAISchedulerGuardReturnsUpstreamFailureWhenNoIdleAccount(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	upstream := newAstraProCapturedUpstream(capacityShedHTTPOverloadResponse("10"), astra200())
+	sticky := &schedulerGuardStickyTestCache{stickyWritebackCache: stickyWritebackCache{accountID: 1}}
+	cache := &schedulerGuardFailoverCache{activeSlots: map[int64]int{2: 1}}
+	handler := newOpenAIResponsesFailoverTestHandlerWithCache(t, upstream, cache, sticky)
+	enableSchedulerGuardForFailoverTest(t, handler)
+	c, rec := newAstraProFailoverContext(t, astraProRequestBody)
+	sticky.key = "openai:" + handler.gatewayService.GenerateSessionHash(c, []byte(astraProRequestBody))
+
+	handler.Responses(c)
+
+	require.Equal(t, http.StatusServiceUnavailable, rec.Code)
+	require.Equal(t, "Our servers are currently overloaded. Please try again later.", gjson.GetBytes(rec.Body.Bytes(), "error.message").String())
+	_, ids, _ := upstream.snapshot()
+	require.Equal(t, []int64{1}, ids)
+	require.EqualValues(t, 1, sticky.accountID)
 }
 
 func TestOpenAISchedulerGuardSchedulesExpiredAccountWithHealthyCandidates(t *testing.T) {
@@ -277,6 +319,7 @@ func TestOpenAISchedulerGuardSkipsOAuth429AccountOnNextRequest(t *testing.T) {
 	cache.observeCooldown = func(id int64, cooldown time.Duration) {
 		require.Equal(t, 12*time.Second, cooldown)
 		cache.cooling = append(cache.cooling, id)
+		cache.activeSlots = make(map[int64]int)
 	}
 	handler := newOpenAIResponsesFailoverTestHandler(t, upstream, cache)
 	enableSchedulerGuardForFailoverTest(t, handler)
@@ -363,7 +406,7 @@ func TestOpenAISchedulerGuardWritesStickyAccountAfterSuccess(t *testing.T) {
 					}
 				},
 			}
-			cooldown := &schedulerGuardFailoverCache{cooling: tc.cooling}
+			cooldown := &schedulerGuardFailoverCache{cooling: tc.cooling, activeSlots: make(map[int64]int)}
 			handler := newOpenAIResponsesFailoverTestHandlerWithCache(t, upstream, cooldown, sticky)
 			enableSchedulerGuardForFailoverTest(t, handler)
 			c, rec := newAstraProFailoverContext(t, astraProRequestBody)
@@ -709,8 +752,8 @@ data: {"type":"response.completed","sequence_number":8,"response":{"id":"resp_b"
 		accounts []int64
 		winner   bool
 	}{
-		{"HTTP overload", func() *http.Response { return capacityShedHTTPOverloadResponse("10") }, success, []int64{1}, false},
-		{"SSE overload before real text", func() *http.Response { return capacityShedSSEOverloadResponse("1") }, success, []int64{1}, false},
+		{"HTTP overload", func() *http.Response { return capacityShedHTTPOverloadResponse("10") }, success, []int64{1, 2}, true},
+		{"SSE overload before real text", func() *http.Response { return capacityShedSSEOverloadResponse("1") }, success, []int64{1, 2}, true},
 		{"SSE temporary failure before real text", schedulerGuardTemporarySSEFailure, successAtEOF, []int64{1, 2}, true},
 		{"overload after switching from a temporary failure", schedulerGuardTemporarySSEFailure, func() *http.Response { return capacityShedHTTPOverloadResponse("1000") }, []int64{1, 2}, false},
 		{"SSE overload after real text", func() *http.Response {
@@ -735,22 +778,23 @@ data: {"type":"response.completed","sequence_number":8,"response":{"id":"resp_b"
 				recordGatewayStreamHeartbeat(c, written)
 				c.Writer.Flush()
 			}
-			upstream := schedulerGuardObservedUpstream{
-				astraProCapturedUpstream: newAstraProCapturedUpstream(tc.first(), tc.second()),
-				beforeAttempt: func(*http.Request, int64) {
-					require.True(t, rec.Flushed)
-					require.Equal(t, 1, strings.Count(rec.Body.String(), `"delta":" "`))
-					require.NotContains(t, rec.Body.String(), "overloaded")
-				},
-			}
 			var firstSelection time.Time
-			cache := schedulerGuardFailoverCache{beforeSelection: func() {
+			cache := &schedulerGuardFailoverCache{beforeSelection: func() {
 				if firstSelection.IsZero() {
 					firstSelection = time.Now()
 				}
 				require.True(t, rec.Flushed, "the first frame must not wait for account selection")
 				require.Equal(t, 1, strings.Count(rec.Body.String(), `"delta":" "`))
 			}}
+			upstream := schedulerGuardObservedUpstream{
+				astraProCapturedUpstream: newAstraProCapturedUpstream(tc.first(), tc.second()),
+				beforeAttempt: func(*http.Request, int64) {
+					cache.activeSlots = make(map[int64]int)
+					require.True(t, rec.Flushed)
+					require.Equal(t, 1, strings.Count(rec.Body.String(), `"delta":" "`))
+					require.NotContains(t, rec.Body.String(), "overloaded")
+				},
+			}
 			handler := newOpenAIResponsesFailoverTestHandler(t, upstream, cache)
 			handler.cfg.Gateway.OpenAIResponsesSpacePrelude = true
 			enableSchedulerGuardForFailoverTest(t, handler)
@@ -848,9 +892,11 @@ data: {"type":"response.completed","sequence_number":8,"response":{"id":"resp_b"
 			c.Request.Header.Set("session_id", "codex-session")
 			var sentStates []string
 			var start time.Time
+			cache := &schedulerGuardFailoverCache{}
 			upstream := schedulerGuardObservedUpstream{
 				astraProCapturedUpstream: newAstraProCapturedUpstream(failed, winner, schedulerGuardTemporaryHTTPError(http.StatusServiceUnavailable, `{"error":{"message":"Upstream service temporarily unavailable"}}`), success()),
 				beforeAttempt: func(req *http.Request, _ int64) {
+					cache.activeSlots = make(map[int64]int)
 					if len(sentStates) == 0 {
 						require.True(t, rec.Flushed)
 						require.Contains(t, rec.Body.String(), `"delta":" "`)
@@ -870,7 +916,7 @@ data: {"type":"response.completed","sequence_number":8,"response":{"id":"resp_b"
 					})
 				}
 			}
-			handler := newOpenAIResponsesFailoverTestHandler(t, upstream, schedulerGuardFailoverCache{}, additionalAccounts...)
+			handler := newOpenAIResponsesFailoverTestHandler(t, upstream, cache, additionalAccounts...)
 			handler.cfg.Gateway.OpenAIResponsesSpacePrelude = true
 			enableSchedulerGuardForFailoverTest(t, handler)
 			start = time.Now()
@@ -903,6 +949,8 @@ data: {"type":"response.completed","sequence_number":8,"response":{"id":"resp_b"
 			followup.Request.Header.Set("User-Agent", "codex_cli_rs/0.100.0")
 			followup.Request.Header.Set("session_id", "codex-session")
 			followup.Request.Header.Set(header, turn)
+			cache.activeSlots = nil
+			handler.concurrencyHelper.concurrencyService.SetAccountLoadBatchCacheTTL(0)
 			handler.Responses(followup)
 
 			_, accounts, sentBodies := upstream.snapshot()

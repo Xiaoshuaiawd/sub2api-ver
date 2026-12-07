@@ -1,6 +1,23 @@
 package service
 
-import "net/http"
+import (
+	"context"
+	"net/http"
+)
+
+type openAIIdleFailoverKey struct{}
+
+// WithOpenAIIdleFailover asks the guarded scheduler to select an immediately
+// available idle account on the next attempt.
+func WithOpenAIIdleFailover(ctx context.Context, failure *UpstreamFailoverError) context.Context {
+	if failure == nil || !failure.ShouldRetryNextAccount() || failure.IsCredentialFailure() {
+		return ctx
+	}
+	if failure.StatusCode == http.StatusTooManyRequests || failure.IsOpenAICapacityShed() {
+		return context.WithValue(ctx, openAIIdleFailoverKey{}, true)
+	}
+	return ctx
+}
 
 // OpenAISchedulerGuardForAccount reports whether the guard applies to the
 // selected upstream account, including in groups with mixed providers.

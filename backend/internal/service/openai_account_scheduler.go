@@ -95,6 +95,7 @@ type OpenAIAccountScheduleRequest struct {
 	// and compact_model_mapping; native remote compaction v2 leaves it false.
 	RequireCompact bool
 	ExcludedIDs    map[int64]struct{}
+	idleFailover   bool
 }
 
 type OpenAIAccountScheduleDecision struct {
@@ -273,23 +274,28 @@ func (s *openAIAccountRuntimeStats) report(accountID int64, success bool, firstT
 }
 
 func (s *openAIAccountRuntimeStats) snapshot(accountID int64) (errorRate float64, ttft float64, hasTTFT bool) {
+	errorRate, ttft, hasTTFT, _ = s.snapshotWithObservation(accountID)
+	return
+}
+
+func (s *openAIAccountRuntimeStats) snapshotWithObservation(accountID int64) (errorRate float64, ttft float64, hasTTFT, observed bool) {
 	if s == nil || accountID <= 0 {
-		return 0, 0, false
+		return 0, 0, false, false
 	}
 	value, ok := s.accounts.Load(accountID)
 	if !ok {
-		return 0, 0, false
+		return 0, 0, false, false
 	}
 	stat, _ := value.(*openAIAccountRuntimeStat)
 	if stat == nil {
-		return 0, 0, false
+		return 0, 0, false, false
 	}
 	errorRate = clamp01(math.Float64frombits(stat.errorRateEWMABits.Load()))
 	ttftValue := math.Float64frombits(stat.ttftEWMABits.Load())
 	if math.IsNaN(ttftValue) {
-		return errorRate, 0, false
+		return errorRate, 0, false, true
 	}
-	return errorRate, ttftValue, true
+	return errorRate, ttftValue, true, true
 }
 
 func (s *openAIAccountRuntimeStats) size() int {
@@ -398,8 +404,19 @@ func (s *defaultOpenAIAccountScheduler) Select(
 		s.metrics.recordSelect(decision)
 	}()
 
+	guarded := req.Platform == PlatformOpenAI && s.service.OpenAISchedulerGuardEnabled()
+	preferIdle, _ := ctx.Value(openAIIdleFailoverKey{}).(bool)
+	req.idleFailover = guarded && preferIdle
 	previousResponseID := strings.TrimSpace(req.PreviousResponseID)
-	if previousResponseID != "" && NormalizeOpenAICompatiblePlatform(req.Platform) == PlatformOpenAI &&
+	if req.idleFailover {
+		if previousResponseID != "" && !req.PreviousResponseCanMove {
+			return nil, decision, ErrNoAvailableAccounts
+		}
+		req.PreserveStickyBinding = true
+		req.StickyAccountID = 0
+		req.StickyPreviousAccountID = 0
+	}
+	if !req.idleFailover && previousResponseID != "" && NormalizeOpenAICompatiblePlatform(req.Platform) == PlatformOpenAI &&
 		(!req.StickyWeighted || !req.PreviousResponseCanMove) {
 		selection, err := s.service.selectAccountByPreviousResponseIDForCapability(
 			ctx,
@@ -440,7 +457,7 @@ func (s *defaultOpenAIAccountScheduler) Select(
 		}
 	}
 
-	if req.GuardianParentAccountID > 0 {
+	if req.GuardianParentAccountID > 0 && !req.idleFailover {
 		parentReq := req
 		parentReq.StickyAccountID = req.GuardianParentAccountID
 		parentReq.PreserveStickyBinding = true
@@ -457,9 +474,8 @@ func (s *defaultOpenAIAccountScheduler) Select(
 		}
 	}
 
-	guarded := req.Platform == PlatformOpenAI && s.service.OpenAISchedulerGuardEnabled()
-	guardedStickySpillover := false
-	if !req.StickyWeighted || guarded {
+	guardedStickySpillover := req.idleFailover
+	if !req.idleFailover && (!req.StickyWeighted || guarded) {
 		selection, escapedSticky, err := s.selectBySessionHash(ctx, req)
 		if err != nil {
 			return nil, decision, err
@@ -894,7 +910,11 @@ func (s *defaultOpenAIAccountScheduler) buildOpenAIAccountLoadPlan(
 		}
 		errorRate, ttft, hasTTFT := 0.0, 0.0, false
 		if s.stats != nil {
-			errorRate, ttft, hasTTFT = s.stats.snapshot(account.ID)
+			var observed bool
+			errorRate, ttft, hasTTFT, observed = s.stats.snapshotWithObservation(account.ID)
+			if req.idleFailover && !observed {
+				errorRate = 0.5
+			}
 		}
 		allCandidates = append(allCandidates, openAIAccountCandidateScore{
 			account:   account,
@@ -1083,6 +1103,9 @@ func (s *defaultOpenAIAccountScheduler) buildOpenAISelectionOrder(
 		if len(pool) == 0 || plan.topK <= 0 {
 			return nil
 		}
+		if req.idleFailover {
+			return rankOpenAIIdleFailoverAccounts(pool)
+		}
 		if plan.guardedRandomSelection {
 			return buildOpenAIGuardedSelectionOrder(req, pool)
 		}
@@ -1153,6 +1176,33 @@ func (s *defaultOpenAIAccountScheduler) buildOpenAISelectionOrder(
 	}
 
 	return buildSelectionOrder(plan.candidates)
+}
+
+func rankOpenAIIdleFailoverAccounts(pool []openAIAccountCandidateScore) []openAIAccountCandidateScore {
+	idle := make([]openAIAccountCandidateScore, 0, len(pool))
+	for _, candidate := range pool {
+		// Accounts with unlimited concurrency do not track regular slots.
+		if candidate.account.Concurrency > 0 && candidate.loadKnown && candidate.loadInfo.CurrentConcurrency == 0 {
+			idle = append(idle, candidate)
+		}
+	}
+	sort.Slice(idle, func(i, j int) bool {
+		left, right := idle[i], idle[j]
+		if left.errorRate != right.errorRate {
+			return left.errorRate < right.errorRate
+		}
+		if left.score != right.score {
+			return left.score > right.score
+		}
+		if left.hasTTFT != right.hasTTFT {
+			return left.hasTTFT
+		}
+		if left.hasTTFT && left.ttft != right.ttft {
+			return left.ttft < right.ttft
+		}
+		return isOpenAIAccountCandidateBetter(left, right)
+	})
+	return idle
 }
 
 func buildOpenAIGuardedSelectionOrder(req OpenAIAccountScheduleRequest, pool []openAIAccountCandidateScore) []openAIAccountCandidateScore {
@@ -1279,6 +1329,13 @@ func (s *defaultOpenAIAccountScheduler) tryAcquireOpenAISelectionOrderWithBudget
 			continue
 		}
 		limit := candidate.account.Concurrency
+		if req.idleFailover {
+			if !candidate.loadKnown || candidate.loadInfo.CurrentConcurrency != 0 {
+				continue
+			}
+			// Redis checks and claims the empty account atomically.
+			limit = 1
+		}
 		if candidate.loadKnown && limit > 0 && candidate.loadInfo.CurrentConcurrency >= limit {
 			continue
 		}
@@ -1313,8 +1370,12 @@ func (s *defaultOpenAIAccountScheduler) tryAcquireOpenAISelectionOrderWithBudget
 			release(result)
 			continue
 		}
+		if req.idleFailover && fresh.Concurrency <= 0 {
+			release(result)
+			continue
+		}
 
-		if freshLimit := fresh.Concurrency; freshLimit != limit {
+		if freshLimit := fresh.Concurrency; freshLimit != limit && !req.idleFailover {
 			release(result)
 			result, attempted, acquireErr = s.tryAcquireOpenAIAccountSlot(ctx, fresh.ID, freshLimit, budget)
 			if !attempted {
@@ -1605,7 +1666,18 @@ func (s *defaultOpenAIAccountScheduler) selectByLoadBalance(
 	}
 
 	loadMap := map[int64]*AccountLoadInfo{}
-	if s.service.concurrencyService != nil {
+	if req.idleFailover {
+		if s.service.concurrencyService == nil {
+			return nil, len(filtered), 0, 0, ErrNoAvailableAccounts
+		}
+		loadMap, err = s.service.concurrencyService.GetAccountsLoadBatchFresh(ctx, buildOpenAIAccountLoadRequest(filtered))
+		if err != nil {
+			return nil, len(filtered), 0, 0, err
+		}
+		if err := ctx.Err(); err != nil {
+			return nil, len(filtered), 0, 0, err
+		}
+	} else if s.service.concurrencyService != nil {
 		if guarded && len(filtered) >= 2*openAIGuardedLoadBatchSize && req.canProbeAccountLoadBatches(ctx) {
 			result, loadSkew, probeErr := s.tryGuardedAccountLoadBatches(ctx, req, filtered, budget)
 			if result != nil || probeErr != nil {
@@ -1724,7 +1796,7 @@ func (s *defaultOpenAIAccountScheduler) trySelectByLoadBalancePool(
 		return attempt
 	}
 
-	if s.service.concurrencyService != nil && !budget.acquireExhausted() {
+	if !req.idleFailover && s.service.concurrencyService != nil && !budget.acquireExhausted() {
 		loadReq := buildOpenAIAccountLoadRequest(filtered)
 		if freshLoadMap, loadErr := s.service.concurrencyService.GetAccountsLoadBatchFresh(ctx, loadReq); loadErr == nil {
 			freshPlan := s.buildOpenAIAccountLoadPlan(ctx, req, filtered, freshLoadMap)
@@ -1801,6 +1873,9 @@ func (s *defaultOpenAIAccountScheduler) finishLoadBalanceSelectionFallback(
 	topK := attempt.topK
 	loadSkew := attempt.loadSkew
 
+	if req.idleFailover {
+		return nil, candidateCount, topK, loadSkew, noAvailableOpenAISelectionError(req.RequestedModel, attempt.compactBlocked, filterStats.summary("idle_accounts_unavailable"))
+	}
 	if len(attempt.selectionOrder) == 0 {
 		return nil, candidateCount, topK, loadSkew, noAvailableOpenAISelectionError(req.RequestedModel, attempt.compactBlocked, filterStats.summary("selection_order_empty"))
 	}

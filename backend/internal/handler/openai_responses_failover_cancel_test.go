@@ -80,7 +80,15 @@ func newOpenAIResponsesFailoverTestHandlerWithCache(t *testing.T, upstream servi
 			Credentials: map[string]any{"access_token": "token-2"},
 		},
 	}
-	accountRepo := openAIImagesFailoverAccountRepo{accounts: append(accounts, additionalAccounts...)}
+	accounts = append(accounts, additionalAccounts...)
+	if _, guarded := concurrencyCache.(service.OpenAISchedulerGuardCache); guarded {
+		for i := range accounts {
+			if accounts[i].Concurrency == 0 {
+				accounts[i].Concurrency = 3
+			}
+		}
+	}
+	accountRepo := openAIImagesFailoverAccountRepo{accounts: accounts}
 	cfg := &config.Config{RunMode: config.RunModeSimple}
 	concurrencyService := service.NewConcurrencyService(concurrencyCache)
 	gatewayService := service.NewOpenAIGatewayService(

@@ -431,7 +431,7 @@ func (s *OpenAIGatewayService) newOpenAIAccountFailoverErrorWithClassificationHe
 	)
 	if s.OpenAISchedulerGuardForAccount(account) && failoverErr.RequestScopedTransient {
 		failoverErr.RetryableOnSameAccount = false
-		failoverErr.NextAccountAction = NextAccountStop
+		failoverErr.NextAccountAction = NextAccountRetry
 		return failoverErr
 	}
 	if shouldDisable && account != nil && account.Platform == PlatformOpenAI && failoverErr.RequestScopedTransient {
