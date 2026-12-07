@@ -256,6 +256,26 @@ func TestSchedulerCacheSnapshotMemoRepeatReadsFetchTagsAndExpiredLastUsed(t *tes
 	require.NotContains(t, second[1].Credentials, "access_token")
 }
 
+func TestSchedulerCacheSnapshotMemoSkipsLastUsedForUnorderedReads(t *testing.T) {
+	cache, _, recorder := newSchedulerCacheMemoUnit(t, defaultSchedulerSnapshotWriteChunkSize)
+	bucket := memoTestBucket(101)
+	memoPublish(t, cache, bucket, memoTestAccount(1, "a"), memoTestAccount(2, "b"))
+	ctx := context.Background()
+	for range 2 {
+		recorder.reset()
+		accounts, hit, err := cache.GetSnapshotValuesWithoutLastUsed(ctx, bucket)
+		require.NoError(t, err)
+		require.True(t, hit)
+		require.Len(t, accounts, 2)
+		require.Equal(t, "a", accounts[0].Name)
+		require.Zero(t, recorder.countPrefix("mget "+schedulerAccountLastUsedPrefix))
+		accounts[0].Name = "request-local"
+	}
+	recorder.reset()
+	require.Len(t, memoRead(t, cache, bucket), 2)
+	require.Equal(t, 1, recorder.countPrefix("mget "+schedulerAccountLastUsedPrefix))
+}
+
 func TestSchedulerCacheSnapshotMemoLastUsedIsFreshAndCopiesAreIndependent(t *testing.T) {
 	ctx := context.Background()
 	cache, _, recorder := newSchedulerCacheMemoUnit(t, defaultSchedulerSnapshotWriteChunkSize)

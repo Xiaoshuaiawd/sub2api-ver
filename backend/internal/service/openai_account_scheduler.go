@@ -514,6 +514,7 @@ func (s *defaultOpenAIAccountScheduler) selectBySessionHash(
 	}
 
 	accountID := req.StickyAccountID
+	guarded := req.Platform == PlatformOpenAI && s.service.OpenAISchedulerGuardEnabled()
 	clearBinding := func() {
 		if !req.PreserveStickyBinding {
 			_ = s.service.deleteStickySessionAccountID(ctx, req.GroupID, sessionHash)
@@ -522,7 +523,10 @@ func (s *defaultOpenAIAccountScheduler) selectBySessionHash(
 	if accountID <= 0 {
 		var err error
 		accountID, err = s.service.getStickySessionAccountID(ctx, req.GroupID, sessionHash)
-		if err != nil || accountID <= 0 {
+		if err != nil {
+			return nil, guarded && !errors.Is(err, ErrStickySessionNotFound), nil
+		}
+		if accountID <= 0 {
 			return nil, false, nil
 		}
 	}
@@ -536,26 +540,45 @@ func (s *defaultOpenAIAccountScheduler) selectBySessionHash(
 	}
 	ctx = withOpenAIImageSizeStickyAccount(ctx, accountID)
 
-	account, err := s.service.getSchedulableAccount(ctx, accountID)
-	if err != nil || account == nil {
-		clearBinding()
-		return nil, false, nil
-	}
-	if shouldClearStickySession(account, req.RequestedModel) || account.Platform != NormalizeOpenAICompatiblePlatform(req.Platform) || !account.IsOpenAICompatible() || !account.IsSchedulable() {
-		clearBinding()
-		return nil, false, nil
-	}
-	if !s.isAccountRequestCompatible(ctx, account, req) {
-		return nil, false, nil
-	}
-	if !s.isAccountTransportCompatible(account, req.RequiredTransport) {
-		clearBinding()
-		return nil, false, nil
-	}
-	account = s.service.recheckSelectedOpenAIAccountFromDB(ctx, account, req.GroupID, req.Platform, req.RequestedModel, req.RequireCompact, req.RequiredCapability)
-	if account == nil || !s.service.openAIAccountMatchesSchedulingGroup(account, req.GroupID) || !s.isAccountRequestCompatible(ctx, account, req) || !s.isAccountTransportCompatible(account, req.RequiredTransport) {
-		clearBinding()
-		return nil, false, nil
+	var account *Account
+	if guarded {
+		if !s.service.guardedStickyAccountAvailable(ctx, accountID) {
+			return nil, true, nil
+		}
+		var invalidBinding bool
+		account, invalidBinding = s.resolveGuardedStickyAccount(ctx, req, accountID)
+		if invalidBinding {
+			if !req.PreserveStickyBinding {
+				s.service.deleteOpenAIStickyBindingIfMatch(ctx, req.GroupID, sessionHash, accountID)
+			}
+			return nil, false, nil
+		}
+		if account == nil {
+			return nil, true, nil
+		}
+	} else {
+		var err error
+		account, err = s.service.getSchedulableAccount(ctx, accountID)
+		if err != nil || account == nil {
+			clearBinding()
+			return nil, false, nil
+		}
+		if shouldClearStickySession(account, req.RequestedModel) || account.Platform != NormalizeOpenAICompatiblePlatform(req.Platform) || !account.IsOpenAICompatible() || !account.IsSchedulable() {
+			clearBinding()
+			return nil, false, nil
+		}
+		if !s.isAccountRequestCompatible(ctx, account, req) {
+			return nil, false, nil
+		}
+		if !s.isAccountTransportCompatible(account, req.RequiredTransport) {
+			clearBinding()
+			return nil, false, nil
+		}
+		account = s.service.recheckSelectedOpenAIAccountFromDB(ctx, account, req.GroupID, req.Platform, req.RequestedModel, req.RequireCompact, req.RequiredCapability)
+		if account == nil || !s.service.openAIAccountMatchesSchedulingGroup(account, req.GroupID) || !s.isAccountRequestCompatible(ctx, account, req) || !s.isAccountTransportCompatible(account, req.RequiredTransport) {
+			clearBinding()
+			return nil, false, nil
+		}
 	}
 	// Free-tier soft gate: sticky session must not pin an over-quota free OAuth account.
 	// Admin QueryQuota / import probes do not use this path.
@@ -1498,7 +1521,16 @@ func (s *defaultOpenAIAccountScheduler) selectByLoadBalance(
 	req OpenAIAccountScheduleRequest,
 ) (*AccountSelectionResult, int, int, float64, error) {
 	budget := newOpenAISelectionProbeBudget()
-	accounts, err := s.service.listSchedulableAccounts(ctx, req.GroupID, req.Platform)
+	guarded := req.Platform == PlatformOpenAI && s.service.OpenAISchedulerGuardEnabled()
+	if guarded {
+		excluded, err := s.service.openAISchedulerGuardExclusions(ctx, req.ExcludedIDs)
+		if err != nil {
+			return nil, 0, 0, 0, err
+		}
+		req.ExcludedIDs = excluded
+	}
+	skipLastUsed := guarded && req.canProbeAccountLoadBatches(ctx)
+	accounts, err := s.service.listOpenAISchedulingAccounts(ctx, req.GroupID, req.Platform, skipLastUsed)
 	if err != nil {
 		return nil, 0, 0, 0, err
 	}
@@ -1573,7 +1605,6 @@ func (s *defaultOpenAIAccountScheduler) selectByLoadBalance(
 	}
 
 	loadMap := map[int64]*AccountLoadInfo{}
-	guarded := req.Platform == PlatformOpenAI && s.service.OpenAISchedulerGuardEnabled()
 	if s.service.concurrencyService != nil {
 		if guarded && len(filtered) >= 2*openAIGuardedLoadBatchSize && req.canProbeAccountLoadBatches(ctx) {
 			result, loadSkew, probeErr := s.tryGuardedAccountLoadBatches(ctx, req, filtered, budget)
@@ -2277,11 +2308,6 @@ func (s *OpenAIGatewayService) selectAccountWithScheduler(
 	previousResponseCanMove bool,
 	useUpstreamTokenCost bool,
 ) (*AccountSelectionResult, OpenAIAccountScheduleDecision, error) {
-	if NormalizeOpenAICompatiblePlatform(platform) == PlatformOpenAI && s.OpenAISchedulerGuardEnabled() {
-		return s.selectWithOpenAISchedulerGuard(ctx, excludedIDs, func(filtered map[int64]struct{}) (*AccountSelectionResult, OpenAIAccountScheduleDecision, error) {
-			return s.selectOpenAIAccountWithProxyFailOpen(ctx, groupID, previousResponseID, sessionHash, requestedModel, filtered, requiredTransport, requiredCapability, requiredImageCapability, requireCompact, platform, previousResponseCanMove, useUpstreamTokenCost)
-		})
-	}
 	return s.selectOpenAIAccountWithProxyFailOpen(ctx, groupID, previousResponseID, sessionHash, requestedModel, excludedIDs, requiredTransport, requiredCapability, requiredImageCapability, requireCompact, platform, previousResponseCanMove, useUpstreamTokenCost)
 }
 

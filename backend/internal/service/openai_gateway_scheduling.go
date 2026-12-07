@@ -1522,9 +1522,13 @@ func (s *OpenAIGatewayService) selectAccountWithLoadAwareness(ctx context.Contex
 }
 
 func (s *OpenAIGatewayService) listSchedulableAccounts(ctx context.Context, groupID *int64, platform string) ([]Account, error) {
+	return s.listOpenAISchedulingAccounts(ctx, groupID, platform, false)
+}
+
+func (s *OpenAIGatewayService) listOpenAISchedulingAccounts(ctx context.Context, groupID *int64, platform string, skipLastUsed bool) ([]Account, error) {
 	platform = NormalizeOpenAICompatiblePlatform(platform)
 	if s.schedulerSnapshot != nil {
-		accounts, _, err := s.schedulerSnapshot.ListSchedulableAccounts(ctx, groupID, platform, false)
+		accounts, _, err := s.schedulerSnapshot.listSchedulableAccounts(ctx, groupID, platform, false, skipLastUsed)
 		if err != nil {
 			return accounts, err
 		}

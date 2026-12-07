@@ -84,6 +84,17 @@ func (c *gatewayCache) DeleteSessionAccountID(ctx context.Context, groupID int64
 	return c.rdb.Del(ctx, key).Err()
 }
 
+var deleteStickySessionIfMatch = redis.NewScript(`
+if redis.call('GET', KEYS[1]) == ARGV[1] then
+  return redis.call('DEL', KEYS[1])
+end
+return 0
+`)
+
+func (c *gatewayCache) DeleteSessionAccountIDIfMatch(ctx context.Context, groupID int64, sessionHash string, accountID int64) error {
+	return deleteStickySessionIfMatch.Run(ctx, c.rdb, []string{buildSessionKey(groupID, sessionHash)}, accountID).Err()
+}
+
 // compareAndBindStickySessionScript writes the served account unless another
 // request rebound the key during the forward. ARGV[1] is the account, ARGV[2]
 // the TTL in milliseconds and ARGV[3..] the accounts this request failed over

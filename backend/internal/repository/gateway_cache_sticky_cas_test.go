@@ -66,3 +66,19 @@ func TestGatewayCacheCompareAndBindSessionAccountID(t *testing.T) {
 		})
 	}
 }
+
+func TestGatewayCacheDeletesOnlyTheExpectedSessionBinding(t *testing.T) {
+	server := miniredis.RunT(t)
+	client := redis.NewClient(&redis.Options{Addr: server.Addr()})
+	t.Cleanup(func() { _ = client.Close() })
+	cache := &gatewayCache{rdb: client}
+	ctx := context.Background()
+	require.NoError(t, cache.SetSessionAccountID(ctx, 1, "warm", 9, time.Minute))
+	require.NoError(t, cache.DeleteSessionAccountIDIfMatch(ctx, 1, "warm", 8))
+	account, err := cache.GetSessionAccountID(ctx, 1, "warm")
+	require.NoError(t, err)
+	require.EqualValues(t, 9, account)
+	require.NoError(t, cache.DeleteSessionAccountIDIfMatch(ctx, 1, "warm", 9))
+	_, err = cache.GetSessionAccountID(ctx, 1, "warm")
+	require.ErrorIs(t, err, service.ErrStickySessionNotFound)
+}

@@ -220,6 +220,10 @@ func (s *SchedulerSnapshotService) Stop() {
 }
 
 func (s *SchedulerSnapshotService) ListSchedulableAccounts(ctx context.Context, groupID *int64, platform string, hasForcePlatform bool) ([]Account, bool, error) {
+	return s.listSchedulableAccounts(ctx, groupID, platform, hasForcePlatform, false)
+}
+
+func (s *SchedulerSnapshotService) listSchedulableAccounts(ctx context.Context, groupID *int64, platform string, hasForcePlatform, skipLastUsed bool) ([]Account, bool, error) {
 	useMixed := (platform == PlatformAnthropic || platform == PlatformGemini) && !hasForcePlatform
 	mode := s.resolveMode(platform, hasForcePlatform)
 	bucket := s.bucketFor(groupID, platform, mode)
@@ -228,7 +232,7 @@ func (s *SchedulerSnapshotService) ListSchedulableAccounts(ctx context.Context, 
 	}
 
 	if s.cache != nil {
-		cached, hit, err := s.readSnapshotAccounts(ctx, bucket)
+		cached, hit, err := s.readSnapshotAccounts(ctx, bucket, skipLastUsed)
 		if ctxErr := ctx.Err(); ctxErr != nil {
 			return nil, useMixed, ctxErr
 		}
@@ -253,7 +257,18 @@ func (s *SchedulerSnapshotService) ListSchedulableAccounts(ctx context.Context, 
 
 // readSnapshotAccounts 读取 bucket 快照，只返回当前可调度的账号；缓存实现能直接返回值切片时直接使用该切片。
 // 快照缓存的是配置的账号池，限流、过载、临时不可调度等限时封禁在每次读取时判定，到期无需写入或 outbox 事件。
-func (s *SchedulerSnapshotService) readSnapshotAccounts(ctx context.Context, bucket SchedulerBucket) ([]Account, bool, error) {
+func (s *SchedulerSnapshotService) readSnapshotAccounts(ctx context.Context, bucket SchedulerBucket, skipLastUsed bool) ([]Account, bool, error) {
+	if skipLastUsed {
+		if reader, ok := s.cache.(interface {
+			GetSnapshotValuesWithoutLastUsed(context.Context, SchedulerBucket) ([]Account, bool, error)
+		}); ok {
+			accounts, hit, err := reader.GetSnapshotValuesWithoutLastUsed(ctx, bucket)
+			if err != nil || !hit {
+				return nil, false, err
+			}
+			return compactSchedulableAccounts(accounts), true, nil
+		}
+	}
 	if reader, ok := s.cache.(schedulerSnapshotValuesReader); ok {
 		accounts, hit, err := reader.GetSnapshotValues(ctx, bucket)
 		if err != nil || !hit {

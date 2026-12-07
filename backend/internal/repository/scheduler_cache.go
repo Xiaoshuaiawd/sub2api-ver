@@ -363,6 +363,20 @@ func (c *schedulerCache) GetSnapshotValues(ctx context.Context, bucket service.S
 	return accounts, true, nil
 }
 
+// GetSnapshotValuesWithoutLastUsed reuses the current snapshot for schedulers
+// whose ordering does not depend on live last-used timestamps.
+func (c *schedulerCache) GetSnapshotValuesWithoutLastUsed(ctx context.Context, bucket service.SchedulerBucket) ([]service.Account, bool, error) {
+	entry, err := c.snapshotEntry(ctx, bucket)
+	if entry == nil || err != nil {
+		return nil, false, err
+	}
+	accounts := make([]service.Account, len(entry.accounts))
+	for i, master := range entry.accounts {
+		accounts[i] = *master
+	}
+	return accounts, true, nil
+}
+
 // snapshotEntry 返回 bucket 当前可用的条目；nil 表示快照未命中。
 func (c *schedulerCache) snapshotEntry(ctx context.Context, bucket service.SchedulerBucket) (*schedulerSnapshotEntry, error) {
 	bucketKey := bucket.String()

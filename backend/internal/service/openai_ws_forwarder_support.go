@@ -553,6 +553,10 @@ func (s *OpenAIGatewayService) resolveAccountByPreviousResponseIDForCapability(
 		}
 	}
 
+	if s.OpenAISchedulerGuardEnabled() && !s.guardedStickyAccountAvailable(ctx, accountID) {
+		return 0, nil, "", nil
+	}
+
 	account, err := s.getSchedulableAccount(ctx, accountID)
 	if err != nil || account == nil || (s.cfg.SimpleModeGroupIsolationEnabled() && !account.matchesSchedulingGroup(groupID)) {
 		_ = store.DeleteResponseAccount(ctx, derefGroupID(groupID), responseID)

@@ -25,6 +25,21 @@ var openAISchedulerGuardAccounts = redis.NewScript(schedulerGuardRedisTime + `
 	return accounts
 `)
 
+var openAISchedulerGuardAccountAvailable = redis.NewScript(schedulerGuardRedisTime + `
+	local deadline = redis.call('ZSCORE', KEYS[1], ARGV[1])
+	if not deadline then return 1 end
+	if tonumber(deadline) > now then return 0 end
+	local owner = redis.call('GET', KEYS[2])
+	if owner and owner ~= ARGV[2] then return 0 end
+	return 1
+`)
+
+func (c *concurrencyCache) OpenAISchedulerGuardAccountAvailable(ctx context.Context, accountID int64, owner string) (bool, error) {
+	keys := []string{openAISchedulerGuardCooldownKey, openAISchedulerGuardLeaseKey(accountID)}
+	available, err := openAISchedulerGuardAccountAvailable.Run(ctx, c.rdb, keys, accountID, owner).Int()
+	return available == 1, err
+}
+
 var admitOpenAISchedulerGuardAccount = redis.NewScript(`redis.replicate_commands()` + schedulerGuardRedisTime + `
 	local deadline = redis.call('ZSCORE', KEYS[1], ARGV[1])
 	if not deadline then return 1 end

@@ -19,11 +19,14 @@ import (
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/ctxkey"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/logger"
 	"github.com/Wei-Shaw/sub2api/internal/service"
 	pluginv1 "github.com/Wei-Shaw/sub2api/pkg/pluginapi/v1"
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/require"
 	"github.com/tidwall/gjson"
+	"go.uber.org/zap"
+	"go.uber.org/zap/zaptest/observer"
 )
 
 type schedulerGuardFailoverCache struct {
@@ -50,6 +53,10 @@ func (cache schedulerGuardFailoverCache) AdmitOpenAISchedulerGuardAccount(_ cont
 
 func (cache schedulerGuardFailoverCache) OpenAISchedulerGuardBusyProbes(context.Context, []int64, string) ([]int64, error) {
 	return cache.busyProbes, nil
+}
+
+func (cache schedulerGuardFailoverCache) OpenAISchedulerGuardAccountAvailable(_ context.Context, id int64, _ string) (bool, error) {
+	return !slices.Contains(cache.cooling, id) && !slices.Contains(cache.busyProbes, id), nil
 }
 
 func (cache schedulerGuardFailoverCache) ObserveOpenAISchedulerGuardOutput(_ context.Context, id int64, _ string, cooldown time.Duration) error {
@@ -551,7 +558,7 @@ func (u schedulerGuardObservedUpstream) Do(req *http.Request, proxy string, acco
 func TestOpenAISchedulerGuardPreservesUpstreamResponsesStream(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	const header = "X-Codex-Turn-State"
-	const body = `{"model":"gpt-5.4","input":"hello","stream":true,"store":false}`
+	const body = `{"model":"gpt-5.4","input":"hello","stream":true,"store":false,"prompt_cache_key":"diagnostic-key"}`
 	const stream = `event: response.created
 data: {"type":"response.created","sequence_number":0,"response":{"id":"resp_upstream","status":"in_progress","output":[]}}
 
@@ -580,11 +587,14 @@ data: {"type":"response.completed","sequence_number":4,"response":{"id":"resp_up
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			c, rec := newAstraProFailoverContext(t, body)
+			core, logs := observer.New(zap.InfoLevel)
+			ctx := context.WithValue(c.Request.Context(), ctxkey.RequestID, "gateway-request")
+			c.Request = c.Request.WithContext(logger.IntoContext(ctx, zap.New(core)))
 			c.Request.Header.Set("User-Agent", "codex_cli_rs/0.100.0")
 			c.Request.Header.Set("session_id", "codex-session")
 			success := &http.Response{
 				StatusCode: http.StatusOK,
-				Header:     http.Header{"Content-Type": {"text/event-stream"}, header: {"upstream-state"}},
+				Header:     http.Header{"Content-Type": {"text/event-stream"}, header: {"upstream-state"}, "X-Request-Id": {"winning-upstream-request"}},
 				Body:       io.NopCloser(strings.NewReader(stream)),
 			}
 			failure := capacityShedHTTPOverloadResponse("10")
@@ -616,8 +626,21 @@ data: {"type":"response.completed","sequence_number":4,"response":{"id":"resp_up
 			enableSchedulerGuardForFailoverTest(t, handler)
 			handler.Responses(c)
 
-			_, selected, _ := upstream.snapshot()
+			_, selected, sentBodies := upstream.snapshot()
 			require.Equal(t, tc.accounts, selected)
+			entries := logs.FilterMessage("openai.prompt_cache_diagnostic").All()
+			require.Len(t, entries, 1)
+			fields := entries[0].ContextMap()
+			require.Equal(t, "gateway-request", fields["request_id"])
+			require.Equal(t, "winning-upstream-request", fields["upstream_request_id"])
+			require.Equal(t, tc.accounts[1], fields["account_id"])
+			require.EqualValues(t, 2, fields["upstream_attempt"])
+			require.EqualValues(t, 1024, fields["upstream_cached_tokens"])
+			key := gjson.GetBytes(sentBodies[1], "prompt_cache_key").String()
+			require.NotEmpty(t, key)
+			sum := sha256.Sum256([]byte(key))
+			require.Equal(t, hex.EncodeToString(sum[:]), fields["prompt_cache_key_sha256"])
+			require.Len(t, fields["prompt_prefix_sha256"], 64)
 			require.Equal(t, http.StatusOK, rec.Code)
 			require.Equal(t, "upstream-state", rec.Result().Header.Get(header))
 			var events []gjson.Result

@@ -2,7 +2,9 @@ package service
 
 import (
 	"context"
+	"errors"
 	"net/http"
+	"slices"
 	"strconv"
 	"testing"
 	"time"
@@ -16,10 +18,16 @@ type schedulerGuard429TestCache struct {
 	accountID int64
 	cooldown  time.Duration
 	cooling   []int64
+	poolReads int
 }
 
 func (c *schedulerGuard429TestCache) OpenAISchedulerGuardAccounts(context.Context) ([]int64, []int64, error) {
+	c.poolReads++
 	return c.cooling, nil, nil
+}
+
+func (c *schedulerGuard429TestCache) OpenAISchedulerGuardAccountAvailable(_ context.Context, id int64, _ string) (bool, error) {
+	return !slices.Contains(c.cooling, id), nil
 }
 
 func (*schedulerGuard429TestCache) OpenAISchedulerGuardBusyProbes(context.Context, []int64, string) ([]int64, error) {
@@ -309,6 +317,7 @@ func TestOpenAISchedulerGuardKeepsStickyBindingAcrossCapacitySpillover(t *testin
 	warm := selectWarm()
 	require.EqualValues(t, 1, warm.Account.ID)
 	require.Empty(t, cache.loadSizes, "a warm sticky hit shouldn't query the pool's load")
+	require.Zero(t, cache.poolReads, "a warm sticky hit shouldn't query the pool's cooldowns")
 	spillover := selectWarm()
 	require.EqualValues(t, 2, spillover.Account.ID)
 	defer spillover.ReleaseFunc()
@@ -318,6 +327,78 @@ func TestOpenAISchedulerGuardKeepsStickyBindingAcrossCapacitySpillover(t *testin
 	resumed := selectWarm()
 	defer resumed.ReleaseFunc()
 	require.EqualValues(t, 1, resumed.Account.ID)
+}
+
+type guardedStickyTestRepo struct {
+	schedulerTestOpenAIAccountRepo
+	readErr error
+}
+
+func (r *guardedStickyTestRepo) GetByID(ctx context.Context, id int64) (*Account, error) {
+	if id == 1 && r.readErr != nil {
+		return nil, r.readErr
+	}
+	return r.schedulerTestOpenAIAccountRepo.GetByID(ctx, id)
+}
+
+type guardedStickyTestCache struct {
+	schedulerTestGatewayCache
+}
+
+func (c *guardedStickyTestCache) DeleteSessionAccountIDIfMatch(ctx context.Context, groupID int64, key string, expected int64) error {
+	if c.sessionBindings[key] == expected {
+		return c.DeleteSessionAccountID(ctx, groupID, key)
+	}
+	return nil
+}
+
+func TestOpenAISchedulerGuardDistinguishesTemporaryAndInvalidStickyAccounts(t *testing.T) {
+	groupID := int64(17)
+	now := time.Now()
+	for _, tc := range []struct {
+		name     string
+		change   func(*Account, *guardedStickyTestRepo)
+		wantKeep bool
+	}{
+		{"read failure", func(_ *Account, repo *guardedStickyTestRepo) { repo.readErr = errors.New("temporary read failure") }, true},
+		{"model rate limit", func(account *Account, _ *guardedStickyTestRepo) {
+			setAccountModelRateLimitSnapshot(account, "gpt-5.1", now.Add(time.Minute), "", now)
+		}, true},
+		{"deleted", func(_ *Account, repo *guardedStickyTestRepo) { repo.readErr = ErrAccountNotFound }, false},
+		{"moved", func(account *Account, _ *guardedStickyTestRepo) { account.GroupIDs = []int64{42} }, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			original := Account{ID: 1, Platform: PlatformOpenAI, Type: AccountTypeOAuth, Status: StatusActive,
+				Schedulable: true, Concurrency: 1, GroupIDs: []int64{groupID}}
+			repo := &guardedStickyTestRepo{schedulerTestOpenAIAccountRepo: schedulerTestOpenAIAccountRepo{accounts: []Account{original}}}
+			tc.change(&repo.accounts[0], repo)
+			const key = "openai:warm"
+			sticky := &guardedStickyTestCache{schedulerTestGatewayCache: schedulerTestGatewayCache{sessionBindings: map[string]int64{key: 1}}}
+			loads := &schedulerGuardSlotTestCache{active: make(map[int64]int)}
+			manager := &PluginManager{}
+			manager.schedulerGuardID.Store(1)
+			svc := &OpenAIGatewayService{accountRepo: repo, cache: sticky, cfg: &config.Config{},
+				pluginManager: manager, concurrencyService: NewConcurrencyService(loads)}
+			scheduler := &defaultOpenAIAccountScheduler{service: svc, stats: newOpenAIAccountRuntimeStats()}
+			req := OpenAIAccountScheduleRequest{GroupID: &groupID, Platform: PlatformOpenAI, SessionHash: "warm", RequestedModel: "gpt-5.1"}
+			result, preserve, err := scheduler.selectBySessionHash(context.Background(), req)
+			require.NoError(t, err)
+			require.Nil(t, result)
+			require.Equal(t, tc.wantKeep, preserve)
+			if tc.wantKeep {
+				require.EqualValues(t, 1, sticky.sessionBindings[key])
+				repo.accounts[0], repo.readErr = original, nil
+				result, _, err = scheduler.selectBySessionHash(context.Background(), req)
+				require.NoError(t, err)
+				require.NotNil(t, result)
+				require.True(t, result.Acquired)
+				require.EqualValues(t, 1, result.Account.ID)
+				result.ReleaseFunc()
+			} else {
+				require.NotContains(t, sticky.sessionBindings, key)
+			}
+		})
+	}
 }
 
 func TestOpenAISchedulerGuardRequestOverloadKeepsStickyAccountHealthy(t *testing.T) {
