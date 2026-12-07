@@ -1256,7 +1256,7 @@ func (s *httpUpstreamService) resolveProtocolMode(profile service.HTTPUpstreamPr
 		return upstreamProtocolModeOpenAIH2
 	}
 	scheme := strings.ToLower(parsedProxy.Scheme)
-	if scheme != "http" && scheme != "https" {
+	if !isOpenAIHTTP2FallbackProxyScheme(scheme) {
 		return upstreamProtocolModeOpenAIH2
 	}
 	if settings.allowProxyFallbackToHTTP1 && s.isOpenAIHTTP2FallbackActive(proxyKey) {
@@ -1287,8 +1287,26 @@ func (s *httpUpstreamService) getOrCreateOpenAIHTTP2FallbackState(proxyKey strin
 	return cached
 }
 
-func isHTTPProxyKey(proxyKey string) bool {
-	return strings.HasPrefix(proxyKey, "http://") || strings.HasPrefix(proxyKey, "https://")
+func isOpenAIHTTP2FallbackProxyScheme(scheme string) bool {
+	switch strings.ToLower(scheme) {
+	case "http", "https", "socks5", "socks5h":
+		return true
+	default:
+		return false
+	}
+}
+
+func isOpenAIHTTP2FallbackProxyKey(proxyKey string) bool {
+	key := strings.ToLower(strings.TrimSpace(proxyKey))
+	switch {
+	case strings.HasPrefix(key, "http://"),
+		strings.HasPrefix(key, "https://"),
+		strings.HasPrefix(key, "socks5://"),
+		strings.HasPrefix(key, "socks5h://"):
+		return true
+	default:
+		return false
+	}
 }
 
 func isOpenAIHTTP2CompatibilityError(err error) bool {
@@ -1357,7 +1375,7 @@ func (s *httpUpstreamService) recordOpenAIHTTP2Failure(profile service.HTTPUpstr
 	if !settings.enabled || !settings.allowProxyFallbackToHTTP1 {
 		return
 	}
-	if !isHTTPProxyKey(proxyKey) || !isOpenAIHTTP2CompatibilityError(err) {
+	if !isOpenAIHTTP2FallbackProxyKey(proxyKey) || !isOpenAIHTTP2CompatibilityError(err) {
 		return
 	}
 	state := s.getOrCreateOpenAIHTTP2FallbackState(proxyKey)
@@ -1373,7 +1391,7 @@ func (s *httpUpstreamService) recordOpenAIHTTP2Success(profile service.HTTPUpstr
 	if profile != service.HTTPUpstreamProfileOpenAI || protocolMode != upstreamProtocolModeOpenAIH2 {
 		return
 	}
-	if !isHTTPProxyKey(proxyKey) {
+	if !isOpenAIHTTP2FallbackProxyKey(proxyKey) {
 		return
 	}
 	raw, ok := s.openAIHTTP2Fallbacks.Load(proxyKey)
