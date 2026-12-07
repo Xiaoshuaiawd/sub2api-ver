@@ -14,9 +14,10 @@ import (
 )
 
 const (
-	openAISchedulerGuardTTFT         = 15 * time.Second
-	openAISchedulerGuardCooldown     = 10 * time.Minute
-	openAISchedulerGuardRedisTimeout = 500 * time.Millisecond
+	openAISchedulerGuardTTFT          = 20 * time.Second
+	openAISchedulerGuardCooldown      = 10 * time.Minute
+	openAISchedulerGuardOverloadPause = 30 * time.Second
+	openAISchedulerGuardRedisTimeout  = 500 * time.Millisecond
 )
 
 type OpenAISchedulerGuardCache interface {
@@ -188,7 +189,7 @@ func (s *OpenAIGatewayService) ObserveOpenAISchedulerGuardOutput(ctx context.Con
 		return
 	}
 	var cooldown time.Duration
-	if elapsed > openAISchedulerGuardTTFT {
+	if elapsed >= openAISchedulerGuardTTFT {
 		cooldown = openAISchedulerGuardCooldown
 	}
 	if err := s.updateOpenAISchedulerGuardCooldown(ctx, account.ID, cooldown); err != nil {

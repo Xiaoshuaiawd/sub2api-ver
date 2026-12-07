@@ -51,7 +51,7 @@ func buildPackage(out io.Writer, keyID string, key ed25519.PrivateKey) error {
 		"id":             "sub2api.openai-scheduler-guard",
 		"name":           "OpenAI 调度保护",
 		"version":        "0.1.0",
-		"description":    "按真实首字冷却慢账号，遇到上游过载时换号。",
+		"description":    "按真实首字冷却慢账号，直接返回上游过载错误并减少该账号的调用。",
 		"requires": map[string]any{
 			"sub2api": ">=0.2.27 <0.3.0", "recommended_sub2api_version": "0.2.27",
 			"tested_sub2api_versions": []string{"0.2.27"},

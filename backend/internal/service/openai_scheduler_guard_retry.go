@@ -17,6 +17,9 @@ func (s *OpenAIGatewayService) ShouldReplaceOpenAISchedulerStickyAccount(account
 	if failure.IsCredentialFailure() {
 		return true
 	}
+	if failure.Reason == openAIFirstOutputTimeoutReason {
+		return false
+	}
 	switch failure.StatusCode {
 	case http.StatusServiceUnavailable, 529:
 		return false

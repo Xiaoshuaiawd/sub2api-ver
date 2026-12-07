@@ -150,27 +150,49 @@ func enableSchedulerGuardForFailoverTest(t *testing.T, handler *OpenAIGatewayHan
 	require.True(t, handler.gatewayService.OpenAISchedulerGuardEnabled())
 }
 
-func TestOpenAISchedulerGuardSwitchesOverloadedAccountsOnce(t *testing.T) {
+func TestOpenAISchedulerGuardReturnsOverloadAndTemporarilySkipsWarmAccount(t *testing.T) {
 	gin.SetMode(gin.TestMode)
-	upstream := newAstraProCapturedUpstream(
-		capacityShedHTTPOverloadResponse("10"),
-		capacityShedSSEOverloadResponse("1"),
-		astra200(),
-	)
-	third := service.Account{
-		ID: 3, Name: "responses-account-3", Platform: service.PlatformOpenAI,
-		Type: service.AccountTypeOAuth, Status: service.StatusActive, Schedulable: true, Priority: 2,
-		Credentials: map[string]any{"access_token": "token-3"},
+	for _, tc := range []struct {
+		name     string
+		failure  *http.Response
+		cooldown time.Duration
+	}{
+		{"HTTP", capacityShedHTTPOverloadResponse("10"), 30 * time.Second},
+		{"SSE", capacityShedSSEOverloadResponse("90"), 90 * time.Second},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			upstream := newAstraProCapturedUpstream(tc.failure, astra200(), astra200())
+			sticky := &schedulerGuardStickyTestCache{stickyWritebackCache: stickyWritebackCache{accountID: 1}}
+			cache := &schedulerGuardFailoverCache{}
+			cache.observeCooldown = func(id int64, cooldown time.Duration) {
+				require.Equal(t, int64(1), id)
+				require.Equal(t, tc.cooldown, cooldown)
+				cache.cooling = append(cache.cooling, id)
+			}
+			handler := newOpenAIResponsesFailoverTestHandlerWithCache(t, upstream, cache, sticky)
+			enableSchedulerGuardForFailoverTest(t, handler)
+			const body = `{"model":"gpt-5.4","input":"hello","store":false,"prompt_cache_key":"warm-cache"}`
+			for _, status := range []int{http.StatusServiceUnavailable, http.StatusOK, http.StatusOK} {
+				c, rec := newAstraProFailoverContext(t, body)
+				sticky.key = "openai:" + handler.gatewayService.GenerateSessionHash(c, []byte(body))
+				handler.Responses(c)
+				require.Equal(t, status, rec.Code)
+				require.Equal(t, int64(1), sticky.accountID)
+				if status == http.StatusServiceUnavailable {
+					require.Equal(t, "Our servers are currently overloaded. Please try again later.", gjson.GetBytes(rec.Body.Bytes(), "error.message").String())
+					_, ids, _ := upstream.snapshot()
+					require.Equal(t, []int64{1}, ids)
+					require.Equal(t, []int64{1}, cache.cooling)
+				} else {
+					cache.cooling = nil
+				}
+			}
+			_, ids, bodies := upstream.snapshot()
+			require.Equal(t, []int64{1, 2, 1}, ids)
+			require.NotEmpty(t, gjson.GetBytes(bodies[0], "prompt_cache_key").String())
+			require.JSONEq(t, string(bodies[0]), string(bodies[2]))
+		})
 	}
-	handler := newOpenAIResponsesFailoverTestHandler(t, upstream, schedulerGuardFailoverCache{}, third)
-	enableSchedulerGuardForFailoverTest(t, handler)
-	c, rec := newAstraProFailoverContext(t, astraProRequestBody)
-	handler.Responses(c)
-
-	_, accountIDs, _ := upstream.snapshot()
-	require.Equal(t, []int64{1, 2, 3}, accountIDs)
-	require.Equal(t, http.StatusOK, rec.Code)
-	require.Equal(t, "completed", gjson.GetBytes(rec.Body.Bytes(), "status").String())
 }
 
 func TestOpenAISchedulerGuardSchedulesExpiredAccountWithHealthyCandidates(t *testing.T) {
@@ -314,8 +336,7 @@ func TestOpenAISchedulerGuardWritesStickyAccountAfterSuccess(t *testing.T) {
 		bound        int64
 		concurrentID int64
 	}{
-		{"all accounts fail", []*http.Response{capacityShedHTTPOverloadResponse("10"), capacityShedHTTPOverloadResponse("10")}, nil, []int64{1, 2}, 1, 0},
-		{"request-scoped overload preserves an existing binding", []*http.Response{capacityShedHTTPOverloadResponse("10"), astra200(), astra200()}, nil, []int64{1, 2, 1}, 1, 0},
+		{"all accounts fail", []*http.Response{schedulerGuardUpstreamBadGateway(), schedulerGuardUpstreamBadGateway()}, nil, []int64{1, 2}, 1, 0},
 		{"temporary 503 preserves an existing binding", []*http.Response{schedulerGuardTemporaryHTTPError(http.StatusServiceUnavailable, `{"error":{"type":"api_error","message":"Upstream service temporarily unavailable"}}`), astra200(), astra200()}, nil, []int64{1, 2, 1}, 1, 0},
 		{"transient 429 preserves an existing binding", []*http.Response{schedulerGuardTemporaryHTTPError(http.StatusTooManyRequests, `{"error":{"type":"rate_limit_error","message":"Rate limit exceeded"}}`), astra200(), astra200()}, nil, []int64{1, 2, 1}, 1, 0},
 		{"quota 429 moves binding after success", []*http.Response{quotaLimit, astra200(), astra200()}, nil, []int64{1, 2, 2}, 2, 0},
@@ -360,6 +381,17 @@ func TestOpenAISchedulerGuardWritesStickyAccountAfterSuccess(t *testing.T) {
 	}
 }
 
+func schedulerGuardTemporarySSEFailure() *http.Response {
+	return &http.Response{
+		StatusCode: http.StatusOK,
+		Header:     http.Header{"Content-Type": {"text/event-stream"}},
+		Body: io.NopCloser(strings.NewReader(`event: error
+data: {"type":"error","error":{"code":"rate_limit_exceeded","message":"Rate limit exceeded"}}
+
+`)),
+	}
+}
+
 func schedulerGuardUpstreamBadGateway() *http.Response {
 	return schedulerGuardTemporaryHTTPError(http.StatusBadGateway, `{"error":{"type":"server_error","message":"Bad gateway"}}`)
 }
@@ -390,8 +422,6 @@ func TestOpenAISchedulerGuardKeepsSuccessfulFallbackWithProfitControl(t *testing
 	}{
 		{"cooldown preserves the original binding", 0.25, []int64{originalID}, nil, originalID, originalID},
 		{"upstream account failure moves binding after success", 0.25, nil, schedulerGuardUpstreamBadGateway(), fallbackID, fallbackID},
-		{"request-scoped HTTP overload keeps the old binding", 0.25, nil, capacityShedHTTPOverloadResponse("10"), originalID, originalID},
-		{"request-scoped SSE overload keeps the old binding", 0.25, nil, capacityShedSSEOverloadResponse("1"), originalID, originalID},
 		{"profit rejection keeps the old binding", 0.75, nil, nil, originalID, fallbackID},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -544,8 +574,7 @@ data: {"type":"response.completed","sequence_number":4,"response":{"id":"resp_up
 		firstError  string
 		accounts    []int64
 	}{
-		{"native", false, "", []int64{1, 2}},
-		{"passthrough overload", true, "", []int64{3, 4}},
+		{"native generic 503", false, "Upstream service temporarily unavailable", []int64{1, 2}},
 		{"passthrough chained gateway 503", true, profitVetoExhaustedMessage, []int64{3, 4}},
 		{"passthrough generic 503", true, "Upstream service temporarily unavailable", []int64{3, 4}},
 	} {
@@ -657,9 +686,10 @@ data: {"type":"response.completed","sequence_number":8,"response":{"id":"resp_b"
 		accounts []int64
 		winner   bool
 	}{
-		{"HTTP overload", func() *http.Response { return capacityShedHTTPOverloadResponse("10") }, success, []int64{1, 2}, true},
-		{"SSE overload before real text", func() *http.Response { return capacityShedSSEOverloadResponse("1") }, successAtEOF, []int64{1, 2}, true},
-		{"exhausted", func() *http.Response { return capacityShedSSEOverloadResponse("1") }, func() *http.Response { return capacityShedHTTPOverloadResponse("1000") }, []int64{1, 2}, false},
+		{"HTTP overload", func() *http.Response { return capacityShedHTTPOverloadResponse("10") }, success, []int64{1}, false},
+		{"SSE overload before real text", func() *http.Response { return capacityShedSSEOverloadResponse("1") }, success, []int64{1}, false},
+		{"SSE temporary failure before real text", schedulerGuardTemporarySSEFailure, successAtEOF, []int64{1, 2}, true},
+		{"overload after switching from a temporary failure", schedulerGuardTemporarySSEFailure, func() *http.Response { return capacityShedHTTPOverloadResponse("1000") }, []int64{1, 2}, false},
 		{"SSE overload after real text", func() *http.Response {
 			first, _, _ := strings.Cut(winning, "event: response.completed")
 			failure := capacityShedSSEOverloadResponse("1")
@@ -786,7 +816,7 @@ data: {"type":"response.completed","sequence_number":8,"response":{"id":"resp_b"
 			const header = "X-Codex-Turn-State"
 			const firstUserItem = `{"type":"message","role":"user","content":[{"type":"input_text","text":"hello"}]}`
 			const body = `{"model":"gpt-6-luna","input":[` + firstUserItem + `],"prompt_cache_key":"codex-session","stream":true,"store":false,"reasoning":{"effort":"xhigh"}}`
-			failed := capacityShedSSEOverloadResponse("1")
+			failed := schedulerGuardTemporarySSEFailure()
 			failed.Header.Set(header, "abandoned-state")
 			winner := success()
 			winner.Header.Set(header, "winner-state")
@@ -796,7 +826,7 @@ data: {"type":"response.completed","sequence_number":8,"response":{"id":"resp_b"
 			var sentStates []string
 			var start time.Time
 			upstream := schedulerGuardObservedUpstream{
-				astraProCapturedUpstream: newAstraProCapturedUpstream(failed, winner, capacityShedHTTPOverloadResponse("10"), success()),
+				astraProCapturedUpstream: newAstraProCapturedUpstream(failed, winner, schedulerGuardTemporaryHTTPError(http.StatusServiceUnavailable, `{"error":{"message":"Upstream service temporarily unavailable"}}`), success()),
 				beforeAttempt: func(req *http.Request, _ int64) {
 					if len(sentStates) == 0 {
 						require.True(t, rec.Flushed)

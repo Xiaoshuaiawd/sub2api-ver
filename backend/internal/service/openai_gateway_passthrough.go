@@ -775,7 +775,8 @@ func (s *OpenAIGatewayService) shouldFailoverOpenAIPassthroughResponse(account *
 	}
 	// A chained gateway can report temporary unavailability without the
 	// provider's overload code. Let the guarded scheduler try another account.
-	if statusCode == http.StatusServiceUnavailable && s.OpenAISchedulerGuardForAccount(account) {
+	if s.OpenAISchedulerGuardForAccount(account) &&
+		(statusCode == http.StatusServiceUnavailable || isOpenAIRequestScopedCapacityShed("", responseBody)) {
 		return true
 	}
 	if isOpenAIHTTPUpstreamAccessStateError(statusCode, "", responseBody) {

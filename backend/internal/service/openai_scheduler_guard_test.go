@@ -63,6 +63,26 @@ func TestOpenAISchedulerGuardCountsActualOutput(t *testing.T) {
 	require.True(t, openAIChatPayloadHasGuardOutput(`{"choices":[{"delta":{"content":"Hello"}}]}`))
 }
 
+func TestOpenAISchedulerGuardCoolsAtTwentySeconds(t *testing.T) {
+	cache := &schedulerGuard429TestCache{}
+	manager := &PluginManager{}
+	manager.schedulerGuardID.Store(1)
+	svc := &OpenAIGatewayService{concurrencyService: NewConcurrencyService(cache), pluginManager: manager}
+	account := &Account{ID: 7, Platform: PlatformOpenAI, Type: AccountTypeOAuth}
+	ctx := context.Background()
+
+	svc.ObserveOpenAISchedulerGuardOutput(ctx, account, 20*time.Second-time.Millisecond)
+	require.Zero(t, cache.cooldown)
+	svc.ObserveOpenAISchedulerGuardOutput(ctx, account, 20*time.Second)
+	require.Equal(t, account.ID, cache.accountID)
+	require.Equal(t, 10*time.Minute, cache.cooldown)
+
+	cache.cooldown = 0
+	failure := svc.newOpenAIFirstOutputTimeoutError(ctx, nil, account, nil, "", time.Now().Add(-21*time.Second), "gpt-5.4", "", 20*time.Second, "semantic_output", nil)
+	require.Equal(t, 10*time.Minute, cache.cooldown)
+	require.False(t, svc.ShouldReplaceOpenAISchedulerStickyAccount(account, failure))
+}
+
 func TestOpenAISchedulerGuardLooksPastFullTopKInLargePool(t *testing.T) {
 	resetOpenAIAdvancedSchedulerSettingCacheForTest()
 	t.Cleanup(resetOpenAIAdvancedSchedulerSettingCacheForTest)

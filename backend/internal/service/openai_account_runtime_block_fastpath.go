@@ -101,9 +101,19 @@ func (s *OpenAIGatewayService) handleOpenAIAccountUpstreamError(ctx context.Cont
 		scheduleOllamaCloudUsageActivity(s.deferredService, account)
 		scheduleOpenCodeGoUsageActivity(s.deferredService, account)
 	}
-	// Capacity shedding describes this request, not account health. Keep the
-	// account schedulable while the request-local retry budget handles recovery.
+	// Keep capacity shedding out of account health scoring. The scheduler
+	// guard briefly reduces new traffic to the affected account.
 	if account != nil && account.Platform == PlatformOpenAI && isOpenAIRequestScopedCapacityShed("", responseBody) {
+		if s.OpenAISchedulerGuardForAccount(account) && !isOpenAIUpstreamAccessStateError("", responseBody) {
+			retryAfter, _ := parseUpstreamRetryAfterDelay(headers, responseBody)
+			pause := openAISchedulerGuardOverloadPause
+			if retryAfter > pause {
+				pause = min(retryAfter, openAISchedulerGuardCooldown)
+			}
+			if err := s.updateOpenAISchedulerGuardCooldown(context.WithoutCancel(ctx), account.ID, pause); err != nil {
+				slog.WarnContext(ctx, "openai_scheduler_guard_overload_cooldown_failed", "account_id", account.ID, "error", err)
+			}
+		}
 		// An explicit model-scoped rule overrides the default retry policy without
 		// turning a request-level overload into an account-wide health failure.
 		model := firstRequestedModel(canonicalModel)

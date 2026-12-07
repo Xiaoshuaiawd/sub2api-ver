@@ -279,6 +279,9 @@ func (s *OpenAIGatewayService) shouldFailoverOpenAIUpstreamResponse(account *Acc
 	if isOpenAIContextWindowError(upstreamMsg, upstreamBody) {
 		return false
 	}
+	if s.OpenAISchedulerGuardForAccount(account) && isOpenAIRequestScopedCapacityShed(upstreamMsg, upstreamBody) {
+		return true // The handler returns the typed error without replaying the request.
+	}
 	if isOpenAIHTTPUpstreamAccessStateError(statusCode, upstreamMsg, upstreamBody) {
 		return true
 	}
@@ -426,6 +429,11 @@ func (s *OpenAIGatewayService) newOpenAIAccountFailoverErrorWithClassificationHe
 		upstreamMsg,
 		retryableOnSameAccount || oauth429Retry,
 	)
+	if s.OpenAISchedulerGuardForAccount(account) && failoverErr.RequestScopedTransient {
+		failoverErr.RetryableOnSameAccount = false
+		failoverErr.NextAccountAction = NextAccountStop
+		return failoverErr
+	}
 	if shouldDisable && account != nil && account.Platform == PlatformOpenAI && failoverErr.RequestScopedTransient {
 		// A configured model cooldown takes precedence over capacity-shed replay.
 		failoverErr.RetryableOnSameAccount = false
@@ -495,6 +503,9 @@ func openAICapacityShedClientMessage(upstreamMsg string, body []byte) string {
 		if candidate != "" && isOpenAICapacityShedMessage(candidate) {
 			return candidate
 		}
+	}
+	if !gjson.ValidBytes(body) && isOpenAICapacityShedMessage(string(body)) {
+		return sanitizeUpstreamErrorMessage(strings.TrimSpace(string(body)))
 	}
 	return "Upstream service is temporarily overloaded, please retry later"
 }
