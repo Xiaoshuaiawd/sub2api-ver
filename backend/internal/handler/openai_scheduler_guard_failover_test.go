@@ -1034,20 +1034,22 @@ data: {"type":"response.completed","sequence_number":8,"response":{"id":"resp_b"
 		t.Run("Codex early output and continuation/"+route.name, func(t *testing.T) {
 			passthrough, accountIDs := route.passthrough, route.accountIDs
 			const header = "X-Codex-Turn-State"
-			const firstUserItem = `{"type":"message","role":"user","content":[{"type":"input_text","text":"hello"}]}`
-			const body = `{"model":"gpt-6-luna","input":[` + firstUserItem + `],"prompt_cache_key":"codex-session","stream":true,"store":false,"reasoning":{"effort":"xhigh"}}`
+			firstUserItem := `{"type":"message","role":"user","content":[{"type":"input_text","text":"` + strings.Repeat("hello ", 12000) + `"}]}`
+			body := `{"model":"gpt-6-luna","input":[` + firstUserItem + `],"prompt_cache_key":"codex-session","stream":true,"store":false,"reasoning":{"effort":"xhigh"}}`
 			failed := schedulerGuardTemporarySSEFailure()
 			failed.Header.Set(header, "abandoned-state")
 			winner := success()
 			winner.Header.Set(header, "winner-state")
 			c, rec := newAstraProFailoverContext(t, body)
+			core, logs := observer.New(zap.InfoLevel)
+			c.Request = c.Request.WithContext(logger.IntoContext(c.Request.Context(), zap.New(core)))
 			c.Request.Header.Set("User-Agent", "codex_cli_rs/0.100.0")
 			c.Request.Header.Set("session_id", "codex-session")
 			var sentStates []string
 			var start time.Time
 			cache := &schedulerGuardFailoverCache{}
 			upstream := schedulerGuardObservedUpstream{
-				astraProCapturedUpstream: newAstraProCapturedUpstream(failed, winner, schedulerGuardTemporaryHTTPError(http.StatusServiceUnavailable, `{"error":{"message":"Upstream service temporarily unavailable"}}`), success()),
+				astraProCapturedUpstream: newAstraProCapturedUpstream(failed, winner, schedulerGuardTemporaryHTTPError(http.StatusServiceUnavailable, `{"error":{"message":"Upstream service temporarily unavailable"}}`), success(), success()),
 				beforeAttempt: func(req *http.Request, _ int64) {
 					cache.activeSlots = make(map[int64]int)
 					if len(sentStates) == 0 {
@@ -1083,12 +1085,16 @@ data: {"type":"response.completed","sequence_number":8,"response":{"id":"resp_b"
 
 			// Codex saves completed items and replays assistant messages without IDs.
 			var history []json.RawMessage
+			var joinedDeltas strings.Builder
 			for _, line := range strings.Split(rec.Body.String(), "\n") {
 				payload, ok := strings.CutPrefix(line, "data: ")
 				if !ok {
 					continue
 				}
 				event := gjson.Parse(payload)
+				if event.Get("type").String() == "response.output_text.delta" {
+					joinedDeltas.WriteString(event.Get("delta").String())
+				}
 				if event.Get("type").String() == "response.output_item.done" {
 					item := event.Get("item")
 					message, err := json.Marshal(gin.H{"type": item.Get("type").String(), "role": item.Get("role").String(), "content": json.RawMessage(item.Get("content").Raw)})
@@ -1118,6 +1124,28 @@ data: {"type":"response.completed","sequence_number":8,"response":{"id":"resp_b"
 			require.Equal(t, "Hello", next.Get("input.1.content.0.text").String())
 			require.Equal(t, turn, followupRec.Result().Header.Get(header))
 			require.Contains(t, followupRec.Body.String(), "event: response.completed")
+
+			// Other clients persist concatenated deltas. Demonstrate the exact
+			// extra byte surviving to upstream, even when they drop the item ID.
+			require.Equal(t, " Hello", joinedDeltas.String())
+			joined, err := json.Marshal(joinedDeltas.String())
+			require.NoError(t, err)
+			deltaReplayBody := strings.Replace(followupBody, `"text":"Hello"`, `"text":`+string(joined), 1)
+			deltaReplay, deltaRec := newAstraProFailoverContext(t, deltaReplayBody)
+			deltaReplay.Request.Header.Set("User-Agent", "codex_cli_rs/0.100.0")
+			deltaReplay.Request.Header.Set("session_id", "codex-session")
+			handler.cfg.Gateway.OpenAIResponsesSpacePrelude = false
+			handler.Responses(deltaReplay)
+			require.Equal(t, http.StatusOK, deltaRec.Code)
+			_, _, sentBodies = upstream.snapshot()
+			require.Len(t, sentBodies, 5)
+			require.Equal(t, " Hello", gjson.GetBytes(sentBodies[4], "input.1.content.0.text").String())
+			trace := logs.FilterMessage("openai.prompt_cache_trace_prelude_text").All()
+			require.Len(t, trace, 1)
+			completedSum := sha256.Sum256([]byte("Hello"))
+			joinedSum := sha256.Sum256([]byte(joinedDeltas.String()))
+			require.Equal(t, hex.EncodeToString(completedSum[:]), trace[0].ContextMap()["completed_text_sha256"])
+			require.Equal(t, hex.EncodeToString(joinedSum[:]), trace[0].ContextMap()["text_with_prelude_sha256"])
 		})
 	}
 }

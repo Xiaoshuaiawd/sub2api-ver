@@ -74,6 +74,9 @@ func (s *OpenAIGatewayService) StartOpenAIResponsesSpacePrelude(c *gin.Context, 
 		createdAt:      time.Now().Unix(),
 		model:          model,
 	}
+	if openAIPromptCacheTraceEnabled(ctx) {
+		writer.traceCompleted = func(item gjson.Result) { logOpenAIPromptCachePreludeText(ctx, item) }
+	}
 	c.Header("Content-Type", "text/event-stream")
 	c.Header("Cache-Control", "no-cache")
 	c.Header("X-Accel-Buffering", "no")
@@ -112,6 +115,7 @@ type openAIResponsesPreludeWriter struct {
 	firstOutputSeen bool
 	firstItemAdded  []byte
 	mergedItemID    string
+	traceCompleted  func(gjson.Result)
 	terminal        bool
 	writeErr        error
 }
@@ -348,6 +352,12 @@ func (w *openAIResponsesPreludeWriter) writeEvent(eventName string, data []byte)
 	if err == nil {
 		w.sequence++
 		w.terminal = openAIStreamEventTypeIsTerminal(eventName)
+		if w.traceCompleted != nil && w.mergedItemID != "" && (eventName == "response.completed" || eventName == "response.done") {
+			item := gjson.GetBytes(data, "response.output.0")
+			if item.Get("id").String() == w.itemID {
+				w.traceCompleted(item)
+			}
+		}
 	}
 	return err
 }

@@ -191,6 +191,9 @@ func appendOpenAIPromptCacheTraceSnapshot(fields []zap.Field, headers http.Heade
 		input = messages
 	}
 	count, checkpoints := openAIPromptCacheHistoryCheckpoints(input)
+	if replay := openAIPromptCacheAssistantReplay(input); len(replay) > 0 {
+		fields = append(fields, zap.Any("assistant_replay", replay))
+	}
 	return append(fields, zap.Int("history_items", count), zap.Any("history_prefix_sha256", checkpoints))
 }
 

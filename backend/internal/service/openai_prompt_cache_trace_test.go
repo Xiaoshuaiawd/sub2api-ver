@@ -7,6 +7,21 @@ import (
 	"github.com/tidwall/gjson"
 )
 
+func TestOpenAIPromptCachePreludeReplayHashes(t *testing.T) {
+	final := gjson.Parse(`{"id":"msg_gateway","type":"message","role":"assistant","content":[{"type":"output_text","text":" Hello"}]}`)
+	completedHash, appendedHash := openAIPreludeTextHashes(final)
+	require.Equal(t, hashOpenAIPromptCacheTraceValue(" Hello"), completedHash)
+	require.Equal(t, hashOpenAIPromptCacheTraceValue("  Hello"), appendedHash)
+	body := gjson.Parse(`[{"role":"user","content":"  Hello"},{"id":"msg_gateway","role":"assistant","content":[{"type":"output_text","text":"  Hello"}]},{"role":"assistant","content":" Hello"}]`)
+	replay := openAIPromptCacheAssistantReplay(body)
+	require.Len(t, replay, 2)
+	require.Equal(t, hashOpenAIPromptCacheTraceValue("msg_gateway"), replay[0].ItemIDHash)
+	require.Equal(t, appendedHash, replay[0].TextHash)
+	require.Equal(t, completedHash, replay[1].TextHash)
+	require.Empty(t, replay[1].ItemIDHash)
+	require.Empty(t, openAIPromptCacheAssistantReplay(gjson.Parse(`"only user input"`)))
+}
+
 func TestOpenAIPromptCacheTraceHistoryCheckpoints(t *testing.T) {
 	base := gjson.Parse(`[{"role":"user","content":"old"},{"role":"assistant","content":"answer"}]`)
 	appended := gjson.Parse(`[{ "content": "old", "role": "user" },{"role":"assistant","content":"answer"}, {"role":"user","content":"new"}]`)
