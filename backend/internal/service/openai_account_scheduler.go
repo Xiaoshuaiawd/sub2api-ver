@@ -310,7 +310,7 @@ type openAISelectionProbeBudget struct {
 	acquires  int
 	rechecks  int
 	attempted map[int64]struct{}
-	limited   bool
+	limit     int
 }
 
 func newOpenAISelectionProbeBudget() *openAISelectionProbeBudget {
@@ -319,7 +319,7 @@ func newOpenAISelectionProbeBudget() *openAISelectionProbeBudget {
 
 func (b *openAISelectionProbeBudget) enableLimit() {
 	if b != nil {
-		b.limited = true
+		b.limit = openAIAccountSelectionProbeLimit
 	}
 }
 
@@ -327,10 +327,10 @@ func (b *openAISelectionProbeBudget) recordAcquire(accountID int64) bool {
 	if b == nil {
 		return false
 	}
-	if !b.limited {
+	if b.limit == 0 {
 		return true
 	}
-	if b.acquires >= openAIAccountSelectionProbeLimit {
+	if b.acquires >= b.limit {
 		return false
 	}
 	if b.attempted == nil {
@@ -345,10 +345,10 @@ func (b *openAISelectionProbeBudget) recordRecheck() bool {
 	if b == nil {
 		return false
 	}
-	if !b.limited {
+	if b.limit == 0 {
 		return true
 	}
-	if b.rechecks >= openAIAccountSelectionProbeLimit {
+	if b.rechecks >= b.limit {
 		return false
 	}
 	b.rechecks++
@@ -356,7 +356,7 @@ func (b *openAISelectionProbeBudget) recordRecheck() bool {
 }
 
 func (b *openAISelectionProbeBudget) acquireExhausted() bool {
-	return b != nil && b.limited && b.acquires >= openAIAccountSelectionProbeLimit
+	return b != nil && b.limit > 0 && b.acquires >= b.limit
 }
 
 func (b *openAISelectionProbeBudget) wasAttempted(accountID int64) bool {
@@ -1530,7 +1530,6 @@ func (s *defaultOpenAIAccountScheduler) selectByLoadBalance(
 
 	filterStats := openAISelectionFilterStats{pool: len(accounts)}
 	filtered := make([]*Account, 0, len(accounts))
-	loadReq := make([]AccountWithConcurrency, 0, len(accounts))
 	for i := range accounts {
 		account := &accounts[i]
 		if req.ExcludedIDs != nil {
@@ -1568,10 +1567,6 @@ func (s *defaultOpenAIAccountScheduler) selectByLoadBalance(
 			continue
 		}
 		filtered = append(filtered, account)
-		loadReq = append(loadReq, AccountWithConcurrency{
-			ID:             account.ID,
-			MaxConcurrency: account.EffectiveLoadFactor(),
-		})
 	}
 	if len(filtered) == 0 {
 		return nil, 0, 0, 0, noAvailableOpenAISelectionError(req.RequestedModel, false, filterStats.summary(""))
@@ -1580,7 +1575,14 @@ func (s *defaultOpenAIAccountScheduler) selectByLoadBalance(
 	loadMap := map[int64]*AccountLoadInfo{}
 	guarded := req.Platform == PlatformOpenAI && s.service.OpenAISchedulerGuardEnabled()
 	if s.service.concurrencyService != nil {
-		if batchLoad, loadErr := s.service.concurrencyService.GetAccountsLoadBatch(ctx, loadReq); loadErr == nil {
+		if guarded && len(filtered) >= 2*openAIGuardedLoadBatchSize && req.canProbeAccountLoadBatches(ctx) {
+			result, loadSkew, probeErr := s.tryGuardedAccountLoadBatches(ctx, req, filtered, budget)
+			if result != nil || probeErr != nil {
+				topK := min(s.service.openAIWSLBTopKForRequest(ctx), len(filtered))
+				return result, len(filtered), topK, loadSkew, probeErr
+			}
+		}
+		if batchLoad, loadErr := s.service.concurrencyService.GetAccountsLoadBatch(ctx, buildOpenAIAccountLoadRequest(filtered)); loadErr == nil {
 			loadMap = batchLoad
 		}
 	}
@@ -1782,7 +1784,7 @@ func (s *defaultOpenAIAccountScheduler) finishLoadBalanceSelectionFallback(
 	compactBlocked := attempt.compactBlocked
 	// WaitPlan uses the same real slot limit as acquisition.
 	passes := 1
-	if budget != nil && budget.limited {
+	if budget != nil && budget.limit > 0 {
 		passes = 4
 	}
 	for pass := 0; pass < passes; pass++ {
@@ -1792,7 +1794,7 @@ func (s *defaultOpenAIAccountScheduler) finishLoadBalanceSelectionFallback(
 			if candidate.account == nil {
 				continue
 			}
-			if budget != nil && budget.limited {
+			if budget != nil && budget.limit > 0 {
 				limit := candidate.account.Concurrency
 				knownFull := candidate.loadKnown && limit > 0 && candidate.loadInfo.CurrentConcurrency >= limit
 				if budget.wasAttempted(candidate.account.ID) != wantAttempted || knownFull != wantKnownFull {

@@ -132,7 +132,8 @@ func TestOpenAISchedulerGuardLooksPastFullTopKInLargePool(t *testing.T) {
 
 type schedulerGuardSlotTestCache struct {
 	schedulerGuard429TestCache
-	active map[int64]int
+	active    map[int64]int
+	loadSizes []int
 }
 
 func (c *schedulerGuardSlotTestCache) AcquireAccountSlot(_ context.Context, id int64, limit int, _ string) (bool, error) {
@@ -149,6 +150,7 @@ func (c *schedulerGuardSlotTestCache) ReleaseAccountSlot(_ context.Context, id i
 }
 
 func (c *schedulerGuardSlotTestCache) GetAccountsLoadBatch(_ context.Context, accounts []AccountWithConcurrency) (map[int64]*AccountLoadInfo, error) {
+	c.loadSizes = append(c.loadSizes, len(accounts))
 	load := make(map[int64]*AccountLoadInfo, len(accounts))
 	for _, account := range accounts {
 		load[account.ID] = &AccountLoadInfo{AccountID: account.ID, CurrentConcurrency: c.active[account.ID]}
@@ -177,6 +179,7 @@ func TestOpenAISchedulerGuardSpreadsNewSessionsAcrossLargePool(t *testing.T) {
 		pluginManager: manager, concurrencyService: NewConcurrencyService(cache),
 		rateLimitService: newOpenAIAdvancedSchedulerRateLimitService("false"),
 	}
+	svc.concurrencyService.SetAccountLoadBatchCacheTTL(0)
 	ctx := context.Background()
 	selected := make(map[int64]int)
 	for i := 0; i < 600; i++ {
@@ -187,12 +190,54 @@ func TestOpenAISchedulerGuardSpreadsNewSessionsAcrossLargePool(t *testing.T) {
 		selection.ReleaseFunc()
 	}
 	require.GreaterOrEqual(t, len(selected), 480)
+	require.Len(t, cache.loadSizes, 600)
+	for _, size := range cache.loadSizes {
+		require.LessOrEqual(t, size, 32, "an idle pool should be scheduled from a single load batch")
+	}
 	maxSelections := 0
 	for _, count := range selected {
 		maxSelections = max(maxSelections, count)
 	}
 	t.Logf("600 new sessions selected %d of %d accounts, most selected account served %d sessions", len(selected), size, maxSelections)
 	require.LessOrEqual(t, maxSelections, 6)
+}
+
+type schedulerGuardBatchFallbackCache struct {
+	schedulerGuardSlotTestCache
+}
+
+func (c *schedulerGuardBatchFallbackCache) GetAccountsLoadBatch(ctx context.Context, accounts []AccountWithConcurrency) (map[int64]*AccountLoadInfo, error) {
+	loads, err := c.schedulerGuardSlotTestCache.GetAccountsLoadBatch(ctx, accounts)
+	if len(accounts) <= 32 {
+		for _, account := range accounts {
+			loads[account.ID].CurrentConcurrency = account.MaxConcurrency
+		}
+	}
+	return loads, err
+}
+
+func TestOpenAISchedulerGuardFallsBackAfterFourLoadBatches(t *testing.T) {
+	const size = 256
+	groupID := int64(17)
+	accounts := make([]Account, 0, size)
+	for id := int64(1); id <= size; id++ {
+		accounts = append(accounts, Account{ID: id, Platform: PlatformOpenAI, Type: AccountTypeOAuth,
+			Status: StatusActive, Schedulable: true, Concurrency: 1, GroupIDs: []int64{groupID}})
+	}
+	cache := &schedulerGuardBatchFallbackCache{schedulerGuardSlotTestCache: schedulerGuardSlotTestCache{active: make(map[int64]int)}}
+	manager := &PluginManager{}
+	manager.schedulerGuardID.Store(1)
+	svc := &OpenAIGatewayService{
+		accountRepo: schedulerTestOpenAIAccountRepo{accounts: accounts}, cfg: &config.Config{},
+		pluginManager: manager, concurrencyService: NewConcurrencyService(cache),
+	}
+	selection, decision, err := svc.SelectAccountWithScheduler(context.Background(), &groupID, "", "large-pool", "gpt-5.1", nil, OpenAIUpstreamTransportAny, false)
+	require.NoError(t, err)
+	require.NotNil(t, selection)
+	require.True(t, selection.Acquired)
+	defer selection.ReleaseFunc()
+	require.Equal(t, size, decision.CandidateCount)
+	require.Equal(t, []int{32, 32, 32, 32, size}, cache.loadSizes)
 }
 
 func TestOpenAISchedulerGuardUsesConfiguredConcurrency(t *testing.T) {
@@ -263,6 +308,7 @@ func TestOpenAISchedulerGuardKeepsStickyBindingAcrossCapacitySpillover(t *testin
 	}
 	warm := selectWarm()
 	require.EqualValues(t, 1, warm.Account.ID)
+	require.Empty(t, cache.loadSizes, "a warm sticky hit shouldn't query the pool's load")
 	spillover := selectWarm()
 	require.EqualValues(t, 2, spillover.Account.ID)
 	defer spillover.ReleaseFunc()
