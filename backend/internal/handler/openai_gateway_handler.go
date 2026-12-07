@@ -462,9 +462,13 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 	if !bindIntelligenceRouting(c, body, h.gatewayService.IntelligenceRuleSettings()) {
 		return
 	}
+	sessionHashBody := body
+	if strippedBody, strippedCount, changed := service.StripOpenAIResponsesPreludeReplayForRequest(body, c.GetHeader("x-codex-turn-state")); changed {
+		body = strippedBody
+		reqLog.Info("openai.prompt_cache_prelude_replay_stripped", zap.Int("assistant_items", strippedCount))
+	}
 
 	setOpsRequestContext(c, "", false)
-	sessionHashBody := body
 	body, ok = h.normalizeOpenAIResponsesCompactRequest(c, reqLog, body)
 	if !ok {
 		return

@@ -7,6 +7,21 @@ import (
 	"github.com/tidwall/gjson"
 )
 
+func TestStripOpenAIResponsesPreludeReplay(t *testing.T) {
+	body := []byte(`{"model":"gpt-6-luna","input":[{"type":"message","role":"user","content":"hello"},{"type":"message","role":"assistant","content":[{"type":"output_text","text":" Hello"}]},{"role":"assistant","content":"  World"}]}`)
+	token := openAICodexPreludeTokenPrefix + "123e4567-e89b-12d3-a456-426614174000"
+
+	stripped, count, changed := stripOpenAIResponsesPreludeReplay(body, token)
+	require.True(t, changed)
+	require.Equal(t, 2, count)
+	require.JSONEq(t, `{"model":"gpt-6-luna","input":[{"type":"message","role":"user","content":"hello"},{"type":"message","role":"assistant","content":[{"type":"output_text","text":"Hello"}]},{"role":"assistant","content":" World"}]}`, string(stripped))
+
+	unchanged, count, changed := stripOpenAIResponsesPreludeReplay(body, "client-turn-state")
+	require.False(t, changed)
+	require.Zero(t, count)
+	require.Equal(t, string(body), string(unchanged))
+}
+
 func TestOpenAIPromptCachePreludeReplayHashes(t *testing.T) {
 	final := gjson.Parse(`{"id":"msg_gateway","type":"message","role":"assistant","content":[{"type":"output_text","text":" Hello"}]}`)
 	completedHash, appendedHash := openAIPreludeTextHashes(final)
