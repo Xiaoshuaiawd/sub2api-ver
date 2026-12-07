@@ -268,23 +268,30 @@ type schedulerGuardStickyTestCache struct {
 
 func TestOpenAISchedulerGuardResponsesReturnsToWarmAccountAfterSpillover(t *testing.T) {
 	gin.SetMode(gin.TestMode)
+	warmAccount := service.Account{
+		ID: 3, Platform: service.PlatformOpenAI, Type: service.AccountTypeOAuth,
+		Status: service.StatusActive, Schedulable: true, Concurrency: 5,
+		Credentials: map[string]any{"access_token": "warm-token"},
+	}
 	upstream := newAstraProCapturedUpstream(astra200(), astra200())
-	sticky := &schedulerGuardStickyTestCache{stickyWritebackCache: stickyWritebackCache{accountID: 1}}
-	cache := &schedulerGuardFailoverCache{activeSlots: map[int64]int{1: 2}}
-	handler := newOpenAIResponsesFailoverTestHandlerWithCache(t, upstream, cache, sticky)
+	sticky := &schedulerGuardStickyTestCache{stickyWritebackCache: stickyWritebackCache{accountID: warmAccount.ID}}
+	cache := &schedulerGuardFailoverCache{activeSlots: make(map[int64]int)}
+	handler := newOpenAIResponsesFailoverTestHandlerWithCache(t, upstream, cache, sticky, warmAccount)
 	enableSchedulerGuardForFailoverTest(t, handler)
 
-	for _, busySlots := range []int{2, 1} {
-		cache.activeSlots[1] = busySlots
+	for _, busySlots := range []int{warmAccount.Concurrency, warmAccount.Concurrency - 1} {
+		cache.activeSlots[warmAccount.ID] = busySlots
 		c, rec := newAstraProFailoverContext(t, astraProRequestBody)
 		c.Request.Header.Set("session_id", "warm-cache-capacity-spillover")
 		sticky.key = "openai:" + handler.gatewayService.GenerateSessionHash(c, []byte(astraProRequestBody))
 		handler.Responses(c)
 		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
-		require.Equal(t, int64(1), sticky.accountID)
+		require.Equal(t, warmAccount.ID, sticky.accountID)
 	}
 	_, accounts, _ := upstream.snapshot()
-	require.Equal(t, []int64{2, 1}, accounts)
+	require.Len(t, accounts, 2)
+	require.NotEqual(t, warmAccount.ID, accounts[0])
+	require.Equal(t, warmAccount.ID, accounts[1])
 }
 
 func (c *schedulerGuardStickyTestCache) SetSessionAccountID(ctx context.Context, groupID int64, key string, accountID int64, ttl time.Duration) error {

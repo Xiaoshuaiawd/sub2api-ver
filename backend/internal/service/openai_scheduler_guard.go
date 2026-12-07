@@ -17,7 +17,6 @@ const (
 	openAISchedulerGuardTTFT         = 15 * time.Second
 	openAISchedulerGuardCooldown     = 10 * time.Minute
 	openAISchedulerGuardRedisTimeout = 500 * time.Millisecond
-	openAISchedulerGuardMaxSlots     = 2
 )
 
 type OpenAISchedulerGuardCache interface {
@@ -30,17 +29,6 @@ type OpenAISchedulerGuardCache interface {
 
 func (s *OpenAIGatewayService) OpenAISchedulerGuardEnabled() bool {
 	return s != nil && s.pluginManager.OpenAISchedulerGuardEnabled()
-}
-
-// OpenAIAccountConcurrencyLimit is shared by initial selection and later WS turns.
-func (s *OpenAIGatewayService) OpenAIAccountConcurrencyLimit(account *Account) int {
-	if account == nil {
-		return 0
-	}
-	if s.OpenAISchedulerGuardForAccount(account) && (account.Concurrency <= 0 || account.Concurrency > openAISchedulerGuardMaxSlots) {
-		return openAISchedulerGuardMaxSlots
-	}
-	return account.Concurrency
 }
 
 func (s *OpenAIGatewayService) openAISchedulerGuardCache() OpenAISchedulerGuardCache {

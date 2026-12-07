@@ -477,7 +477,7 @@ func (s *OpenAIGatewayService) selectAccountByPreviousResponseIDForCapability(
 		return nil, nil
 	}
 
-	limit := s.OpenAIAccountConcurrencyLimit(account)
+	limit := account.Concurrency
 	result, acquireErr := s.tryAcquireAccountSlot(ctx, accountID, limit)
 	if acquireErr == nil && result.Acquired {
 		logOpenAIWSBindResponseAccountWarn(
