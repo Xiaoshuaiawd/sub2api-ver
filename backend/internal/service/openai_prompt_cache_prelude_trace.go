@@ -53,19 +53,27 @@ func openAIPromptCacheAssistantReplay(input gjson.Result) []openAIPreludeReplayI
 }
 
 func openAIPreludeReplayText(item gjson.Result) string {
+	content := openAIPreludeContentText(item)
+	if len(content.Raw) > openAIPreludeReplayMaxTextBytes {
+		return ""
+	}
+	return content.String()
+}
+
+func openAIPreludeContentText(item gjson.Result) gjson.Result {
 	content := item.Get("content")
 	if content.IsArray() {
 		// The placeholder is merged only into the first text part.
 		partType := content.Get("0.type").String()
 		if partType != "output_text" && partType != "input_text" && partType != "text" {
-			return ""
+			return gjson.Result{}
 		}
 		content = content.Get("0.text")
 	}
-	if content.Type != gjson.String || len(content.Raw) > openAIPreludeReplayMaxTextBytes {
-		return ""
+	if content.Type != gjson.String {
+		return gjson.Result{}
 	}
-	return content.String()
+	return content
 }
 
 func openAIPreludeTextHashes(item gjson.Result) (completedHash, deltaHash string) {

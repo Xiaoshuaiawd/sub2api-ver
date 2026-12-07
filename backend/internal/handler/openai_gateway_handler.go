@@ -463,7 +463,7 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 		return
 	}
 	sessionHashBody := body
-	if strippedBody, strippedCount, changed := service.StripOpenAIResponsesPreludeReplayForRequest(body, c.GetHeader("x-codex-turn-state")); changed {
+	if strippedBody, strippedCount, changed := h.gatewayService.RestoreOpenAIResponsesPreludeReplay(c, body); changed {
 		body = strippedBody
 		reqLog.Info("openai.prompt_cache_prelude_replay_stripped", zap.Int("assistant_items", strippedCount))
 	}

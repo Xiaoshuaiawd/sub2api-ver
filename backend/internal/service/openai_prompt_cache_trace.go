@@ -191,10 +191,35 @@ func appendOpenAIPromptCacheTraceSnapshot(fields []zap.Field, headers http.Heade
 		input = messages
 	}
 	count, checkpoints := openAIPromptCacheHistoryCheckpoints(input)
+	if size, prefixes := openAIPromptCacheFirstUserTextPrefixes(input); size > 0 {
+		fields = append(fields, zap.Int("first_user_text_bytes", size), zap.Any("first_user_text_prefix_sha256", prefixes))
+	}
 	if replay := openAIPromptCacheAssistantReplay(input); len(replay) > 0 {
 		fields = append(fields, zap.Any("assistant_replay", replay))
 	}
 	return append(fields, zap.Int("history_items", count), zap.Any("history_prefix_sha256", checkpoints))
+}
+
+func openAIPromptCacheFirstUserTextPrefixes(input gjson.Result) (int, map[string]string) {
+	text := ""
+	if input.Type == gjson.String {
+		text = input.String()
+	} else if input.IsArray() {
+		input.ForEach(func(_, item gjson.Result) bool {
+			if item.Get("role").String() != "user" {
+				return true
+			}
+			text = openAIPreludeContentText(item).String()
+			return false
+		})
+	}
+	prefixes := make(map[string]string)
+	for _, size := range []int{256, 1024, 4096, 16384, 65536} {
+		if len(text) >= size {
+			prefixes[strconv.Itoa(size)] = hashOpenAIPromptCacheTraceValue(text[:size])
+		}
+	}
+	return len(text), prefixes
 }
 
 func openAIPromptCacheHistoryCheckpoints(history gjson.Result) (int, map[string]string) {

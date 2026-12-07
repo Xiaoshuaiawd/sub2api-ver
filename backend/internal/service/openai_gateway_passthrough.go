@@ -2754,6 +2754,8 @@ func (s *OpenAIGatewayService) handleNonStreamingResponsePassthrough(
 	}
 	if usageParsed {
 		recordOpenAIPromptCacheDiagnostic(c, resp, body)
+	} else {
+		recordOpenAIPreludeOriginalText(c, body)
 	}
 	logOpenAISuccessMissingUsage(ctx, c, account, resp, usage, "json", false)
 
