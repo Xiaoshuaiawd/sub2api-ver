@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"log/slog"
 	"maps"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -100,7 +101,7 @@ func (s *OpenAIGatewayService) guardedStickyAccountUnavailableReason(ctx context
 
 type openAISchedulerStickyWritebackKey struct{}
 
-type openAISchedulerStickyWriteback struct{}
+type openAISchedulerStickyWriteback struct{ apiKeyID int64 }
 
 func openAISchedulerStickyWritebackFromContext(ctx context.Context) *openAISchedulerStickyWriteback {
 	state, _ := ctx.Value(openAISchedulerStickyWritebackKey{}).(*openAISchedulerStickyWriteback)
@@ -109,14 +110,14 @@ func openAISchedulerStickyWritebackFromContext(ctx context.Context) *openAISched
 
 // WithOpenAISchedulerStickyWriteback defers binding a selected account until
 // it has served the Responses request. The existing binding stays readable.
-func (s *OpenAIGatewayService) WithOpenAISchedulerStickyWriteback(ctx context.Context, sessionHash string) context.Context {
+func (s *OpenAIGatewayService) WithOpenAISchedulerStickyWriteback(ctx context.Context, sessionHash string, apiKeyID int64) context.Context {
 	if sessionHash == "" || !s.OpenAISchedulerGuardEnabled() || preserveOpenAIGuardianParentBinding(ctx, sessionHash) {
 		return ctx
 	}
 	if _, ok := s.cache.(GatewayStickySessionCompareCache); !ok {
 		return ctx
 	}
-	return context.WithValue(ctx, openAISchedulerStickyWritebackKey{}, &openAISchedulerStickyWriteback{})
+	return context.WithValue(ctx, openAISchedulerStickyWritebackKey{}, &openAISchedulerStickyWriteback{apiKeyID: apiKeyID})
 }
 
 // CommitOpenAISchedulerStickyAccount binds a successful account for a new
@@ -127,6 +128,12 @@ func (s *OpenAIGatewayService) CommitOpenAISchedulerStickyAccount(ctx context.Co
 	}
 	writeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), openAISchedulerGuardRedisTimeout)
 	defer cancel()
+	binding := selection.openAITemporarySticky
+	if binding.key != "" && !slices.Contains(replaceableAccountIDs, binding.primaryID) {
+		// A temporary success must not become primary when the modern key is
+		// missing or expired and the primary binding only exists as legacy state.
+		return s.commitOpenAITemporaryStickyAccount(writeCtx, groupID, sessionHash, selection)
+	}
 	return s.compareAndBindOpenAIStickySession(writeCtx, groupID, sessionHash, selection.Account.ID, replaceableAccountIDs)
 }
 

@@ -82,3 +82,44 @@ func TestGatewayCacheDeletesOnlyTheExpectedSessionBinding(t *testing.T) {
 	_, err = cache.GetSessionAccountID(ctx, 1, "warm")
 	require.ErrorIs(t, err, service.ErrStickySessionNotFound)
 }
+
+func TestGatewayTemporarySessionKeepsConcurrentRefresh(t *testing.T) {
+	server := miniredis.RunT(t)
+	firstRedis := redis.NewClient(&redis.Options{Addr: server.Addr()})
+	secondRedis := redis.NewClient(&redis.Options{Addr: server.Addr()})
+	t.Cleanup(func() { _ = firstRedis.Close(); _ = secondRedis.Close() })
+	first, ok := NewGatewayCache(firstRedis).(service.GatewayTemporaryStickySessionCache)
+	require.True(t, ok)
+	second := NewGatewayCache(secondRedis).(service.GatewayTemporaryStickySessionCache)
+	ctx := context.Background()
+	const groupID int64 = 7
+	const key = "openai:temporary:session"
+	const ttl = 10 * time.Minute
+
+	bound, err := first.CompareAndBindTemporarySessionAccount(ctx, groupID, key, 10, "", ttl)
+	require.NoError(t, err)
+	require.True(t, bound)
+	account, oldRevision, err := second.GetTemporarySessionAccount(ctx, groupID, key)
+	require.NoError(t, err)
+	require.EqualValues(t, 10, account)
+	_, _, err = second.GetTemporarySessionAccount(ctx, groupID+1, key)
+	require.ErrorIs(t, err, service.ErrStickySessionNotFound)
+
+	bound, err = first.CompareAndBindTemporarySessionAccount(ctx, groupID, key, 10, "", ttl)
+	require.NoError(t, err)
+	require.True(t, bound)
+	bound, err = second.CompareAndBindTemporarySessionAccount(ctx, groupID, key, 20, oldRevision, ttl)
+	require.NoError(t, err)
+	require.False(t, bound)
+	account, currentRevision, err := second.GetTemporarySessionAccount(ctx, groupID, key)
+	require.NoError(t, err)
+	require.EqualValues(t, 10, account)
+	require.NotEqual(t, oldRevision, currentRevision)
+
+	bound, err = second.CompareAndBindTemporarySessionAccount(ctx, groupID, key, 20, currentRevision, ttl)
+	require.NoError(t, err)
+	require.True(t, bound)
+	account, _, err = first.GetTemporarySessionAccount(ctx, groupID, key)
+	require.NoError(t, err)
+	require.EqualValues(t, 20, account)
+}

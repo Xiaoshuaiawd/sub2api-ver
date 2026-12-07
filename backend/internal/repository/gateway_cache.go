@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/service"
+	"github.com/google/uuid"
 	"github.com/redis/go-redis/v9"
 )
 
@@ -139,6 +140,42 @@ func (c *gatewayCache) CompareAndBindSessionAccountID(ctx context.Context, group
 		[]string{buildSessionKey(groupID, sessionHash)},
 		args...,
 	).Int()
+	return n == 1, err
+}
+
+func (c *gatewayCache) GetTemporarySessionAccount(ctx context.Context, groupID int64, key string) (int64, string, error) {
+	value, err := c.rdb.Get(ctx, buildSessionKey(groupID, key)).Result()
+	if errors.Is(err, redis.Nil) {
+		return 0, "", service.ErrStickySessionNotFound
+	}
+	if err != nil {
+		return 0, "", err
+	}
+	account, revision, _ := strings.Cut(value, ":")
+	accountID, err := strconv.ParseInt(account, 10, 64)
+	if err != nil || accountID <= 0 || revision == "" {
+		return 0, "", errors.New("invalid temporary session binding")
+	}
+	return accountID, value, nil
+}
+
+// The stored revision changes on each successful turn, even on the same
+// account. A request that saw a bypassed account may replace only the exact
+// binding it observed before forwarding.
+var compareAndBindTemporarySessionScript = redis.NewScript(`
+local current = redis.call('GET', KEYS[1])
+if current == false or current == ARGV[3] or string.match(current, '^([^:]+):') == ARGV[1] then
+  redis.call('SET', KEYS[1], ARGV[2], 'PX', ARGV[4])
+  return 1
+end
+return 0
+`)
+
+func (c *gatewayCache) CompareAndBindTemporarySessionAccount(ctx context.Context, groupID int64, key string, accountID int64, replaceRevision string, ttl time.Duration) (bool, error) {
+	account := strconv.FormatInt(accountID, 10)
+	updated := account + ":" + uuid.NewString()
+	n, err := compareAndBindTemporarySessionScript.Run(ctx, c.rdb, []string{buildSessionKey(groupID, key)},
+		account, updated, replaceRevision, ttl.Milliseconds()).Int()
 	return n == 1, err
 }
 

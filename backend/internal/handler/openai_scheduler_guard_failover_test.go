@@ -20,9 +20,12 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/config"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/ctxkey"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/logger"
+	"github.com/Wei-Shaw/sub2api/internal/repository"
 	"github.com/Wei-Shaw/sub2api/internal/service"
 	pluginv1 "github.com/Wei-Shaw/sub2api/pkg/pluginapi/v1"
+	"github.com/alicebob/miniredis/v2"
 	"github.com/gin-gonic/gin"
+	"github.com/redis/go-redis/v9"
 	"github.com/stretchr/testify/require"
 	"github.com/tidwall/gjson"
 	"go.uber.org/zap"
@@ -336,6 +339,102 @@ func TestOpenAISchedulerGuardSkipsOAuth429AccountOnNextRequest(t *testing.T) {
 type schedulerGuardStickyTestCache struct {
 	stickyWritebackCache
 	key string
+}
+
+func TestOpenAISchedulerGuardReusesSuccessfulTemporaryAccountAcrossGateways(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	backup := service.Account{ID: 3, Platform: service.PlatformOpenAI, Type: service.AccountTypeOAuth,
+		Status: service.StatusActive, Schedulable: true, Concurrency: 1, Priority: 2,
+		Credentials: map[string]any{"access_token": "temporary-token"}}
+	upstream := newAstraProCapturedUpstream(astra200(), astra200(), astra200(), astra200(), astra200(), astra200(), astra200(),
+		schedulerGuardTemporaryHTTPError(http.StatusTooManyRequests, `{"error":{"type":"rate_limit_error","message":"Rate limit exceeded"}}`), astra200())
+	server := miniredis.RunT(t)
+	blueRedis := redis.NewClient(&redis.Options{Addr: server.Addr()})
+	greenRedis := redis.NewClient(&redis.Options{Addr: server.Addr()})
+	t.Cleanup(func() { _ = blueRedis.Close(); _ = greenRedis.Close() })
+	blueSticky := repository.NewGatewayCache(blueRedis)
+	greenSticky := repository.NewGatewayCache(greenRedis)
+	const groupID int64 = 3132 // newAstraProFailoverContext's OpenAI group.
+	const sessionID = "keep-warm-while-cooling"
+	key := "openai:" + service.DeriveSessionHashFromSeed(sessionID)
+	require.NoError(t, blueSticky.SetSessionAccountID(context.Background(), groupID, key, 1, time.Hour))
+	pool := &schedulerGuardFailoverCache{activeSlots: make(map[int64]int)}
+	blue := newOpenAIResponsesFailoverTestHandlerWithCache(t, upstream, pool, blueSticky, backup)
+	green := newOpenAIResponsesFailoverTestHandlerWithCache(t, upstream, pool, greenSticky, backup)
+	enableSchedulerGuardForFailoverTest(t, blue)
+	enableSchedulerGuardForFailoverTest(t, green)
+
+	for _, step := range []struct {
+		gateway  *OpenAIGatewayHandler
+		cooling  []int64
+		busy     map[int64]int
+		attempts []int64
+	}{
+		{blue, []int64{1}, map[int64]int{2: 3}, []int64{3}}, // Find a fallback and bind it after success.
+		{green, []int64{1}, nil, []int64{3}},                // Reuse it across instances even with 2 available.
+		{blue, []int64{1}, map[int64]int{3: 1}, []int64{2}}, // A full temporary account does not block other work.
+		{green, []int64{1}, nil, []int64{3}},                // Keep the temporary binding after the slot race.
+		{blue, []int64{1, 3}, nil, []int64{2}},              // Replace a temporary account in cooldown.
+		{green, []int64{1}, nil, []int64{2}},                // Keep the replacement while 1 is still cooling.
+		{blue, nil, nil, []int64{1}},                        // Recover the original account when eligible.
+		{green, nil, map[int64]int{2: 1}, []int64{1, 3}},    // A fresh 429 must prefer an idle account over busy 2.
+	} {
+		pool.cooling, pool.activeSlots = step.cooling, step.busy
+		c, rec := newAstraProFailoverContext(t, astraProRequestBody)
+		c.Request.Header.Set("session_id", sessionID)
+		_, before, _ := upstream.snapshot()
+		step.gateway.Responses(c)
+		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+		_, after, _ := upstream.snapshot()
+		require.Equal(t, step.attempts, after[len(before):])
+		account, err := greenSticky.GetSessionAccountID(context.Background(), groupID, key)
+		require.NoError(t, err)
+		require.Equal(t, int64(1), account)
+	}
+	temporaryKeys := []string{}
+	for _, redisKey := range server.Keys() {
+		if strings.Contains(redisKey, "openai:temporary:") {
+			temporaryKeys = append(temporaryKeys, redisKey)
+		}
+	}
+	require.Len(t, temporaryKeys, 1)
+	require.Equal(t, 10*time.Minute, server.TTL(temporaryKeys[0]))
+	server.FastForward(10 * time.Minute)
+	require.False(t, server.Exists(temporaryKeys[0]))
+}
+
+func TestOpenAISchedulerGuardTemporarySuccessPreservesLegacyPrimary(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	server := miniredis.RunT(t)
+	client := redis.NewClient(&redis.Options{Addr: server.Addr()})
+	t.Cleanup(func() { _ = client.Close() })
+	sticky := repository.NewGatewayCache(client)
+	pool := &schedulerGuardFailoverCache{cooling: []int64{1}}
+	upstream := newAstraProCapturedUpstream(astra200(), astra200())
+	handler := newOpenAIResponsesFailoverTestHandlerWithCache(t, upstream, pool, sticky)
+	handler.cfg.Gateway.OpenAIWS.SessionHashReadOldFallback = true
+	enableSchedulerGuardForFailoverTest(t, handler)
+	const groupID int64 = 3132
+	const sessionID = "legacy-primary-cooling"
+	legacyHash := sha256.Sum256([]byte(sessionID))
+	legacyKey := "openai:" + hex.EncodeToString(legacyHash[:])
+	primaryKey := "openai:" + service.DeriveSessionHashFromSeed(sessionID)
+	require.NoError(t, sticky.SetSessionAccountID(context.Background(), groupID, legacyKey, 1, time.Hour))
+
+	c, rec := newAstraProFailoverContext(t, astraProRequestBody)
+	c.Request.Header.Set("session_id", sessionID)
+	handler.Responses(c)
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	_, err := sticky.GetSessionAccountID(context.Background(), groupID, primaryKey)
+	require.ErrorIs(t, err, service.ErrStickySessionNotFound)
+
+	pool.cooling = nil
+	c, rec = newAstraProFailoverContext(t, astraProRequestBody)
+	c.Request.Header.Set("session_id", sessionID)
+	handler.Responses(c)
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	_, accounts, _ := upstream.snapshot()
+	require.Equal(t, []int64{2, 1}, accounts)
 }
 
 func TestOpenAISchedulerGuardResponsesReturnsToWarmAccountAfterSpillover(t *testing.T) {

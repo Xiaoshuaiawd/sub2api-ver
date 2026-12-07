@@ -693,7 +693,7 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 		c.Request.Context(), c, sessionHashBody, reqModel,
 	))
 	if requestPlatform == service.PlatformOpenAI && !imageIntent && !legacyCompact && !nativeV2 && previousResponseID == "" {
-		c.Request = c.Request.WithContext(h.gatewayService.WithOpenAISchedulerStickyWriteback(c.Request.Context(), sessionHash))
+		c.Request = c.Request.WithContext(h.gatewayService.WithOpenAISchedulerStickyWriteback(c.Request.Context(), sessionHash, apiKey.ID))
 	}
 	requireCompact := legacyCompact
 

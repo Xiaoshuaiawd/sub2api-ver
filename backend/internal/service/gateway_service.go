@@ -576,6 +576,13 @@ type GatewayStickySessionCompareCache interface {
 	CompareAndBindSessionAccountID(ctx context.Context, groupID int64, sessionHash string, accountID int64, replaceableAccountIDs []int64, ttl time.Duration) (bool, error)
 }
 
+// GatewayTemporaryStickySessionCache compares an observed revision so a late
+// request cannot replace a temporary binding that just served another turn.
+type GatewayTemporaryStickySessionCache interface {
+	GetTemporarySessionAccount(ctx context.Context, groupID int64, key string) (accountID int64, revision string, err error)
+	CompareAndBindTemporarySessionAccount(ctx context.Context, groupID int64, key string, accountID int64, replaceRevision string, ttl time.Duration) (bool, error)
+}
+
 // derefGroupID safely dereferences *int64 to int64, returning 0 if nil
 func derefGroupID(groupID *int64) int64 {
 	if groupID == nil {
@@ -657,6 +664,7 @@ type AccountSelectionResult struct {
 	stickySessionHit bool
 	// A temporary spillover must leave the original session binding in place after admission.
 	preserveStickyBinding bool
+	openAITemporarySticky openAITemporaryStickyBinding
 	// profitGate 携带本次选号真实生效的利润门（无门为 nil）。门安装在调度栈的
 	// 局部 ctx 上，handler 必须经 ContextWithSelectionProfitGate 重放后才能在
 	// 调度栈之外做抢槽后终检与准入后粘性绑定。

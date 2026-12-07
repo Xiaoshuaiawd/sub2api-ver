@@ -26,6 +26,7 @@ const (
 	openAIAccountScheduleLayerPreviousResponse = "previous_response_id"
 	openAIAccountScheduleLayerGuardianParent   = "guardian_parent"
 	openAIAccountScheduleLayerSessionSticky    = "session_hash"
+	openAIAccountScheduleLayerTemporarySticky  = "temporary_session_hash"
 	openAIAccountScheduleLayerLoadBalance      = "load_balance"
 	openAIAdvancedSchedulerSettingKey          = "openai_advanced_scheduler_enabled"
 )
@@ -405,6 +406,7 @@ func (s *defaultOpenAIAccountScheduler) Select(
 	}()
 
 	guarded := req.Platform == PlatformOpenAI && s.service.OpenAISchedulerGuardEnabled()
+	primaryStickyAccountID := req.StickyAccountID
 	preferIdle, _ := ctx.Value(openAIIdleFailoverKey{}).(bool)
 	req.idleFailover = guarded && preferIdle
 	previousResponseID := strings.TrimSpace(req.PreviousResponseID)
@@ -497,6 +499,20 @@ func (s *defaultOpenAIAccountScheduler) Select(
 		}
 	}
 
+	var temporaryBinding openAITemporaryStickyBinding
+	if _, primaryExcluded := req.ExcludedIDs[primaryStickyAccountID]; guarded && (guardedStickySpillover || primaryExcluded) {
+		var temporary *AccountSelectionResult
+		temporary, temporaryBinding = s.selectTemporaryStickyAccount(ctx, req, primaryStickyAccountID)
+		if temporary != nil {
+			temporary.preserveStickyBinding = true
+			temporary.openAITemporarySticky = temporaryBinding
+			decision.Layer = openAIAccountScheduleLayerTemporarySticky
+			decision.SelectedAccountID = temporary.Account.ID
+			decision.SelectedAccountType = temporary.Account.Type
+			return temporary, decision, nil
+		}
+	}
+
 	selection, candidateCount, topK, loadSkew, err := s.selectByLoadBalance(ctx, req)
 	decision.Layer = openAIAccountScheduleLayerLoadBalance
 	decision.CandidateCount = candidateCount
@@ -507,6 +523,10 @@ func (s *defaultOpenAIAccountScheduler) Select(
 	}
 	if selection != nil && selection.Account != nil {
 		selection.preserveStickyBinding = guardedStickySpillover
+		if temporaryBinding.key != "" && selection.Account.ID != primaryStickyAccountID {
+			selection.preserveStickyBinding = true
+			selection.openAITemporarySticky = temporaryBinding
+		}
 		decision.SelectedAccountID = selection.Account.ID
 		decision.SelectedAccountType = selection.Account.Type
 		if req.StickyWeighted {
