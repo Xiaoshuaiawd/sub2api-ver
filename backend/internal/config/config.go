@@ -1515,6 +1515,10 @@ type GatewayOpenAISchedulerConfig struct {
 	StickyEscapeTTFTMs int `mapstructure:"sticky_escape_ttft_ms"`
 	// StickyEscapeErrorRate: 错误率 EWMA 超过该阈值时跳过 sticky
 	StickyEscapeErrorRate float64 `mapstructure:"sticky_escape_error_rate"`
+	// StickyEscapeWaitOnBusy: 绑定账号并发已满时，只要等待队列未满就排队等待而不是立即逃逸（默认 false，保持旧行为）
+	StickyEscapeWaitOnBusy bool `mapstructure:"sticky_escape_wait_on_busy"`
+	// StickyEscapeMinSamples: TTFT / 错误率逃逸所需的最少样本数，避免新账号首个样本触发逃逸（默认 0，保持旧行为）
+	StickyEscapeMinSamples int `mapstructure:"sticky_escape_min_samples"`
 }
 
 // GatewayUsageRecordConfig 使用量记录异步队列配置
@@ -2785,6 +2789,8 @@ func setEnvReachableDefaults() {
 	viper.SetDefault("gateway.openai_scheduler.sticky_escape_enabled", true)
 	viper.SetDefault("gateway.openai_scheduler.sticky_escape_error_rate", 0.0)
 	viper.SetDefault("gateway.openai_scheduler.sticky_escape_ttft_ms", 0)
+	viper.SetDefault("gateway.openai_scheduler.sticky_escape_wait_on_busy", false)
+	viper.SetDefault("gateway.openai_scheduler.sticky_escape_min_samples", 0)
 
 	// server.trusted_proxies and security.forwarded_client_ip_headers are the
 	// other exception: load() distinguishes explicit configuration from absence

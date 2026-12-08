@@ -197,6 +197,9 @@ type openAIAccountRuntimeStats struct {
 type openAIAccountRuntimeStat struct {
 	errorRateEWMABits atomic.Uint64
 	ttftEWMABits      atomic.Uint64
+	// samples / ttftSamples 记录已上报的结果数与有效首字样本数，供逃逸判定要求最少样本。
+	samples     atomic.Int64
+	ttftSamples atomic.Int64
 }
 
 func newOpenAIAccountRuntimeStats() *openAIAccountRuntimeStats {
@@ -242,6 +245,7 @@ func (s *openAIAccountRuntimeStats) report(accountID int64, success bool, firstT
 	}
 	const alpha = 0.2
 	stat := s.loadOrCreate(accountID)
+	stat.samples.Add(1)
 
 	errorSample := 1.0
 	if success {
@@ -250,6 +254,7 @@ func (s *openAIAccountRuntimeStats) report(accountID int64, success bool, firstT
 	updateEWMAAtomic(&stat.errorRateEWMABits, errorSample, alpha)
 
 	if firstTokenMs != nil && *firstTokenMs > 0 {
+		stat.ttftSamples.Add(1)
 		ttft := float64(*firstTokenMs)
 		ttftBits := math.Float64bits(ttft)
 		for {
@@ -287,6 +292,22 @@ func (s *openAIAccountRuntimeStats) snapshot(accountID int64) (errorRate float64
 		return errorRate, 0, false
 	}
 	return errorRate, ttftValue, true
+}
+
+// sampleCounts 返回账号已上报的结果数与有效首字样本数；账号未知时为 0。
+func (s *openAIAccountRuntimeStats) sampleCounts(accountID int64) (samples int64, ttftSamples int64) {
+	if s == nil || accountID <= 0 {
+		return 0, 0
+	}
+	value, ok := s.accounts.Load(accountID)
+	if !ok {
+		return 0, 0
+	}
+	stat, _ := value.(*openAIAccountRuntimeStat)
+	if stat == nil {
+		return 0, 0
+	}
+	return stat.samples.Load(), stat.ttftSamples.Load()
 }
 
 func (s *openAIAccountRuntimeStats) size() int {
@@ -368,6 +389,10 @@ type openAIStickyEscapeConfig struct {
 	enabled   bool
 	ttftMs    float64
 	errorRate float64
+	// waitOnBusy: 并发满时等待队列未满则排队，不逃逸。
+	waitOnBusy bool
+	// minSamples: TTFT / 错误率逃逸所需的最少样本数；<=0 表示不要求。
+	minSamples int
 }
 
 func newDefaultOpenAIAccountScheduler(service *OpenAIGatewayService, stats *openAIAccountRuntimeStats) OpenAIAccountScheduler {
@@ -592,7 +617,8 @@ func (s *defaultOpenAIAccountScheduler) selectBySessionHash(
 	cfg := s.service.schedulingConfig()
 	// WaitPlan.MaxConcurrency 使用 Concurrency（非 EffectiveLoadFactor），因为 WaitPlan 控制的是 Redis 实际并发槽位等待。
 	if s.service.concurrencyService != nil {
-		if escapeCfg.enabled && !req.DisableStickyEscape && acquireErr == nil && result != nil && !result.Acquired {
+		if escapeCfg.enabled && !req.DisableStickyEscape && acquireErr == nil && result != nil && !result.Acquired &&
+			(!escapeCfg.waitOnBusy || s.stickyWaitQueueFull(ctx, accountID, cfg.StickySessionMaxWaiting)) {
 			errorRate, ttft, _ := s.stats.snapshot(accountID)
 			slog.Info("sticky_escape_triggered",
 				"account_id", accountID,
@@ -615,6 +641,19 @@ func (s *defaultOpenAIAccountScheduler) selectBySessionHash(
 	return nil, false, nil
 }
 
+// stickyWaitQueueFull 判断粘性账号的等待队列是否已满。无法确认队列状态时按已满处理，
+// 即退回到原有的逃逸行为，而不是让请求在未知队列里无界等待。
+func (s *defaultOpenAIAccountScheduler) stickyWaitQueueFull(ctx context.Context, accountID int64, maxWaiting int) bool {
+	if s == nil || s.service == nil || s.service.concurrencyService == nil || maxWaiting <= 0 {
+		return true
+	}
+	waiting, err := s.service.concurrencyService.GetAccountWaitingCount(ctx, accountID)
+	if err != nil {
+		return true
+	}
+	return waiting >= maxWaiting
+}
+
 func openAIAccountSchedulingPriority(account *Account) int {
 	if account == nil {
 		return 0
@@ -627,10 +666,12 @@ func (s *defaultOpenAIAccountScheduler) shouldEscapeStickyAccount(accountID int6
 		return "", 0, 0, false
 	}
 	errorRate, ttft, hasTTFT := s.stats.snapshot(accountID)
-	if hasTTFT && ttft > cfg.ttftMs {
+	samples, ttftSamples := s.stats.sampleCounts(accountID)
+	minSamples := int64(cfg.minSamples)
+	if hasTTFT && ttft > cfg.ttftMs && ttftSamples >= minSamples {
 		return "ttft", errorRate, ttft, true
 	}
-	if errorRate > cfg.errorRate {
+	if errorRate > cfg.errorRate && samples >= minSamples {
 		return "error_rate", errorRate, ttft, true
 	}
 	return "", errorRate, ttft, false
@@ -2661,9 +2702,11 @@ func (s *OpenAIGatewayService) openAIStickyEscapeConfig() openAIStickyEscapeConf
 			errorRate = 0.5
 		}
 		return openAIStickyEscapeConfig{
-			enabled:   enabled,
-			ttftMs:    ttftMs,
-			errorRate: errorRate,
+			enabled:    enabled,
+			ttftMs:     ttftMs,
+			errorRate:  errorRate,
+			waitOnBusy: cfg.StickyEscapeWaitOnBusy,
+			minSamples: cfg.StickyEscapeMinSamples,
 		}
 	}
 	return openAIStickyEscapeConfig{

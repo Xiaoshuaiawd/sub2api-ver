@@ -470,6 +470,10 @@ gateway:
     sticky_escape_ttft_ms: 15000
     # 错误率 EWMA 超过该阈值时跳过 sticky，默认 0.5，仅在明显降级时触发
     sticky_escape_error_rate: 0.5
+    # 绑定账号并发已满时，只要等待队列未满就排队等待而不是立即逃逸，减少缓存丢失；默认 false（保持旧行为）
+    sticky_escape_wait_on_busy: false
+    # TTFT / 错误率逃逸所需的最少样本数，避免新账号一次慢请求就触发逃逸；0 表示不要求（保持旧行为），建议 3~5
+    sticky_escape_min_samples: 0
   # OpenAI HTTP upstream protocol strategy.
   # OpenAI HTTP 上游协议策略（默认 HTTP/2；代理明确不兼容时可临时回退 HTTP/1.1）。
   openai_http2:
