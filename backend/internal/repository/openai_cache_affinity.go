@@ -2,51 +2,73 @@ package repository
 
 import (
 	"context"
-	"strconv"
+	"time"
 
-	"github.com/google/uuid"
 	"github.com/redis/go-redis/v9"
 )
 
+// openAISchedulerGuardSoftCooldownKey holds accounts that recently produced a
+// slow first output. It steers new sessions away from the account but never
+// evicts a session that is already bound to it: the bound session's prompt
+// cache lives on that account, and moving it would pay a full cold prefill.
 const openAISchedulerGuardSoftCooldownKey = "{openai:scheduler-guard}:new-session-cooldown"
 
+// openAISchedulerGuardSoftCooldownMs is how long a slow first output keeps an
+// account out of new-session placement.
+const openAISchedulerGuardSoftCooldownMs = 600000
+
+// A first output settles a recovery probe, slow or not: the account answered, so
+// it leaves the hard (error) cooldown. Slowness alone only adds the soft mark.
+// Timeouts have their own script because they are not an answer.
 var observeOpenAISchedulerGuardLatency = redis.NewScript(`redis.replicate_commands()` + schedulerGuardRedisTime + `
-local slow = ARGV[3] == '1'
 local owner = redis.call('GET', KEYS[2])
-if not slow then
-  if owner and owner == ARGV[2] then
-    redis.call('ZREM', KEYS[1], ARGV[1])
-    redis.call('DEL', KEYS[2])
-  end
-  return 0
+if owner and owner == ARGV[2] then
+  redis.call('ZREM', KEYS[1], ARGV[1])
+  redis.call('DEL', KEYS[2])
 end
-redis.call('ZADD', KEYS[3], now + 600000, ARGV[1])
-redis.call('ZREMRANGEBYSCORE', KEYS[4], '-inf', now - 300000)
-redis.call('ZADD', KEYS[4], now, ARGV[2])
-redis.call('PEXPIRE', KEYS[4], 300000)
-if redis.call('ZCARD', KEYS[4]) >= 3 or (owner and owner == ARGV[2]) then
-  local deadline = tonumber(redis.call('ZSCORE', KEYS[1], ARGV[1]) or '0')
-  redis.call('ZADD', KEYS[1], math.max(deadline, now + 600000), ARGV[1])
-  redis.call('DEL', KEYS[2], KEYS[4])
-  return 1
+if ARGV[3] == '1' then
+  redis.call('ZADD', KEYS[3], now + tonumber(ARGV[4]), ARGV[1])
 end
-return 0
+return 1
 `)
 
-func (c *concurrencyCache) ObserveOpenAISchedulerGuardLatency(ctx context.Context, accountID int64, owner string, slow bool) (bool, error) {
-	if owner == "" {
-		owner = uuid.NewString()
-	}
+// ObserveOpenAISchedulerGuardLatency records the first real output of a request.
+// A slow output only marks the account for new-session placement; it never
+// raises a hard cooldown, which is reserved for upstream errors.
+func (c *concurrencyCache) ObserveOpenAISchedulerGuardLatency(ctx context.Context, accountID int64, owner string, slow bool) error {
 	flag := 0
 	if slow {
 		flag = 1
 	}
-	keys := []string{openAISchedulerGuardCooldownKey, openAISchedulerGuardLeaseKey(accountID),
-		openAISchedulerGuardSoftCooldownKey, "{openai:scheduler-guard}:slow-output:" + strconv.FormatInt(accountID, 10)}
-	hard, err := observeOpenAISchedulerGuardLatency.Run(ctx, c.rdb, keys, accountID, owner, flag).Int()
-	return hard == 1, err
+	keys := []string{openAISchedulerGuardCooldownKey, openAISchedulerGuardLeaseKey(accountID), openAISchedulerGuardSoftCooldownKey}
+	return observeOpenAISchedulerGuardLatency.Run(ctx, c.rdb, keys, accountID, owner, flag, openAISchedulerGuardSoftCooldownMs).Err()
 }
 
+// A request that produced no output before its deadline did not answer, so it
+// must not settle a recovery probe: a probe that timed out leaves the account
+// cooling for another full period. Any other timeout only marks the account for
+// new-session placement and leaves another request's probe untouched.
+var observeOpenAISchedulerGuardTimeout = redis.NewScript(`redis.replicate_commands()` + schedulerGuardRedisTime + `
+local owner = redis.call('GET', KEYS[2])
+if owner and owner == ARGV[2] then
+  local deadline = tonumber(redis.call('ZSCORE', KEYS[1], ARGV[1]) or '0')
+  redis.call('ZADD', KEYS[1], math.max(deadline, now + tonumber(ARGV[4])), ARGV[1])
+  redis.call('DEL', KEYS[2])
+end
+redis.call('ZADD', KEYS[3], now + tonumber(ARGV[3]), ARGV[1])
+return 1
+`)
+
+// ObserveOpenAISchedulerGuardTimeout records a request that timed out without any
+// output. cooldown is the hard cooldown re-armed when the request was the
+// account's recovery probe.
+func (c *concurrencyCache) ObserveOpenAISchedulerGuardTimeout(ctx context.Context, accountID int64, owner string, cooldown time.Duration) error {
+	keys := []string{openAISchedulerGuardCooldownKey, openAISchedulerGuardLeaseKey(accountID), openAISchedulerGuardSoftCooldownKey}
+	return observeOpenAISchedulerGuardTimeout.Run(ctx, c.rdb, keys, accountID, owner, openAISchedulerGuardSoftCooldownMs, cooldown.Milliseconds()).Err()
+}
+
+// Hard cooldown deadlines and soft slow-output marks, merged per account so a
+// single exclusion list covers both for new-session placement.
 var openAISchedulerGuardNewSessionAccounts = redis.NewScript(`redis.replicate_commands()` + schedulerGuardRedisTime + `
 local deadlines = {}
 local hard = redis.call('ZRANGE', KEYS[1], 0, -1, 'WITHSCORES')
@@ -64,6 +86,8 @@ end
 return result
 `)
 
+// OpenAISchedulerGuardNewSessionAccounts lists the accounts a new session should
+// avoid: hard cooldowns plus slow-output marks.
 func (c *concurrencyCache) OpenAISchedulerGuardNewSessionAccounts(ctx context.Context) (cooling, recovering []int64, err error) {
 	values, err := openAISchedulerGuardNewSessionAccounts.Run(ctx, c.rdb,
 		[]string{openAISchedulerGuardCooldownKey, openAISchedulerGuardSoftCooldownKey}).StringSlice()
@@ -71,21 +95,4 @@ func (c *concurrencyCache) OpenAISchedulerGuardNewSessionAccounts(ctx context.Co
 		return nil, nil, err
 	}
 	return parseOpenAISchedulerGuardAccounts(values)
-}
-
-var admitOpenAISchedulerGuardNewSessionAccount = redis.NewScript(`redis.replicate_commands()` + schedulerGuardRedisTime + `
-local soft = tonumber(redis.call('ZSCORE', KEYS[3], ARGV[1]) or '0')
-if soft > now then return 0 end
-local deadline = redis.call('ZSCORE', KEYS[1], ARGV[1])
-if not deadline then return 1 end
-if tonumber(deadline) > now or ARGV[2] == '' then return 0 end
-if redis.call('GET', KEYS[2]) == ARGV[2] then return 1 end
-if redis.call('SET', KEYS[2], ARGV[2], 'NX', 'EX', 3600) then return 2 end
-return 0
-`)
-
-func (c *concurrencyCache) AdmitOpenAISchedulerGuardNewSessionAccount(ctx context.Context, accountID int64, owner string) (allowed, claimed bool, err error) {
-	result, err := admitOpenAISchedulerGuardNewSessionAccount.Run(ctx, c.rdb,
-		[]string{openAISchedulerGuardCooldownKey, openAISchedulerGuardLeaseKey(accountID), openAISchedulerGuardSoftCooldownKey}, accountID, owner).Int()
-	return result != 0, result == 2, err
 }

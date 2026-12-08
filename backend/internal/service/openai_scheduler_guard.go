@@ -33,16 +33,44 @@ type OpenAISchedulerGuardCache interface {
 	ReleaseOpenAISchedulerGuardProbe(ctx context.Context, accountID int64, owner string) error
 }
 
+// OpenAICacheAffinityCache is the guard storage used in cache-first mode.
 type OpenAICacheAffinityCache interface {
+	// OpenAISchedulerGuardNewSessionAccounts lists the accounts a new session
+	// should avoid: hard cooldowns plus slow-output marks.
 	OpenAISchedulerGuardNewSessionAccounts(context.Context) (cooling, recovering []int64, err error)
-	AdmitOpenAISchedulerGuardNewSessionAccount(context.Context, int64, string) (allowed, claimed bool, err error)
-	ObserveOpenAISchedulerGuardLatency(context.Context, int64, string, bool) (hard bool, err error)
+	// ObserveOpenAISchedulerGuardLatency records a request's first real output.
+	// A slow output only marks the account for new-session placement.
+	ObserveOpenAISchedulerGuardLatency(ctx context.Context, accountID int64, owner string, slow bool) error
+	// ObserveOpenAISchedulerGuardTimeout records a request that timed out with no
+	// output. It marks the account for new-session placement, and re-arms the hard
+	// cooldown when the request was the account's recovery probe.
+	ObserveOpenAISchedulerGuardTimeout(ctx context.Context, accountID int64, owner string, cooldown time.Duration) error
 }
 
-// Only the HTTP Responses scope can prove primary/temporary session affinity.
-// WS, previous_response_id, image and compact paths retain their existing guard.
-func (s *OpenAIGatewayService) preserveOpenAICacheAffinity(ctx context.Context) bool {
-	if s == nil || s.cfg == nil || !s.cfg.Gateway.OpenAIScheduler.PreserveCacheAffinity || !s.OpenAISchedulerGuardEnabled() || openAISchedulerStickyWritebackFromContext(ctx) == nil {
+// errOpenAISchedulerGuardUnavailable is returned when the cooldown state cannot be
+// read for a new placement. It still matches ErrNoAvailableAccounts, but callers
+// must not retry: the retry would hit the same unreadable store.
+var errOpenAISchedulerGuardUnavailable = fmt.Errorf("%w: scheduler cooldown unavailable", ErrNoAvailableAccounts)
+
+// preserveOpenAICacheAffinity reports whether the guard runs cache-first.
+//
+// A session's prompt cache lives on the account that served it, so moving a warm
+// session costs a full cold prefill. In this mode the guard therefore:
+//   - treats slow first output as a placement hint for new sessions only, on every
+//     transport, and never lets latency evict a session that is already bound;
+//   - keeps a warm session on its account when the guard state cannot be read;
+//   - on the HTTP Responses handler, lets transient failures borrow another
+//     account for one turn instead of rebinding the session for good. Other
+//     handlers rebind on a successful failover, as before.
+//
+// Hard cooldowns still come from upstream errors (429, overload) and still move
+// warm sessions, because those accounts cannot serve the request at all. A first
+// output timeout is also a failure: it re-arms a failed recovery probe, but a
+// timeout on an ordinary request only marks the account for new placements.
+// gateway.openai_scheduler.preserve_cache_affinity=false restores the previous
+// behavior, where one slow output cools the whole account for ten minutes.
+func (s *OpenAIGatewayService) preserveOpenAICacheAffinity() bool {
+	if s == nil || s.cfg == nil || !s.cfg.Gateway.OpenAIScheduler.PreserveCacheAffinity || !s.OpenAISchedulerGuardEnabled() {
 		return false
 	}
 	_, ok := s.openAISchedulerGuardCache().(OpenAICacheAffinityCache)
@@ -61,23 +89,27 @@ func (s *OpenAIGatewayService) openAISchedulerGuardCache() OpenAISchedulerGuardC
 	return cache
 }
 
-func (s *OpenAIGatewayService) openAISchedulerGuardExclusions(ctx context.Context, excluded map[int64]struct{}) (map[int64]struct{}, error) {
+// openAISchedulerGuardExclusions adds the accounts the guard keeps out of new
+// placements to excluded. avoidSlow also excludes accounts marked for a recent
+// slow first output; callers retry without it when that leaves nothing, because
+// a slow pool is better than an unavailable one.
+func (s *OpenAIGatewayService) openAISchedulerGuardExclusions(ctx context.Context, excluded map[int64]struct{}, avoidSlow bool) (map[int64]struct{}, error) {
 	cache := s.openAISchedulerGuardCache()
 	if cache == nil {
-		return nil, fmt.Errorf("%w: scheduler cooldown unavailable", ErrNoAvailableAccounts)
+		return nil, errOpenAISchedulerGuardUnavailable
 	}
 	readCtx, cancel := context.WithTimeout(ctx, openAISchedulerGuardRedisTimeout)
 	defer cancel()
 	var cooling, recovering []int64
 	var err error
-	if s.preserveOpenAICacheAffinity(ctx) {
+	if avoidSlow && s.preserveOpenAICacheAffinity() {
 		cooling, recovering, err = cache.(OpenAICacheAffinityCache).OpenAISchedulerGuardNewSessionAccounts(readCtx)
 	} else {
 		cooling, recovering, err = cache.OpenAISchedulerGuardAccounts(readCtx)
 	}
 	if err != nil {
 		slog.WarnContext(ctx, "openai_scheduler_guard_read_failed", "error", err)
-		return nil, fmt.Errorf("%w: scheduler cooldown unavailable", ErrNoAvailableAccounts)
+		return nil, errOpenAISchedulerGuardUnavailable
 	}
 	var probing []int64
 	if len(recovering) != 0 {
@@ -113,6 +145,12 @@ func (s *OpenAIGatewayService) guardedStickyAccountUnavailableReason(ctx context
 	available, err := cache.OpenAISchedulerGuardAccountAvailable(readCtx, accountID, openAISchedulerGuardOwner(ctx))
 	if err != nil {
 		slog.WarnContext(ctx, "openai_scheduler_guard_sticky_read_failed", "account_id", accountID, "error", err)
+		if s.preserveOpenAICacheAffinity() {
+			// The cooldown is advisory. A slow or failed read must not move a warm
+			// session off the account that holds its prompt cache; terminal admission
+			// and the upstream response still handle a genuinely unusable account.
+			return ""
+		}
 		return "cooldown_read_error"
 	}
 	if !available {
@@ -125,7 +163,6 @@ type openAISchedulerStickyWritebackKey struct{}
 
 type openAISchedulerStickyWriteback struct {
 	apiKeyID      int64
-	warmAccountID atomic.Int64
 	warmWaitUntil atomic.Int64
 }
 
@@ -190,6 +227,10 @@ func openAISchedulerGuardOwner(ctx context.Context) string {
 	return ""
 }
 
+// openAISchedulerGuardVeto is the terminal admission check, run once a slot is
+// held. It only enforces hard cooldowns and the recovery-probe lease. Slow-output
+// marks steer new-session placement at selection time instead: applying them here
+// as well would reject a warm session on its own account.
 func (s *OpenAIGatewayService) openAISchedulerGuardVeto(ctx context.Context, account *Account) (bool, string) {
 	if account == nil || !account.IsOpenAI() || !s.OpenAISchedulerGuardEnabled() {
 		return false, ""
@@ -200,17 +241,16 @@ func (s *OpenAIGatewayService) openAISchedulerGuardVeto(ctx context.Context, acc
 	}
 	owner := openAISchedulerGuardOwner(ctx)
 	checkCtx, cancel := context.WithTimeout(ctx, openAISchedulerGuardRedisTimeout)
-	var allowed, claimed bool
-	var err error
-	state := openAISchedulerStickyWritebackFromContext(ctx)
-	if s.preserveOpenAICacheAffinity(ctx) && state.warmAccountID.Load() != account.ID {
-		allowed, claimed, err = cache.(OpenAICacheAffinityCache).AdmitOpenAISchedulerGuardNewSessionAccount(checkCtx, account.ID, owner)
-	} else {
-		allowed, claimed, err = cache.AdmitOpenAISchedulerGuardAccount(checkCtx, account.ID, owner)
-	}
+	allowed, claimed, err := cache.AdmitOpenAISchedulerGuardAccount(checkCtx, account.ID, owner)
 	cancel()
 	if err != nil {
 		slog.WarnContext(ctx, "openai_scheduler_guard_admission_failed", "account_id", account.ID, "error", err)
+		if s.preserveOpenAICacheAffinity() {
+			// Unreadable guard state must not reroute a session away from its warm
+			// account. A genuinely cooling account answers with an error that fails
+			// over normally.
+			return false, ""
+		}
 		return true, "scheduler_guard_unavailable"
 	}
 	if !allowed {
@@ -248,14 +288,14 @@ func (s *OpenAIGatewayService) ObserveOpenAISchedulerGuardOutput(ctx context.Con
 	if elapsed < 0 || !s.OpenAISchedulerGuardForAccount(account) || ctx.Err() != nil {
 		return
 	}
-	if s.preserveOpenAICacheAffinity(ctx) {
+	if s.preserveOpenAICacheAffinity() {
 		writeCtx, cancel := context.WithTimeout(ctx, openAISchedulerGuardRedisTimeout)
 		defer cancel()
 		slow := elapsed >= openAISchedulerGuardTTFT
-		hard, err := s.openAISchedulerGuardCache().(OpenAICacheAffinityCache).ObserveOpenAISchedulerGuardLatency(writeCtx, account.ID, openAISchedulerGuardOwner(ctx), slow)
+		err := s.openAISchedulerGuardCache().(OpenAICacheAffinityCache).ObserveOpenAISchedulerGuardLatency(writeCtx, account.ID, openAISchedulerGuardOwner(ctx), slow)
 		if slow || err != nil {
 			logger.FromContext(ctx).Info("openai.prompt_cache_trace_latency_guard", zap.Int64("account_id", account.ID),
-				zap.Int64("actual_first_output_ms", elapsed.Milliseconds()), zap.Bool("hard_cooldown", hard), zap.Bool("write_error", err != nil))
+				zap.Int64("actual_first_output_ms", elapsed.Milliseconds()), zap.Bool("slow", slow), zap.Bool("write_error", err != nil))
 		}
 		return
 	}
@@ -266,6 +306,29 @@ func (s *OpenAIGatewayService) ObserveOpenAISchedulerGuardOutput(ctx context.Con
 	if err := s.updateOpenAISchedulerGuardCooldown(ctx, account.ID, cooldown, "first_output"); err != nil {
 		slog.WarnContext(ctx, "openai_scheduler_guard_observe_failed", "account_id", account.ID, "error", err)
 	}
+}
+
+// ObserveOpenAISchedulerGuardFirstOutputTimeout records a request that produced no
+// output before the configured first-output deadline. Unlike a slow output it is a
+// failure, so it must never settle a recovery probe. In cache-first mode a failed
+// probe re-arms the hard cooldown and any other timeout only steers new sessions
+// away; the legacy mode keeps the account-wide cooldown.
+func (s *OpenAIGatewayService) ObserveOpenAISchedulerGuardFirstOutputTimeout(ctx context.Context, account *Account, elapsed time.Duration) {
+	if elapsed < openAISchedulerGuardTTFT {
+		return
+	}
+	if !s.preserveOpenAICacheAffinity() {
+		s.ObserveOpenAISchedulerGuardOutput(ctx, account, elapsed)
+		return
+	}
+	if !s.OpenAISchedulerGuardForAccount(account) || ctx.Err() != nil {
+		return
+	}
+	writeCtx, cancel := context.WithTimeout(ctx, openAISchedulerGuardRedisTimeout)
+	defer cancel()
+	err := s.openAISchedulerGuardCache().(OpenAICacheAffinityCache).ObserveOpenAISchedulerGuardTimeout(writeCtx, account.ID, openAISchedulerGuardOwner(ctx), openAISchedulerGuardCooldown)
+	logger.FromContext(ctx).Info("openai.prompt_cache_trace_latency_guard", zap.Int64("account_id", account.ID),
+		zap.Int64("elapsed_ms", elapsed.Milliseconds()), zap.Bool("first_output_timeout", true), zap.Bool("write_error", err != nil))
 }
 
 func (s *OpenAIGatewayService) updateOpenAISchedulerGuardCooldown(ctx context.Context, accountID int64, cooldown time.Duration, reason string) error {

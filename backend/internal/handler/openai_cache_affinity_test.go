@@ -19,7 +19,7 @@ import (
 
 func TestOpenAICacheAffinityAcrossGateways(t *testing.T) {
 	gin.SetMode(gin.TestMode)
-	for _, mode := range []string{"soft", "temporary", "429", "overload", "short contention", "long contention"} {
+	for _, mode := range []string{"soft", "repeated slow", "temporary", "429", "overload", "502", "short contention", "long contention"} {
 		t.Run(mode, func(t *testing.T) {
 			server := miniredis.RunT(t)
 			ctx := context.Background()
@@ -46,9 +46,14 @@ func TestOpenAICacheAffinityAcrossGateways(t *testing.T) {
 			handlerA.Responses(c)
 			require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
 			affinity := cacheA.(service.OpenAICacheAffinityCache)
-			hard, err := affinity.ObserveOpenAISchedulerGuardLatency(ctx, 1, "slow-real-output", true)
-			require.NoError(t, err)
-			require.False(t, hard)
+			slowSamples := 1
+			if mode == "repeated slow" {
+				// Latency never raises the hard cooldown, however often the account is slow.
+				slowSamples = 5
+			}
+			for i := range slowSamples {
+				require.NoError(t, affinity.ObserveOpenAISchedulerGuardLatency(ctx, 1, fmt.Sprintf("slow-real-output-%d", i), true))
+			}
 			want := int64(1)
 			switch mode {
 			case "temporary":
@@ -56,14 +61,16 @@ func TestOpenAICacheAffinityAcrossGateways(t *testing.T) {
 				c, rec = newAstraProFailoverContext(t, body)
 				handlerB.Responses(c)
 				require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
-				hard, err = affinity.ObserveOpenAISchedulerGuardLatency(ctx, 2, "slow-temporary", true)
-				require.NoError(t, err)
-				require.False(t, hard)
+				require.NoError(t, affinity.ObserveOpenAISchedulerGuardLatency(ctx, 2, "slow-temporary", true))
 				want = 2
-			case "429", "overload":
+			case "429", "overload", "502":
 				failure := schedulerGuardTemporaryHTTPError(http.StatusTooManyRequests, `{"error":{"type":"rate_limit_error","message":"Rate limit exceeded"}}`)
-				if mode == "overload" {
+				switch mode {
+				case "overload":
 					failure = capacityShedHTTPOverloadResponse("10")
+				case "502":
+					// A single upstream hiccup must not rebind the session for good.
+					failure = schedulerGuardUpstreamBadGateway()
 				}
 				upstreamB.answers = []*http.Response{failure, astra200(), astra200()}
 			case "short contention", "long contention":
@@ -92,7 +99,7 @@ func TestOpenAICacheAffinityAcrossGateways(t *testing.T) {
 			require.Equal(t, []int64{1}, firstIDs)
 			if mode == "temporary" {
 				require.Equal(t, []int64{2, 2}, ids)
-			} else if mode == "429" || mode == "overload" {
+			} else if mode == "429" || mode == "overload" || mode == "502" {
 				require.Equal(t, []int64{1, 2}, ids)
 			} else {
 				require.Equal(t, []int64{want}, ids)
@@ -101,7 +108,7 @@ func TestOpenAICacheAffinityAcrossGateways(t *testing.T) {
 			bound, err := stickyB.GetSessionAccountID(ctx, 3132, key)
 			require.NoError(t, err)
 			require.Equal(t, int64(1), bound)
-			if mode == "soft" {
+			if mode == "soft" || mode == "repeated slow" {
 				c, rec = newAstraProFailoverContext(t, `{"model":"gpt-5.4","input":"new session","store":false,"prompt_cache_key":"new-cache"}`)
 				handlerB.Responses(c)
 				require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())

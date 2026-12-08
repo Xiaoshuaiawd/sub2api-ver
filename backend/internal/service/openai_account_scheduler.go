@@ -399,9 +399,6 @@ func (s *defaultOpenAIAccountScheduler) Select(
 	}
 	ctx = withOpenAIImageSizeStickyAccount(withOpenAIImageSizeStickyAccount(ctx, req.StickyAccountID), req.StickyPreviousAccountID)
 	start := time.Now()
-	if state := openAISchedulerStickyWritebackFromContext(ctx); state != nil {
-		state.warmAccountID.Store(0)
-	}
 	// 命名返回值保证 defer 写入的耗时同时返回给调用方。
 	defer func() {
 		decision.LatencyMs = time.Since(start).Milliseconds()
@@ -644,9 +641,10 @@ func (s *defaultOpenAIAccountScheduler) selectBySessionHash(
 		return nil, false, nil
 	}
 	escapeCfg := s.service.openAIStickyEscapeConfig()
-	if openAISchedulerStickyWritebackFromContext(ctx) != nil && s.service.OpenAISchedulerGuardForAccount(account) {
-		// Shared cooldown controls latency-based escape for guarded Responses.
-		// A node's old TTFT average must not keep an eligible account out.
+	if s.service.OpenAISchedulerGuardForAccount(account) &&
+		(openAISchedulerStickyWritebackFromContext(ctx) != nil || s.service.preserveOpenAICacheAffinity()) {
+		// The shared slow-output mark steers new sessions; a node's own TTFT average
+		// must not move a warm session off the account that holds its prompt cache.
 		escapeCfg.ttftMs = math.Inf(1)
 	}
 	if reason, errorRate, ttft, shouldEscape := s.shouldEscapeStickyAccount(accountID, escapeCfg); shouldEscape && !req.DisableStickyEscape {
@@ -668,7 +666,6 @@ func (s *defaultOpenAIAccountScheduler) selectBySessionHash(
 		return nil, false, acquireErr
 	}
 	if acquireErr == nil && result != nil && result.Acquired {
-		rememberOpenAIWarmAccount(ctx, accountID)
 		if !req.PreserveStickyBinding {
 			_ = s.service.refreshStickySessionTTL(ctx, req.GroupID, sessionHash, s.service.openAIWSSessionStickyTTL())
 		}
@@ -1617,10 +1614,38 @@ func (s *defaultOpenAIAccountScheduler) selectByLoadBalance(
 	ctx context.Context,
 	req OpenAIAccountScheduleRequest,
 ) (*AccountSelectionResult, int, int, float64, error) {
+	selection, candidates, topK, loadSkew, err := s.selectByLoadBalanceOnce(ctx, req, true)
+	if err == nil || req.idleFailover || req.Platform != PlatformOpenAI || !openAISelectionMayIgnoreSlowMarks(err) || !s.service.preserveOpenAICacheAffinity() {
+		return selection, candidates, topK, loadSkew, err
+	}
+	// Slow-output marks only steer placement. When they leave nothing to place a
+	// session on, serve it from a slow account instead of failing the request.
+	if retried, retriedCandidates, retriedTopK, retriedSkew, retryErr := s.selectByLoadBalanceOnce(ctx, req, false); retryErr == nil {
+		return retried, retriedCandidates, retriedTopK, retriedSkew, nil
+	}
+	return selection, candidates, topK, loadSkew, err
+}
+
+// openAISelectionMayIgnoreSlowMarks reports whether a failed placement can be
+// retried without slow-output marks: the pool came up empty after filtering. A
+// compact request has its own sentinel for that. An unreadable guard store is not
+// retried, since the retry would hit the same failure and double the timeout.
+func openAISelectionMayIgnoreSlowMarks(err error) bool {
+	if errors.Is(err, errOpenAISchedulerGuardUnavailable) {
+		return false
+	}
+	return errors.Is(err, ErrNoAvailableAccounts) || errors.Is(err, ErrNoAvailableCompactAccounts)
+}
+
+func (s *defaultOpenAIAccountScheduler) selectByLoadBalanceOnce(
+	ctx context.Context,
+	req OpenAIAccountScheduleRequest,
+	avoidSlow bool,
+) (*AccountSelectionResult, int, int, float64, error) {
 	budget := newOpenAISelectionProbeBudget()
 	guarded := req.Platform == PlatformOpenAI && s.service.OpenAISchedulerGuardEnabled()
 	if guarded {
-		excluded, err := s.service.openAISchedulerGuardExclusions(ctx, req.ExcludedIDs)
+		excluded, err := s.service.openAISchedulerGuardExclusions(ctx, req.ExcludedIDs, avoidSlow)
 		if err != nil {
 			return nil, 0, 0, 0, err
 		}

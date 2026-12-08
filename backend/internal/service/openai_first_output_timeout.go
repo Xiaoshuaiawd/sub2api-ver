@@ -266,9 +266,7 @@ func (s *OpenAIGatewayService) newOpenAIFirstOutputTimeoutError(
 	responseHeaders http.Header,
 ) *UpstreamFailoverError {
 	elapsed := time.Since(startTime)
-	if elapsed >= openAISchedulerGuardTTFT {
-		s.ObserveOpenAISchedulerGuardOutput(ctx, account, elapsed)
-	}
+	s.ObserveOpenAISchedulerGuardFirstOutputTimeout(ctx, account, elapsed)
 	logger.LegacyPrintf(
 		"service.openai_gateway",
 		"OpenAI first output timeout: account=%d model=%s effort=%s phase=%s elapsed=%s limit=%s",

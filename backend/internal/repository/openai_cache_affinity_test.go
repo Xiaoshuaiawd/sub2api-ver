@@ -10,115 +10,187 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func TestOpenAICacheAffinityKeepsWarmSessionsAfterOneSlowRequest(t *testing.T) {
+func newOpenAICacheAffinityTestCache(t *testing.T, now time.Time) (*miniredis.Miniredis, *concurrencyCache) {
+	t.Helper()
 	server := miniredis.RunT(t)
-	server.SetTime(time.Unix(10000, 0))
+	server.SetTime(now)
 	client := redis.NewClient(&redis.Options{Addr: server.Addr()})
 	t.Cleanup(func() { _ = client.Close() })
-	cache := &concurrencyCache{rdb: client}
+	return server, &concurrencyCache{rdb: client}
+}
+
+// A slow first output tells new sessions to look elsewhere. It must never touch
+// the sessions already bound to the account, however many slow samples arrive:
+// their prompt cache lives on that account.
+func TestOpenAICacheAffinitySlowOutputsOnlyStopNewSessionPlacement(t *testing.T) {
+	base := time.Unix(10000, 0)
+	server, cache := newOpenAICacheAffinityTestCache(t, base)
 	ctx := context.Background()
-	hard, err := cache.ObserveOpenAISchedulerGuardLatency(ctx, 7, "slow-1", true)
+	for i, owner := range []string{"slow-1", "slow-2", "slow-3", "slow-4", "slow-5"} {
+		server.SetTime(base.Add(time.Duration(i) * time.Second))
+		require.NoError(t, cache.ObserveOpenAISchedulerGuardLatency(ctx, 7, owner, true))
+	}
+
+	for _, warmSession := range []string{"warm-a", "warm-b"} {
+		available, err := cache.OpenAISchedulerGuardAccountAvailable(ctx, 7, warmSession)
+		require.NoError(t, err)
+		require.True(t, available, "slow outputs must not evict a bound session")
+		allowed, _, err := cache.AdmitOpenAISchedulerGuardAccount(ctx, 7, warmSession)
+		require.NoError(t, err)
+		require.True(t, allowed)
+	}
+	hardCooling, _, err := cache.OpenAISchedulerGuardAccounts(ctx)
 	require.NoError(t, err)
-	require.False(t, hard)
-	warmAvailable, err := cache.OpenAISchedulerGuardAccountAvailable(ctx, 7, "warm-session")
+	require.Empty(t, hardCooling)
+	placementCooling, _, err := cache.OpenAISchedulerGuardNewSessionAccounts(ctx)
 	require.NoError(t, err)
-	require.True(t, warmAvailable)
-	allowed, _, err := cache.AdmitOpenAISchedulerGuardNewSessionAccount(ctx, 7, "new-session")
-	require.NoError(t, err)
-	require.False(t, allowed)
+	require.Equal(t, []int64{7}, placementCooling)
+}
+
+func TestOpenAICacheAffinitySlowMarkExpiresAndFastOutputLeavesNoMark(t *testing.T) {
+	base := time.Unix(10000, 0)
+	server, cache := newOpenAICacheAffinityTestCache(t, base)
+	ctx := context.Background()
+	require.NoError(t, cache.ObserveOpenAISchedulerGuardLatency(ctx, 7, "fast", false))
+	require.NoError(t, cache.ObserveOpenAISchedulerGuardLatency(ctx, 8, "slow", true))
+
 	cooling, _, err := cache.OpenAISchedulerGuardNewSessionAccounts(ctx)
 	require.NoError(t, err)
-	require.Contains(t, cooling, int64(7))
-	allowed, _, err = cache.AdmitOpenAISchedulerGuardAccount(ctx, 7, "warm-session")
-	require.NoError(t, err)
-	require.True(t, allowed)
+	require.Equal(t, []int64{8}, cooling)
 
-	// Errors keep the hard account-wide cooldown authoritative for old and new sessions.
-	require.NoError(t, cache.ObserveOpenAISchedulerGuardOutput(ctx, 7, "upstream-429", time.Minute))
-	allowed, _, err = cache.AdmitOpenAISchedulerGuardAccount(ctx, 7, "warm-session")
-	require.NoError(t, err)
-	require.False(t, allowed)
-}
-
-func TestOpenAICacheAffinityRepeatedSlowRequestsBecomeHardCooldown(t *testing.T) {
-	server := miniredis.RunT(t)
-	base := time.Unix(10000, 0)
-	server.SetTime(base)
-	client := redis.NewClient(&redis.Options{Addr: server.Addr()})
-	t.Cleanup(func() { _ = client.Close() })
-	cache := &concurrencyCache{rdb: client}
-	ctx := context.Background()
-	for index, owner := range []string{"slow-1", "slow-2", "slow-3"} {
-		server.SetTime(base.Add(time.Duration(index) * time.Second))
-		hard, err := cache.ObserveOpenAISchedulerGuardLatency(ctx, 7, owner, true)
-		require.NoError(t, err)
-		require.Equal(t, index == 2, hard)
-	}
-	available, err := cache.OpenAISchedulerGuardAccountAvailable(ctx, 7, "warm")
-	require.NoError(t, err)
-	require.False(t, available)
-	server.SetTime(base.Add(10*time.Minute + 3*time.Second))
-	allowed, claimed, err := cache.AdmitOpenAISchedulerGuardAccount(ctx, 7, "recovery-probe")
-	require.NoError(t, err)
-	require.True(t, allowed && claimed)
-	_, err = cache.ObserveOpenAISchedulerGuardLatency(ctx, 7, "recovery-probe", false)
-	require.NoError(t, err)
-	allowed, _, err = cache.AdmitOpenAISchedulerGuardNewSessionAccount(ctx, 7, "new-session")
-	require.NoError(t, err)
-	require.True(t, allowed)
-}
-
-func TestOpenAICacheAffinitySlowSamplesExpireAndDeduplicate(t *testing.T) {
-	server := miniredis.RunT(t)
-	base := time.Unix(10000, 0)
-	server.SetTime(base)
-	client := redis.NewClient(&redis.Options{Addr: server.Addr()})
-	t.Cleanup(func() { _ = client.Close() })
-	cache := &concurrencyCache{rdb: client}
-	ctx := context.Background()
-	for range 4 {
-		hard, err := cache.ObserveOpenAISchedulerGuardLatency(ctx, 7, "same-request", true)
-		require.NoError(t, err)
-		require.False(t, hard)
-	}
-	_, err := cache.ObserveOpenAISchedulerGuardLatency(ctx, 7, "second", true)
-	require.NoError(t, err)
-	server.SetTime(base.Add(5*time.Minute + time.Millisecond))
-	hard, err := cache.ObserveOpenAISchedulerGuardLatency(ctx, 7, "third-outside-window", true)
-	require.NoError(t, err)
-	require.False(t, hard)
-	server.SetTime(base.Add(16 * time.Minute))
-	allowed, claimed, err := cache.AdmitOpenAISchedulerGuardNewSessionAccount(ctx, 7, "new-session")
-	require.NoError(t, err)
-	require.True(t, allowed)
-	require.False(t, claimed)
+	server.SetTime(base.Add(10*time.Minute + time.Second))
 	cooling, recovering, err := cache.OpenAISchedulerGuardNewSessionAccounts(ctx)
 	require.NoError(t, err)
 	require.Empty(t, cooling)
 	require.Empty(t, recovering)
 }
 
-func TestOpenAICacheAffinityDoesNotClearConcurrentHardError(t *testing.T) {
-	server := miniredis.RunT(t)
+// Upstream errors keep the hard cooldown, and it still wins over the soft mark
+// for warm sessions: an account that returned 429 cannot serve them either.
+func TestOpenAICacheAffinityErrorsKeepHardCooldownForWarmSessions(t *testing.T) {
+	_, cache := newOpenAICacheAffinityTestCache(t, time.Unix(10000, 0))
+	ctx := context.Background()
+	require.NoError(t, cache.ObserveOpenAISchedulerGuardLatency(ctx, 7, "slow", true))
+	require.NoError(t, cache.ObserveOpenAISchedulerGuardOutput(ctx, 7, "upstream-429", time.Minute))
+
+	available, err := cache.OpenAISchedulerGuardAccountAvailable(ctx, 7, "warm-session")
+	require.NoError(t, err)
+	require.False(t, available)
+	allowed, _, err := cache.AdmitOpenAISchedulerGuardAccount(ctx, 7, "warm-session")
+	require.NoError(t, err)
+	require.False(t, allowed)
+}
+
+// A recovery probe that produced output settles the hard cooldown even when the
+// output was slow: slowness alone is not an error, so the account returns to
+// warm sessions at once and new sessions keep avoiding it through the soft mark.
+func TestOpenAICacheAffinitySlowRecoveryProbeReleasesHardCooldown(t *testing.T) {
 	base := time.Unix(10000, 0)
-	server.SetTime(base)
-	client := redis.NewClient(&redis.Options{Addr: server.Addr()})
-	t.Cleanup(func() { _ = client.Close() })
-	cache := &concurrencyCache{rdb: client}
+	server, cache := newOpenAICacheAffinityTestCache(t, base)
+	ctx := context.Background()
+	require.NoError(t, cache.ObserveOpenAISchedulerGuardOutput(ctx, 7, "upstream-429", time.Second))
+	server.SetTime(base.Add(2 * time.Second))
+
+	allowed, claimed, err := cache.AdmitOpenAISchedulerGuardAccount(ctx, 7, "probe")
+	require.NoError(t, err)
+	require.True(t, allowed && claimed)
+	busy, err := cache.OpenAISchedulerGuardAccountAvailable(ctx, 7, "warm-session")
+	require.NoError(t, err)
+	require.False(t, busy, "another request is probing the recovering account")
+
+	require.NoError(t, cache.ObserveOpenAISchedulerGuardLatency(ctx, 7, "probe", true))
+	hardCooling, recovering, err := cache.OpenAISchedulerGuardAccounts(ctx)
+	require.NoError(t, err)
+	require.Empty(t, hardCooling)
+	require.Empty(t, recovering)
+	available, err := cache.OpenAISchedulerGuardAccountAvailable(ctx, 7, "warm-session")
+	require.NoError(t, err)
+	require.True(t, available)
+	placementCooling, _, err := cache.OpenAISchedulerGuardNewSessionAccounts(ctx)
+	require.NoError(t, err)
+	require.Equal(t, []int64{7}, placementCooling)
+}
+
+func TestOpenAICacheAffinityDoesNotClearConcurrentHardError(t *testing.T) {
+	base := time.Unix(10000, 0)
+	server, cache := newOpenAICacheAffinityTestCache(t, base)
 	ctx := context.Background()
 	require.NoError(t, cache.ObserveOpenAISchedulerGuardOutput(ctx, 7, "old-error", time.Second))
 	server.SetTime(base.Add(2 * time.Second))
-	allowed, claimed, err := cache.AdmitOpenAISchedulerGuardNewSessionAccount(ctx, 7, "probe")
+	allowed, claimed, err := cache.AdmitOpenAISchedulerGuardAccount(ctx, 7, "probe")
 	require.NoError(t, err)
 	require.True(t, allowed && claimed)
 	// A different in-flight request observes a real failure during the recovery probe.
 	require.NoError(t, cache.ObserveOpenAISchedulerGuardOutput(ctx, 7, "new-error", 20*time.Minute))
-	_, err = cache.ObserveOpenAISchedulerGuardLatency(ctx, 7, "probe", false)
-	require.NoError(t, err)
-	_, err = cache.ObserveOpenAISchedulerGuardLatency(ctx, 7, "slow-request", true)
-	require.NoError(t, err)
+	require.NoError(t, cache.ObserveOpenAISchedulerGuardLatency(ctx, 7, "probe", false))
+	require.NoError(t, cache.ObserveOpenAISchedulerGuardLatency(ctx, 7, "slow-request", true))
 	server.SetTime(base.Add(15 * time.Minute))
 	available, err := cache.OpenAISchedulerGuardAccountAvailable(ctx, 7, "warm-session")
 	require.NoError(t, err)
 	require.False(t, available)
+}
+
+// A recovery probe that times out without any output did not answer. It must not
+// be settled as recovered: the account stays cooling and new sessions avoid it.
+func TestOpenAICacheAffinityTimedOutRecoveryProbeKeepsAccountCooling(t *testing.T) {
+	base := time.Unix(10000, 0)
+	server, cache := newOpenAICacheAffinityTestCache(t, base)
+	ctx := context.Background()
+	require.NoError(t, cache.ObserveOpenAISchedulerGuardOutput(ctx, 7, "upstream-429", time.Second))
+	server.SetTime(base.Add(2 * time.Second))
+	allowed, claimed, err := cache.AdmitOpenAISchedulerGuardAccount(ctx, 7, "probe")
+	require.NoError(t, err)
+	require.True(t, allowed && claimed)
+
+	require.NoError(t, cache.ObserveOpenAISchedulerGuardTimeout(ctx, 7, "probe", 10*time.Minute))
+
+	available, err := cache.OpenAISchedulerGuardAccountAvailable(ctx, 7, "warm-session")
+	require.NoError(t, err)
+	require.False(t, available, "the account failed its probe and keeps cooling for warm sessions")
+	hardCooling, _, err := cache.OpenAISchedulerGuardAccounts(ctx)
+	require.NoError(t, err)
+	require.Equal(t, []int64{7}, hardCooling)
+	placementCooling, _, err := cache.OpenAISchedulerGuardNewSessionAccounts(ctx)
+	require.NoError(t, err)
+	require.Equal(t, []int64{7}, placementCooling)
+
+	// The lease was released with the failed probe, so the account is not stuck busy:
+	// once the re-armed cooldown ends the next request probes it again.
+	server.SetTime(base.Add(2*time.Second + 10*time.Minute + time.Second))
+	allowed, claimed, err = cache.AdmitOpenAISchedulerGuardAccount(ctx, 7, "next-probe")
+	require.NoError(t, err)
+	require.True(t, allowed && claimed)
+}
+
+// An ordinary timeout only marks the account for new placements: warm sessions
+// keep it, and another request's recovery probe is not disturbed.
+func TestOpenAICacheAffinityOrdinaryTimeoutOnlyMarksPlacement(t *testing.T) {
+	base := time.Unix(10000, 0)
+	server, cache := newOpenAICacheAffinityTestCache(t, base)
+	ctx := context.Background()
+
+	require.NoError(t, cache.ObserveOpenAISchedulerGuardTimeout(ctx, 7, "ordinary", 10*time.Minute))
+	available, err := cache.OpenAISchedulerGuardAccountAvailable(ctx, 7, "warm-session")
+	require.NoError(t, err)
+	require.True(t, available)
+	hardCooling, _, err := cache.OpenAISchedulerGuardAccounts(ctx)
+	require.NoError(t, err)
+	require.Empty(t, hardCooling)
+	placementCooling, _, err := cache.OpenAISchedulerGuardNewSessionAccounts(ctx)
+	require.NoError(t, err)
+	require.Equal(t, []int64{7}, placementCooling)
+
+	// Account 8 is recovering and another request holds its probe lease.
+	require.NoError(t, cache.ObserveOpenAISchedulerGuardOutput(ctx, 8, "upstream-429", time.Second))
+	server.SetTime(base.Add(2 * time.Second))
+	allowed, claimed, err := cache.AdmitOpenAISchedulerGuardAccount(ctx, 8, "probe")
+	require.NoError(t, err)
+	require.True(t, allowed && claimed)
+	require.NoError(t, cache.ObserveOpenAISchedulerGuardTimeout(ctx, 8, "bystander", 10*time.Minute))
+	allowed, _, err = cache.AdmitOpenAISchedulerGuardAccount(ctx, 8, "probe")
+	require.NoError(t, err)
+	require.True(t, allowed, "the probe still owns its lease")
+	busy, err := cache.OpenAISchedulerGuardAccountAvailable(ctx, 8, "warm-session")
+	require.NoError(t, err)
+	require.False(t, busy, "the bystander's timeout did not clear the probe lease")
 }

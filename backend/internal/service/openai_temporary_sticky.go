@@ -79,7 +79,6 @@ func (s *defaultOpenAIAccountScheduler) selectTemporaryStickyAccount(ctx context
 		logOpenAIPromptCacheSticky(ctx, req.GroupID, req.SessionHash, "temporary_eligibility", "concurrency_full", accountID)
 		return nil, binding
 	}
-	rememberOpenAIWarmAccount(ctx, accountID)
 	return attachSelectionProfitGate(ctx, &AccountSelectionResult{
 		Account: account, Acquired: true, ReleaseFunc: result.ReleaseFunc,
 	}), binding

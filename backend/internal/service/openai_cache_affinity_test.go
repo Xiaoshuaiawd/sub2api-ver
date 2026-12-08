@@ -66,17 +66,3 @@ func TestOpenAICacheAffinityReleasesSlotOnCancellation(t *testing.T) {
 	require.Nil(t, result)
 	require.Equal(t, 1, cache.releases)
 }
-
-func TestOpenAICacheAffinityDoesNotChangeOtherTransportScopes(t *testing.T) {
-	cache := &affinityCancellationCache{}
-	manager := &PluginManager{}
-	manager.schedulerGuardID.Store(1)
-	cfg := &config.Config{}
-	cfg.Gateway.OpenAIScheduler.PreserveCacheAffinity = true
-	svc := &OpenAIGatewayService{cfg: cfg, concurrencyService: NewConcurrencyService(cache), pluginManager: manager}
-	require.False(t, svc.preserveOpenAICacheAffinity(context.Background()))
-	ctx := context.WithValue(context.Background(), openAISchedulerStickyWritebackKey{}, &openAISchedulerStickyWriteback{apiKeyID: 1})
-	require.True(t, svc.preserveOpenAICacheAffinity(ctx))
-	manager.schedulerGuardID.Store(0)
-	require.False(t, svc.preserveOpenAICacheAffinity(ctx))
-}
