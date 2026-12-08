@@ -955,9 +955,10 @@ data: {"type":"response.completed","sequence_number":8,"response":{"id":"resp_b"
 			handler.Responses(c)
 			require.False(t, firstSelection.IsZero())
 			elapsed := firstSelection.Sub(start)
-			require.GreaterOrEqual(t, elapsed, time.Second)
+			// The prelude now defaults to a 200–300 ms random wait (previously 1–3 s).
+			require.GreaterOrEqual(t, elapsed, 200*time.Millisecond)
 			// Allow for scheduling and writing the frame after the sampled deadline.
-			require.LessOrEqual(t, elapsed, 3500*time.Millisecond)
+			require.LessOrEqual(t, elapsed, 700*time.Millisecond)
 
 			_, accounts, _ := upstream.snapshot()
 			require.Equal(t, tc.accounts, accounts)

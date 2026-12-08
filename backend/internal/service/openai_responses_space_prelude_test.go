@@ -6,21 +6,40 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Wei-Shaw/sub2api/internal/config"
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/require"
 	"github.com/tidwall/gjson"
 )
 
 func TestOpenAIResponsesPreludeDelayVariesAcrossRange(t *testing.T) {
-	var buckets [4]bool
+	// Default configuration: a 200–300 ms random wait (previously 1–3 s).
+	var buckets [2]bool
 	for range 128 {
-		delay := openAIResponsesPreludeDelay()
-		require.GreaterOrEqual(t, delay, time.Second)
-		require.LessOrEqual(t, delay, 3*time.Second)
-		bucket := min(int((delay-time.Second)/(500*time.Millisecond)), len(buckets)-1)
+		delay := openAIResponsesPreludeDelay(nil)
+		require.GreaterOrEqual(t, delay, 200*time.Millisecond)
+		require.LessOrEqual(t, delay, 300*time.Millisecond)
+		bucket := min(int((delay-200*time.Millisecond)/(50*time.Millisecond)), len(buckets)-1)
 		buckets[bucket] = true
 	}
-	require.Equal(t, [4]bool{true, true, true, true}, buckets)
+	require.Equal(t, [2]bool{true, true}, buckets)
+
+	// An explicit max-delay override is honored.
+	cfg := &config.Config{}
+	cfg.Gateway.OpenAIResponsesSpacePreludeMaxDelayMs = 2000
+	var legacy [4]bool
+	for range 256 {
+		delay := openAIResponsesPreludeDelay(cfg)
+		require.GreaterOrEqual(t, delay, 200*time.Millisecond)
+		require.LessOrEqual(t, delay, 2*time.Second)
+		bucket := min(int((delay-200*time.Millisecond)/(500*time.Millisecond)), len(legacy)-1)
+		legacy[bucket] = true
+	}
+	require.Equal(t, [4]bool{true, true, true, true}, legacy)
+
+	// A max below the floor clamps to the floor.
+	cfg.Gateway.OpenAIResponsesSpacePreludeMaxDelayMs = 50
+	require.Equal(t, 200*time.Millisecond, openAIResponsesPreludeDelay(cfg))
 }
 
 func TestOpenAIResponsesPreludePreservesHeartbeatFrames(t *testing.T) {

@@ -345,6 +345,17 @@ type guardedStickyTestCache struct {
 	schedulerTestGatewayCache
 }
 
+func (c *guardedStickyTestCache) CompareAndBindSessionAccountID(_ context.Context, _ int64, key string, accountID int64, _ []int64, _ time.Duration) (bool, error) {
+	if c.sessionBindings == nil {
+		c.sessionBindings = make(map[string]int64)
+	}
+	if existing, ok := c.sessionBindings[key]; ok && existing != accountID {
+		return false, nil
+	}
+	c.sessionBindings[key] = accountID
+	return true, nil
+}
+
 func (c *guardedStickyTestCache) DeleteSessionAccountIDIfMatch(ctx context.Context, groupID int64, key string, expected int64) error {
 	if c.sessionBindings[key] == expected {
 		return c.DeleteSessionAccountID(ctx, groupID, key)

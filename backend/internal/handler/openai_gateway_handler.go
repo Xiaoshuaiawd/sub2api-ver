@@ -864,6 +864,9 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 			return
 		}
 		sessionHash = ensureOpenAIPoolModeSessionHash(sessionHash, account)
+		// 抢槽/等待可能持续数秒；先写 30 秒的占位绑定，让并发的新会话请求
+		// 在此期间读到同一个账号，避免第二个请求落到别的账号冷预填。
+		h.gatewayService.ProvisionalBindOpenAISchedulerStickyAccount(c.Request.Context(), apiKey.GroupID, sessionHash, selection)
 		reqLog.Debug("openai.account_selected", zap.Int64("account_id", account.ID), zap.String("account_name", account.Name))
 		setOpsSelectedAccount(c, account.ID, account.Platform)
 

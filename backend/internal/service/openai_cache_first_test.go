@@ -414,6 +414,56 @@ func TestOpenAICacheFirstIdleFailoverKeepsSlowMarkedAccountsOut(t *testing.T) {
 	require.Equal(t, 1, cache.poolReads, "idle failover must not run a second pass that ignores the marks")
 }
 
+// A new session that has just been assigned to an account publishes a
+// short-lived provisional binding before its slot is acquired, so a concurrent
+// request of the same session routes to the same account instead of a cold
+// one. Requests that only preserve an existing binding don't publish, and a
+// failed request leaves nothing permanent behind (the 30 s TTL expires).
+func TestOpenAICacheFirstProvisionalBindPublishesNewSessionPlaceholder(t *testing.T) {
+	const sessionHash = "warm-new-session"
+	groupID := int64(10301)
+	sticky := &schedulerTestGatewayCache{sessionBindings: map[string]int64{}}
+	compare := &guardedStickyTestCache{schedulerTestGatewayCache: *sticky}
+	manager := &PluginManager{}
+	manager.schedulerGuardID.Store(1)
+	cfg := &config.Config{}
+	cfg.Gateway.OpenAIScheduler.PreserveCacheAffinity = true
+	svc := &OpenAIGatewayService{cfg: cfg, cache: compare, pluginManager: manager,
+		accountRepo: schedulerTestOpenAIAccountRepo{accounts: cacheFirstTestAccounts(groupID, 1, 2)}}
+	ctx := svc.WithOpenAISchedulerStickyWriteback(context.Background(), sessionHash, 1)
+	require.NotNil(t, openAISchedulerStickyWritebackFromContext(ctx), "WithOpenAISchedulerStickyWriteback requires the GatewayStickySessionCompareCache capability which guardedStickyTestCache implements")
+
+	// PreserveStickyBinding selections (warm spillover) must not publish.
+	svc.ProvisionalBindOpenAISchedulerStickyAccount(ctx, &groupID, sessionHash,
+		&AccountSelectionResult{Account: &Account{ID: 2, Platform: PlatformOpenAI}, preserveStickyBinding: true})
+	require.Empty(t, sticky.sessionBindings)
+
+	// A new-session selection publishes the placeholder for 30 seconds.
+	svc.ProvisionalBindOpenAISchedulerStickyAccount(ctx, &groupID, sessionHash,
+		&AccountSelectionResult{Account: &Account{ID: 2, Platform: PlatformOpenAI}})
+	require.EqualValues(t, 2, sticky.sessionBindings[svc.openAISessionCacheKey(sessionHash)])
+
+	// A request without the write-back state (WebSocket, Chat Completions, ...)
+	// never publishes.
+	svc.ProvisionalBindOpenAISchedulerStickyAccount(context.Background(), &groupID, sessionHash,
+		&AccountSelectionResult{Account: &Account{ID: 2, Platform: PlatformOpenAI}})
+	require.Len(t, sticky.sessionBindings, 1)
+}
+
+// The provisional binding uses the sticky-session compare cache; when that
+// capability is missing, the call is a no-op rather than a panic.
+func TestOpenAICacheFirstProvisionalBindWithoutCompareCache(t *testing.T) {
+	manager := &PluginManager{}
+	manager.schedulerGuardID.Store(1)
+	svc := &OpenAIGatewayService{cfg: &config.Config{}, pluginManager: manager}
+	ctx := svc.WithOpenAISchedulerStickyWriteback(context.Background(), "s", 1)
+	if openAISchedulerStickyWritebackFromContext(ctx) == nil {
+		t.Skip("write-back needs a compare-capable cache")
+	}
+	svc.ProvisionalBindOpenAISchedulerStickyAccount(ctx, nil, "s",
+		&AccountSelectionResult{Account: &Account{ID: 1, Platform: PlatformOpenAI}})
+}
+
 // The timeout observer only acts on guarded OpenAI accounts and live requests.
 func TestOpenAICacheFirstFirstOutputTimeoutObserverSkipsOtherRequests(t *testing.T) {
 	const elapsed = 31 * time.Second

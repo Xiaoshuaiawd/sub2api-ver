@@ -184,6 +184,34 @@ func (s *OpenAIGatewayService) WithOpenAISchedulerStickyWriteback(ctx context.Co
 	return context.WithValue(ctx, openAISchedulerStickyWritebackKey{}, &openAISchedulerStickyWriteback{apiKeyID: apiKeyID})
 }
 
+// ProvisionalBindOpenAISchedulerStickyAccount writes a short-lived placeholder
+// binding immediately after a new session is assigned to an account, before the
+// slot is acquired. Concurrent requests that arrive during the slot-wait window
+// (up to 1.5 s for warm accounts) read the placeholder and route to the same
+// account, avoiding a cold prefill on the second request.
+//
+// The binding is overwritten by CommitOpenAISchedulerStickyAccount on success.
+// A failed or cancelled request lets it expire on its own (TTL = 30 s), so a
+// permanent bad binding is never written. The call is best-effort: Redis errors
+// are logged and ignored.
+func (s *OpenAIGatewayService) ProvisionalBindOpenAISchedulerStickyAccount(ctx context.Context, groupID *int64, sessionHash string, selection *AccountSelectionResult) {
+	if openAISchedulerStickyWritebackFromContext(ctx) == nil || selection == nil || selection.Account == nil {
+		return
+	}
+	if sessionHash == "" || selection.PreservesStickyBinding() {
+		return
+	}
+	cache, ok := s.cache.(GatewayStickySessionCompareCache)
+	if !ok {
+		return
+	}
+	const provisionalTTL = 30 * time.Second
+	writeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), openAISchedulerGuardRedisTimeout)
+	defer cancel()
+	bound, err := cache.CompareAndBindSessionAccountID(writeCtx, derefGroupID(groupID), s.openAISessionCacheKey(sessionHash), selection.Account.ID, nil, provisionalTTL)
+	logOpenAIStickyWrite(ctx, groupID, sessionHash, "provisional_bind", bound, err, selection.Account.ID, provisionalTTL, nil)
+}
+
 // CommitOpenAISchedulerStickyAccount binds a successful account for a new
 // session or replaces an existing binding after an eligible account failure.
 func (s *OpenAIGatewayService) CommitOpenAISchedulerStickyAccount(ctx context.Context, groupID *int64, sessionHash string, selection *AccountSelectionResult, replaceableAccountIDs []int64) error {

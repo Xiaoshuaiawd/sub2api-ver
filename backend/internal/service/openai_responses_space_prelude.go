@@ -10,6 +10,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/Wei-Shaw/sub2api/internal/config"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/openai"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/requestmodel"
 	"github.com/gin-gonic/gin"
@@ -20,8 +21,16 @@ import (
 
 const openAIResponsesPreludeMaxFrame = 64 << 20
 
-func openAIResponsesPreludeDelay() time.Duration {
-	const minDelay, maxDelay = time.Second, 3 * time.Second
+func openAIResponsesPreludeDelay(cfg *config.Config) time.Duration {
+	const minDelay = 200 * time.Millisecond
+	const defaultMaxDelay = 300 * time.Millisecond
+	maxDelay := defaultMaxDelay
+	if cfg != nil && cfg.Gateway.OpenAIResponsesSpacePreludeMaxDelayMs > 0 {
+		maxDelay = time.Duration(cfg.Gateway.OpenAIResponsesSpacePreludeMaxDelayMs) * time.Millisecond
+	}
+	if maxDelay <= minDelay {
+		return minDelay
+	}
 	return minDelay + rand.N(maxDelay-minDelay+time.Nanosecond)
 }
 
@@ -55,7 +64,7 @@ func (s *OpenAIGatewayService) StartOpenAIResponsesSpacePrelude(c *gin.Context, 
 		return nil, nil, nil
 	}
 	ctx := c.Request.Context()
-	if remaining := time.Until(requestStart.Add(openAIResponsesPreludeDelay())); remaining > 0 {
+	if remaining := time.Until(requestStart.Add(openAIResponsesPreludeDelay(s.cfg))); remaining > 0 {
 		timer := time.NewTimer(remaining)
 		defer timer.Stop()
 		select {

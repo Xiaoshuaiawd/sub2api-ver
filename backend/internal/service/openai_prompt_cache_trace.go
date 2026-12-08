@@ -179,7 +179,17 @@ func appendOpenAIPromptCacheTraceSnapshot(fields []zap.Field, headers http.Heade
 			fields = append(fields, zap.String(key.String(), value.String()))
 		case "prompt_cache_key":
 			fields = append(fields, zap.String("prompt_cache_key_sha256", hashOpenAIPromptCacheTraceValue(value.String())))
-		case "instructions", "tools", "tool_choice", "parallel_tool_calls", "reasoning", "text", "context_management",
+		case "instructions":
+			fields = append(fields, zap.String("instructions_sha256", hashOpenAICanonicalTraceValue(value.Raw)))
+			// Byte-level prefix checkpoints so we can measure cross-session sharing
+			// without storing any prompt content. Used purely for analysis; removing
+			// this field never changes routing.
+			if bs := value.String(); len(bs) > 0 {
+				if ph := openAIBytePrefixHashes(bs); len(ph) > 0 {
+					fields = append(fields, zap.Any("instructions_prefix_sha256", ph))
+				}
+			}
+		case "tools", "tool_choice", "parallel_tool_calls", "reasoning", "text", "context_management",
 			"previous_response_id", "conversation", "prompt_cache_options", "prompt_cache_retention":
 			fields = append(fields, zap.String(key.String()+"_sha256", hashOpenAICanonicalTraceValue(value.Raw)))
 		case "client_metadata":
@@ -190,8 +200,49 @@ func appendOpenAIPromptCacheTraceSnapshot(fields []zap.Field, headers http.Heade
 	if !input.Exists() {
 		input = messages
 	}
+	// Byte-level prefix checkpoints on the first string input item (if any),
+	// independent of item count. This covers the common single-giant-message
+	// pattern that history checkpoints cannot see into.
+	if input.Exists() {
+		var firstText string
+		if input.Type == gjson.String {
+			firstText = input.String()
+		} else if input.IsArray() {
+			input.ForEach(func(_, item gjson.Result) bool {
+				if t := item.Get("text").String(); t != "" {
+					firstText = t
+					return false
+				}
+				if t := item.Get("content").String(); item.Get("type").String() == "input_text" && t != "" {
+					firstText = t
+					return false
+				}
+				return true
+			})
+		}
+		if ph := openAIBytePrefixHashes(firstText); len(ph) > 0 {
+			fields = append(fields, zap.Any("first_input_prefix_sha256", ph))
+		}
+	}
 	count, checkpoints := openAIPromptCacheHistoryCheckpoints(input)
 	return append(fields, zap.Int("history_items", count), zap.Any("history_prefix_sha256", checkpoints))
+}
+
+// openAIBytePrefixHashes returns SHA-256 hashes of the first 2, 8, 32, and
+// 64 KiB of text. Only checkpoints that fit within the string are included.
+// This lets analysis measure cross-session instruction/input sharing without
+// storing any prompt content.
+func openAIBytePrefixHashes(text string) map[string]string {
+	const K = 1024
+	out := make(map[string]string, 4)
+	for _, n := range []int{2 * K, 8 * K, 32 * K, 64 * K} {
+		if len(text) < n {
+			break
+		}
+		d := sha256.Sum256([]byte(text[:n]))
+		out[strconv.Itoa(n/K)+"k"] = hex.EncodeToString(d[:8])
+	}
+	return out
 }
 
 func openAIPromptCacheHistoryCheckpoints(history gjson.Result) (int, map[string]string) {

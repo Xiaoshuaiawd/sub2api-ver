@@ -261,7 +261,13 @@ gateway:
   # 启用调度保护后，为 store:false 的 HTTP Responses 普通文本流随机选取 1–3 秒的占位空格发送时间。
   # 发送前完成用户并发、计费和请求准入，发送后进入账号调度。
   # Codex 回合状态使用 Redis 按 API Key、会话、回合及账号隔离保存。
-  openai_responses_space_prelude: false
+    # 开启空格前奏（需同时开启调度插件）。上游选号和首字在内部并发，客户端
+    # 只看到空格流，失败换号时流不破。
+    openai_responses_space_prelude: false
+    # 前奏随机等待上限（毫秒），默认 300ms（约 200–300ms 均匀分布）。
+    # 生产建议保留默认值；需要更长覆盖窗口时可调高，不建议超过 1000ms。
+    # 值小于 200ms 时自动回退到 200ms 下限。
+    openai_responses_space_prelude_max_delay_ms: 300
   # Optional high/xhigh/max override (seconds, 0=use the standard timeout)
   openai_high_effort_first_output_timeout_seconds: 0
   # Max request body size in bytes (default: 256MB)
