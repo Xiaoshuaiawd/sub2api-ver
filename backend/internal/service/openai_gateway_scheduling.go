@@ -1553,15 +1553,8 @@ func (s *OpenAIGatewayService) listSchedulableAccounts(ctx context.Context, grou
 				return nil, fmt.Errorf("%w: %w", ErrOpenAIAccountStateUnavailable, err)
 			}
 			if hit {
-				accounts := snapshot.RequestAccounts()
-				count := 0
-				for i := range accounts {
-					if !s.isOpenAIAccountBlockedBySchedulingThreshold(ctx, &accounts[i]) {
-						accounts[count] = accounts[i]
-						count++
-					}
-				}
-				return accounts[:count], nil
+				// 复用原过滤函数，保证与非快照路径一致（智能路由规则 + 调度阈值）。
+				return s.filterOpenAIAccountsBySchedulingThreshold(ctx, snapshot.RequestAccounts()), nil
 			}
 		}
 		accounts, _, err := s.schedulerSnapshot.ListSchedulableAccounts(ctx, groupID, platform, false)
