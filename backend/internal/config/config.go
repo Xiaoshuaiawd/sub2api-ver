@@ -1519,6 +1519,27 @@ type GatewayOpenAISchedulerConfig struct {
 	StickyEscapeWaitOnBusy bool `mapstructure:"sticky_escape_wait_on_busy"`
 	// StickyEscapeMinSamples: TTFT / 错误率逃逸所需的最少样本数，避免新账号首个样本触发逃逸（默认 0，保持旧行为）
 	StickyEscapeMinSamples int `mapstructure:"sticky_escape_min_samples"`
+
+	// SoftIsolation: 软隔离系统配置
+	SoftIsolation GatewayOpenAISoftIsolationConfig `mapstructure:"soft_isolation"`
+}
+
+// GatewayOpenAISoftIsolationConfig 软隔离系统配置。
+type GatewayOpenAISoftIsolationConfig struct {
+	// Enabled: 是否启用软隔离；默认 false，不改变现有行为
+	Enabled bool `mapstructure:"enabled"`
+	// SevereTTFTMs: 单次首字超过该阈值（毫秒）立即软隔离；默认 30000
+	SevereTTFTMs int `mapstructure:"severe_ttft_ms"`
+	// SlidingTTFTMs: 滑窗慢请求阈值（毫秒）；默认 15000
+	SlidingTTFTMs int `mapstructure:"sliding_ttft_ms"`
+	// SlidingWindow: 滑窗大小（最近 N 次有效请求）；默认 3
+	SlidingWindow int `mapstructure:"sliding_window"`
+	// SlidingCount: 窗口内超过阈值次数触发隔离；默认 2
+	SlidingCount int `mapstructure:"sliding_count"`
+	// RecoveryMinSecs: 每个恢复阶段最少观察秒数；默认 60
+	RecoveryMinSecs int `mapstructure:"recovery_min_secs"`
+	// RecoverySamples: 每个恢复阶段所需健康样本数；默认 3
+	RecoverySamples int `mapstructure:"recovery_samples"`
 }
 
 // GatewayUsageRecordConfig 使用量记录异步队列配置

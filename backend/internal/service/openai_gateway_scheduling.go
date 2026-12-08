@@ -1341,6 +1341,11 @@ func (s *OpenAIGatewayService) selectAccountWithLoadAwareness(ctx context.Contex
 			filterStats.exclude("runtime_blocked")
 			continue
 		}
+		// 软隔离：新会话跳过被隔离账号（粘性账号不受此限制）。
+		if stickyAccountID != acc.ID && s.softIsolationNewSessionBlocked(acc.ID) {
+			filterStats.exclude("soft_isolated")
+			continue
+		}
 		if needsUpstreamCheck && s.isUpstreamModelRestrictedByChannel(ctx, *groupID, acc, requestedModel, requireCompact) {
 			filterStats.exclude("channel_upstream_restricted")
 			continue

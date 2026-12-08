@@ -1052,6 +1052,10 @@ func (s *defaultOpenAIAccountScheduler) buildOpenAIAccountLoadPlan(
 			weights.Reset*resetFactor +
 			weights.QuotaHeadroom*quotaHeadroomFactor +
 			weights.UpstreamCost*(upstreamCostFactor-openAIUpstreamCostNeutralFactor)
+		// 软隔离：恢复中的账号权重乘以流量系数，硬隔离账号已在候选过滤阶段剔除。
+		if w := s.service.softIsolationNewSessionWeight(item.account.ID); w < 1.0 {
+			item.score *= w
+		}
 		if req.StickyWeighted {
 			if req.PreviousResponseCanMove && req.StickyPreviousAccountID > 0 && item.account.ID == req.StickyPreviousAccountID {
 				item.score += weights.Previous
@@ -1502,6 +1506,11 @@ func (s *defaultOpenAIAccountScheduler) selectByLoadBalance(
 		}
 		if s.service.isOpenAIAccountRequestRuntimeBlocked(account, AccountModelMappingInput(ctx, account, req.RequestedModel, req.RequireCompact)) {
 			filterStats.exclude("runtime_blocked")
+			continue
+		}
+		// 软隔离：新会话跳过被隔离账号（粘性请求不受此限制）。
+		if req.StickyAccountID != account.ID && s.service.softIsolationNewSessionBlocked(account.ID) {
+			filterStats.exclude("soft_isolated")
 			continue
 		}
 		// require_privacy_set is a group-scoped eligibility gate. Do not mutate the
@@ -2623,10 +2632,17 @@ func (s *OpenAIGatewayService) ReportOpenAIAccountScheduleResult(account *Accoun
 		s.clearOpenAIAccountModelTransientState(accountID, normalizeOpenAIAccountModelTransientModel(model))
 	}
 	scheduler := s.getOpenAIAccountScheduler(context.Background())
-	if scheduler == nil {
-		return healthTripped
+	if scheduler != nil {
+		scheduler.ReportResult(accountID, success, firstTokenMs)
 	}
-	scheduler.ReportResult(accountID, success, firstTokenMs)
+	// 软隔离上报：有首字数据时更新滑窗状态机。
+	if s.openaiSoftIsolation != nil {
+		ttftMs := -1
+		if firstTokenMs != nil {
+			ttftMs = *firstTokenMs
+		}
+		s.openaiSoftIsolation.RecordResult(accountID, success, ttftMs, s.openAISoftIsolationConfig())
+	}
 	return healthTripped
 }
 
@@ -2683,8 +2699,49 @@ func (s *OpenAIGatewayService) openAIWSLBTopKForRequest(ctx context.Context) int
 	return base
 }
 
-func (s *OpenAIGatewayService) openAIStickyEscapeConfig() openAIStickyEscapeConfig {
-	if s != nil && s.cfg != nil {
+// openAISoftIsolationConfig 读取软隔离配置，填充默认值。
+func (s *OpenAIGatewayService) openAISoftIsolationConfig() OpenAISoftIsolationConfig {
+	cfg := defaultOpenAISoftIsolationConfig()
+	if s == nil || s.cfg == nil {
+		return cfg
+	}
+	sc := s.cfg.Gateway.OpenAIScheduler.SoftIsolation
+	cfg.Enabled = sc.Enabled
+	if sc.SevereTTFTMs > 0 {
+		cfg.SevereTTFTMs = sc.SevereTTFTMs
+	}
+	if sc.SlidingTTFTMs > 0 {
+		cfg.SlidingTTFTMs = sc.SlidingTTFTMs
+	}
+	if sc.SlidingWindow > 0 {
+		cfg.SlidingWindow = sc.SlidingWindow
+	}
+	if sc.SlidingCount > 0 {
+		cfg.SlidingCount = sc.SlidingCount
+	}
+	if sc.RecoveryMinSecs > 0 {
+		cfg.RecoveryMinSecs = sc.RecoveryMinSecs
+	}
+	if sc.RecoverySamples > 0 {
+		cfg.RecoverySamples = sc.RecoverySamples
+	}
+	return cfg
+}
+
+// softIsolationNewSessionWeight 返回账号的新会话权重系数（0=禁止，0<w<1=恢复中，1=正常）。
+func (s *OpenAIGatewayService) softIsolationNewSessionWeight(accountID int64) float64 {
+	if s == nil || s.openaiSoftIsolation == nil {
+		return 1.0
+	}
+	return s.openaiSoftIsolation.NewSessionWeight(accountID, s.openAISoftIsolationConfig())
+}
+
+// softIsolationNewSessionBlocked 新会话是否完全被软隔离禁止。
+func (s *OpenAIGatewayService) softIsolationNewSessionBlocked(accountID int64) bool {
+	return s.softIsolationNewSessionWeight(accountID) == 0
+}
+
+func (s *OpenAIGatewayService) openAIStickyEscapeConfig() openAIStickyEscapeConfig {	if s != nil && s.cfg != nil {
 		cfg := s.cfg.Gateway.OpenAIScheduler
 		enabled := cfg.StickyEscapeEnabled
 		if !enabled && cfg.StickyEscapeTTFTMs == 0 && cfg.StickyEscapeErrorRate == 0 {

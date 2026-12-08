@@ -474,6 +474,22 @@ gateway:
     sticky_escape_wait_on_busy: false
     # TTFT / 错误率逃逸所需的最少样本数，避免新账号一次慢请求就触发逃逸；0 表示不要求（保持旧行为），建议 3~5
     sticky_escape_min_samples: 0
+    # 软隔离系统：账号持续首字过慢时停止接收新会话，已有会话和正在执行的请求不受影响
+    soft_isolation:
+      # enabled: 是否启用软隔离；默认 false，不改变现有行为
+      enabled: false
+      # severe_ttft_ms: 单次首字超过该阈值（毫秒）立即软隔离；默认 30000
+      severe_ttft_ms: 30000
+      # sliding_ttft_ms: 滑窗慢请求阈值（毫秒）；默认 15000
+      sliding_ttft_ms: 15000
+      # sliding_window: 滑窗大小（最近 N 次有效请求）；默认 3
+      sliding_window: 3
+      # sliding_count: 窗口内超过阈值次数触发隔离；默认 2
+      sliding_count: 2
+      # recovery_min_secs: 每个恢复阶段最少观察秒数；默认 60
+      recovery_min_secs: 60
+      # recovery_samples: 每个恢复阶段所需健康样本数；默认 3
+      recovery_samples: 3
   # OpenAI HTTP upstream protocol strategy.
   # OpenAI HTTP 上游协议策略（默认 HTTP/2；代理明确不兼容时可临时回退 HTTP/1.1）。
   openai_http2:
