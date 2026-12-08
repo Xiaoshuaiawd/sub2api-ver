@@ -505,7 +505,13 @@ func ProvideSchedulerSnapshotService(
 	cfg *config.Config,
 ) *SchedulerSnapshotService {
 	svc := NewSchedulerSnapshotService(cache, outboxRepo, accountRepo, groupRepo, cfg)
-	svc.Start()
+	// A rolling gateway replica can use the shared snapshots while existing
+	// replicas retain ownership of the startup rebuild and outbox polling.
+	if os.Getenv("POOL_SCHEDULER_SNAPSHOT_FOLLOWER") == "1" {
+		logger.LegacyPrintf("service.scheduler_snapshot", "Scheduler snapshot background workers delegated to existing replica")
+	} else {
+		svc.Start()
+	}
 	return svc
 }
 

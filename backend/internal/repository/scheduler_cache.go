@@ -253,9 +253,10 @@ return 1
 )
 
 type schedulerCache struct {
-	rdb            *redis.Client
-	mgetChunkSize  int
-	writeChunkSize int
+	rdb                   *redis.Client
+	mgetChunkSize         int
+	writeChunkSize        int
+	legacyOpenAISnapshots legacyOpenAISnapshotCache
 
 	// now 是进程内快照缓存判定条目年龄的时钟。
 	now func() time.Time
@@ -320,11 +321,12 @@ func newSchedulerCacheWithChunkSizes(rdb *redis.Client, mgetChunkSize, writeChun
 		writeChunkSize = defaultSchedulerSnapshotWriteChunkSize
 	}
 	return &schedulerCache{
-		rdb:             rdb,
-		mgetChunkSize:   mgetChunkSize,
-		writeChunkSize:  writeChunkSize,
-		now:             time.Now,
-		snapshotEntries: make(map[string]*schedulerSnapshotEntry),
+		rdb:                   rdb,
+		mgetChunkSize:         mgetChunkSize,
+		writeChunkSize:        writeChunkSize,
+		now:                   time.Now,
+		snapshotEntries:       make(map[string]*schedulerSnapshotEntry),
+		legacyOpenAISnapshots: legacyOpenAISnapshotCache{refills: make(chan struct{}, legacyOpenAISnapshotMaxRefills)},
 	}
 }
 
@@ -1496,6 +1498,58 @@ func marshalSchedulerCacheAccount(account service.Account) ([]byte, []byte, erro
 		return nil, nil, fmt.Errorf("marshal account metadata: %w", err)
 	}
 	return fullPayload, metaPayload, nil
+}
+
+// readSnapshotVersion reads account metadata for a specific active version tag.
+// Returns accounts, total wire bytes, hit=false when the snapshot is empty or any
+// account key is missing, and an error on Redis or decode failures.
+func (c *schedulerCache) readSnapshotVersion(ctx context.Context, bucket service.SchedulerBucket, activeVal string, mget func(context.Context, []string) ([]any, error)) ([]*service.Account, int64, bool, error) {
+	snapshotKey := schedulerSnapshotKey(bucket, activeVal)
+	ids, err := c.rdb.ZRange(ctx, snapshotKey, 0, -1).Result()
+	if err != nil {
+		return nil, 0, false, fmt.Errorf("scheduler snapshot member IDs: %w", err)
+	}
+	if len(ids) == 0 {
+		return nil, 0, false, nil
+	}
+
+	keys := make([]string, 0, len(ids))
+	lastUsedKeys := make([]string, 0, len(ids))
+	for _, id := range ids {
+		keys = append(keys, schedulerAccountMetaKey(id))
+		lastUsedKeys = append(lastUsedKeys, schedulerLastUsedKey(id))
+	}
+	values, err := mget(ctx, keys)
+	if err != nil {
+		return nil, 0, false, fmt.Errorf("scheduler snapshot account metadata: %w", err)
+	}
+	lastUsedValues, err := mget(ctx, lastUsedKeys)
+	if err != nil {
+		return nil, 0, false, fmt.Errorf("scheduler snapshot last-used metadata: %w", err)
+	}
+
+	accounts := make([]*service.Account, 0, len(values))
+	var wireBytes int64
+	for i, val := range values {
+		if val == nil {
+			return nil, 0, false, nil
+		}
+		account, err := decodeCachedAccount(val)
+		if err != nil {
+			return nil, 0, false, fmt.Errorf("scheduler snapshot decode account metadata: %w", err)
+		}
+		if err := applySchedulerLastUsed(account, lastUsedValues[i]); err != nil {
+			return nil, 0, false, fmt.Errorf("scheduler snapshot decode last-used metadata: %w", err)
+		}
+		switch payload := val.(type) {
+		case string:
+			wireBytes += int64(len(payload))
+		case []byte:
+			wireBytes += int64(len(payload))
+		}
+		accounts = append(accounts, account)
+	}
+	return accounts, wireBytes, true, nil
 }
 
 func (c *schedulerCache) mgetChunked(ctx context.Context, keys []string) ([]any, error) {

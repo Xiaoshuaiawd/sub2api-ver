@@ -1201,12 +1201,32 @@ func (s *OpenAIGatewayService) selectAccountWithLoadAwareness(ctx context.Contex
 		return markStickySessionHit(selection, stickyHit), selectErr
 	}
 
-	accounts, err := s.listSchedulableAccounts(ctx, groupID, platform)
-	if err != nil {
-		return nil, err
+	var accounts []Account
+	loadAccounts := func() error {
+		var err error
+		accounts, err = s.listSchedulableAccounts(ctx, groupID, platform)
+		if err == nil && len(accounts) == 0 {
+			err = noAvailableOpenAISelectionError(requestedModel, false, openAISelectionFilterStats{}.summary(""))
+		}
+		return err
 	}
-	if len(accounts) == 0 {
-		return nil, noAvailableOpenAISelectionError(requestedModel, false, openAISelectionFilterStats{}.summary(""))
+	// Fast path: check whether the sticky-bound account is still in the active
+	// snapshot without loading the full candidate list.
+	stickyInSnapshot := false
+	if openAILegacySnapshotEnabled && platform == PlatformOpenAI &&
+		sessionHash != "" && stickyAccountID > 0 && s.schedulerSnapshot != nil {
+		if _, excluded := excludedIDs[stickyAccountID]; !excluded {
+			hit, err := s.schedulerSnapshot.HasLegacyOpenAIStickyMember(ctx, groupID, stickyAccountID)
+			if err != nil {
+				return nil, fmt.Errorf("%w: %w", ErrOpenAIAccountStateUnavailable, err)
+			}
+			stickyInSnapshot = hit
+		}
+	}
+	if !stickyInSnapshot {
+		if err := loadAccounts(); err != nil {
+			return nil, err
+		}
 	}
 
 	isExcluded := func(accountID int64) bool {
@@ -1273,6 +1293,13 @@ func (s *OpenAIGatewayService) selectAccountWithLoadAwareness(ctx context.Contex
 	}
 
 	// ============ Layer 2: Load-aware selection ============
+	// If the sticky fast path determined group membership, the full account list
+	// was not loaded yet. Load it now before the load-aware pass.
+	if accounts == nil {
+		if err := loadAccounts(); err != nil {
+			return nil, err
+		}
+	}
 	// Per-pass parent-health cache to avoid repeated DB calls when multiple shadow
 	// accounts share the same parent.
 	parentCacheL2 := make(map[int64]*Account)
@@ -1520,6 +1547,23 @@ func (s *OpenAIGatewayService) selectAccountWithLoadAwareness(ctx context.Contex
 func (s *OpenAIGatewayService) listSchedulableAccounts(ctx context.Context, groupID *int64, platform string) ([]Account, error) {
 	platform = NormalizeOpenAICompatiblePlatform(platform)
 	if s.schedulerSnapshot != nil {
+		if openAILegacySnapshotEnabled && platform == PlatformOpenAI {
+			snapshot, hit, err := s.schedulerSnapshot.ListLegacyOpenAIAccountSnapshot(ctx, groupID)
+			if err != nil {
+				return nil, fmt.Errorf("%w: %w", ErrOpenAIAccountStateUnavailable, err)
+			}
+			if hit {
+				accounts := snapshot.RequestAccounts()
+				count := 0
+				for i := range accounts {
+					if !s.isOpenAIAccountBlockedBySchedulingThreshold(ctx, &accounts[i]) {
+						accounts[count] = accounts[i]
+						count++
+					}
+				}
+				return accounts[:count], nil
+			}
+		}
 		accounts, _, err := s.schedulerSnapshot.ListSchedulableAccounts(ctx, groupID, platform, false)
 		if err != nil {
 			return accounts, err
