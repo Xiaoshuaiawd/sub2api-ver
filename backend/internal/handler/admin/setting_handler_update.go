@@ -296,6 +296,20 @@ type UpdateSettingsRequest struct {
 	OpenAIAdvancedSchedulerWeightPreviousResponse      *string  `json:"openai_advanced_scheduler_weight_previous_response"`
 	OpenAIAdvancedSchedulerWeightSessionSticky         *string  `json:"openai_advanced_scheduler_weight_session_sticky"`
 
+	// 网关调度热更新配置
+	OpenAIStickyEscapeWaitOnBusy         *bool    `json:"openai_sticky_escape_wait_on_busy"`
+	OpenAIStickyEscapeMinSamples         *int     `json:"openai_sticky_escape_min_samples"`
+	OpenAITTFTEWMAAlpha                  *float64 `json:"openai_ttft_ewma_alpha"`
+	OpenAISoftIsolationEnabled           *bool    `json:"openai_soft_isolation_enabled"`
+	OpenAISoftIsolationSevereTTFTMs      *int     `json:"openai_soft_isolation_severe_ttft_ms"`
+	OpenAISoftIsolationSlidingTTFTMs     *int     `json:"openai_soft_isolation_sliding_ttft_ms"`
+	OpenAISoftIsolationSlidingWindow     *int     `json:"openai_soft_isolation_sliding_window"`
+	OpenAISoftIsolationSlidingCount      *int     `json:"openai_soft_isolation_sliding_count"`
+	OpenAISoftIsolationRecoveryMinSecs   *int     `json:"openai_soft_isolation_recovery_min_secs"`
+	OpenAISoftIsolationRecoverySamples   *int     `json:"openai_soft_isolation_recovery_samples"`
+	OpenAISoftIsolationOutlierMultiplier *float64 `json:"openai_soft_isolation_outlier_multiplier"`
+	OpenAISoftIsolationMaxIsolationRatio *float64 `json:"openai_soft_isolation_max_isolation_ratio"`
+
 	// 余额不足提醒
 	BalanceLowNotifyEnabled         *bool                   `json:"balance_low_notify_enabled"`
 	BalanceLowNotifyThreshold       *float64                `json:"balance_low_notify_threshold"`
@@ -1908,6 +1922,55 @@ func (h *SettingHandler) UpdateSettings(c *gin.Context) {
 		OpenAIAdvancedSchedulerWeightUpstreamCost:     stringSetting(req.OpenAIAdvancedSchedulerWeightUpstreamCost, previousSettings.OpenAIAdvancedSchedulerWeightUpstreamCost),
 		OpenAIAdvancedSchedulerWeightPreviousResponse: stringSetting(req.OpenAIAdvancedSchedulerWeightPreviousResponse, previousSettings.OpenAIAdvancedSchedulerWeightPreviousResponse),
 		OpenAIAdvancedSchedulerWeightSessionSticky:    stringSetting(req.OpenAIAdvancedSchedulerWeightSessionSticky, previousSettings.OpenAIAdvancedSchedulerWeightSessionSticky),
+		// 网关调度热更新配置
+		OpenAIStickyEscapeWaitOnBusy: func() bool {
+			if req.OpenAIStickyEscapeWaitOnBusy != nil { return *req.OpenAIStickyEscapeWaitOnBusy }
+			return previousSettings.OpenAIStickyEscapeWaitOnBusy
+		}(),
+		OpenAIStickyEscapeMinSamples: func() int {
+			if req.OpenAIStickyEscapeMinSamples != nil { return *req.OpenAIStickyEscapeMinSamples }
+			return previousSettings.OpenAIStickyEscapeMinSamples
+		}(),
+		OpenAITTFTEWMAAlpha: func() float64 {
+			if req.OpenAITTFTEWMAAlpha != nil { return *req.OpenAITTFTEWMAAlpha }
+			return previousSettings.OpenAITTFTEWMAAlpha
+		}(),
+		OpenAISoftIsolationEnabled: func() bool {
+			if req.OpenAISoftIsolationEnabled != nil { return *req.OpenAISoftIsolationEnabled }
+			return previousSettings.OpenAISoftIsolationEnabled
+		}(),
+		OpenAISoftIsolationSevereTTFTMs: func() int {
+			if req.OpenAISoftIsolationSevereTTFTMs != nil { return *req.OpenAISoftIsolationSevereTTFTMs }
+			return previousSettings.OpenAISoftIsolationSevereTTFTMs
+		}(),
+		OpenAISoftIsolationSlidingTTFTMs: func() int {
+			if req.OpenAISoftIsolationSlidingTTFTMs != nil { return *req.OpenAISoftIsolationSlidingTTFTMs }
+			return previousSettings.OpenAISoftIsolationSlidingTTFTMs
+		}(),
+		OpenAISoftIsolationSlidingWindow: func() int {
+			if req.OpenAISoftIsolationSlidingWindow != nil { return *req.OpenAISoftIsolationSlidingWindow }
+			return previousSettings.OpenAISoftIsolationSlidingWindow
+		}(),
+		OpenAISoftIsolationSlidingCount: func() int {
+			if req.OpenAISoftIsolationSlidingCount != nil { return *req.OpenAISoftIsolationSlidingCount }
+			return previousSettings.OpenAISoftIsolationSlidingCount
+		}(),
+		OpenAISoftIsolationRecoveryMinSecs: func() int {
+			if req.OpenAISoftIsolationRecoveryMinSecs != nil { return *req.OpenAISoftIsolationRecoveryMinSecs }
+			return previousSettings.OpenAISoftIsolationRecoveryMinSecs
+		}(),
+		OpenAISoftIsolationRecoverySamples: func() int {
+			if req.OpenAISoftIsolationRecoverySamples != nil { return *req.OpenAISoftIsolationRecoverySamples }
+			return previousSettings.OpenAISoftIsolationRecoverySamples
+		}(),
+		OpenAISoftIsolationOutlierMultiplier: func() float64 {
+			if req.OpenAISoftIsolationOutlierMultiplier != nil { return *req.OpenAISoftIsolationOutlierMultiplier }
+			return previousSettings.OpenAISoftIsolationOutlierMultiplier
+		}(),
+		OpenAISoftIsolationMaxIsolationRatio: func() float64 {
+			if req.OpenAISoftIsolationMaxIsolationRatio != nil { return *req.OpenAISoftIsolationMaxIsolationRatio }
+			return previousSettings.OpenAISoftIsolationMaxIsolationRatio
+		}(),
 		BalanceLowNotifyEnabled: func() bool {
 			if req.BalanceLowNotifyEnabled != nil {
 				return *req.BalanceLowNotifyEnabled

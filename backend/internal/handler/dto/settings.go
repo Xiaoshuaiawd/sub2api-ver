@@ -270,6 +270,20 @@ type SystemSettings struct {
 	OpenAIAdvancedSchedulerWeightPreviousResponse          string   `json:"openai_advanced_scheduler_weight_previous_response"`
 	OpenAIAdvancedSchedulerWeightSessionSticky             string   `json:"openai_advanced_scheduler_weight_session_sticky"`
 	OpenAIAdvancedSchedulerEffectiveLBTopK                 string   `json:"openai_advanced_scheduler_effective_lb_top_k"`
+
+	// 网关调度热更新配置（粘性逃逸 + 软隔离 + EWMA）
+	OpenAIStickyEscapeWaitOnBusy          bool    `json:"openai_sticky_escape_wait_on_busy"`
+	OpenAIStickyEscapeMinSamples          int     `json:"openai_sticky_escape_min_samples"`
+	OpenAITTFTEWMAAlpha                   float64 `json:"openai_ttft_ewma_alpha"`
+	OpenAISoftIsolationEnabled            bool    `json:"openai_soft_isolation_enabled"`
+	OpenAISoftIsolationSevereTTFTMs       int     `json:"openai_soft_isolation_severe_ttft_ms"`
+	OpenAISoftIsolationSlidingTTFTMs      int     `json:"openai_soft_isolation_sliding_ttft_ms"`
+	OpenAISoftIsolationSlidingWindow      int     `json:"openai_soft_isolation_sliding_window"`
+	OpenAISoftIsolationSlidingCount       int     `json:"openai_soft_isolation_sliding_count"`
+	OpenAISoftIsolationRecoveryMinSecs    int     `json:"openai_soft_isolation_recovery_min_secs"`
+	OpenAISoftIsolationRecoverySamples    int     `json:"openai_soft_isolation_recovery_samples"`
+	OpenAISoftIsolationOutlierMultiplier  float64 `json:"openai_soft_isolation_outlier_multiplier"`
+	OpenAISoftIsolationMaxIsolationRatio  float64 `json:"openai_soft_isolation_max_isolation_ratio"`
 	OpenAIAdvancedSchedulerEffectiveWeightPriority         string   `json:"openai_advanced_scheduler_effective_weight_priority"`
 	OpenAIAdvancedSchedulerEffectiveWeightLoad             string   `json:"openai_advanced_scheduler_effective_weight_load"`
 	OpenAIAdvancedSchedulerEffectiveWeightQueue            string   `json:"openai_advanced_scheduler_effective_weight_queue"`

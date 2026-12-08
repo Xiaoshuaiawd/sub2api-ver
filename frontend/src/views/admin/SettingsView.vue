@@ -6501,6 +6501,99 @@
         </div>
         <!-- /Tab: Gateway — Claude Code, Scheduling -->
 
+        <!-- Tab: Gateway Scheduler -->
+        <div v-show="activeTab === 'gateway'" class="space-y-6 mt-0">
+          <!-- 粘性逃逸热更新 -->
+          <div class="card">
+            <div class="border-b border-gray-100 px-6 py-4 dark:border-dark-700">
+              <h2 class="text-lg font-semibold text-gray-900 dark:text-white">
+                {{ t("admin.settings.schedulerConfig.stickyEscapeTitle") }}
+              </h2>
+              <p class="mt-1 text-sm text-gray-500 dark:text-gray-400">
+                {{ t("admin.settings.schedulerConfig.stickyEscapeDesc") }}
+              </p>
+            </div>
+            <div class="space-y-5 p-6">
+              <div class="flex items-center justify-between">
+                <div>
+                  <label class="font-medium text-gray-900 dark:text-white">{{ t("admin.settings.schedulerConfig.waitOnBusy") }}</label>
+                  <p class="text-sm text-gray-500 dark:text-gray-400">{{ t("admin.settings.schedulerConfig.waitOnBusyHint") }}</p>
+                </div>
+                <Toggle v-model="form.openai_sticky_escape_wait_on_busy" />
+              </div>
+              <div>
+                <label class="mb-2 block text-sm font-medium text-gray-700 dark:text-gray-300">{{ t("admin.settings.schedulerConfig.minSamples") }}</label>
+                <input v-model.number="form.openai_sticky_escape_min_samples" type="number" min="0" class="input w-32" />
+                <p class="mt-1 text-xs text-gray-500 dark:text-gray-400">{{ t("admin.settings.schedulerConfig.minSamplesHint") }}</p>
+              </div>
+              <div>
+                <label class="mb-2 block text-sm font-medium text-gray-700 dark:text-gray-300">{{ t("admin.settings.schedulerConfig.ttftEWMAAlpha") }}</label>
+                <input v-model.number="form.openai_ttft_ewma_alpha" type="number" min="0.01" max="0.99" step="0.01" class="input w-32" />
+                <p class="mt-1 text-xs text-gray-500 dark:text-gray-400">{{ t("admin.settings.schedulerConfig.ttftEWMAAlphaHint") }}</p>
+              </div>
+            </div>
+          </div>
+
+          <!-- 软隔离 -->
+          <div class="card">
+            <div class="border-b border-gray-100 px-6 py-4 dark:border-dark-700">
+              <h2 class="text-lg font-semibold text-gray-900 dark:text-white">
+                {{ t("admin.settings.schedulerConfig.softIsolationTitle") }}
+              </h2>
+              <p class="mt-1 text-sm text-gray-500 dark:text-gray-400">
+                {{ t("admin.settings.schedulerConfig.softIsolationDesc") }}
+              </p>
+            </div>
+            <div class="space-y-5 p-6">
+              <div class="flex items-center justify-between">
+                <div>
+                  <label class="font-medium text-gray-900 dark:text-white">{{ t("admin.settings.schedulerConfig.softIsolationEnabled") }}</label>
+                  <p class="text-sm text-gray-500 dark:text-gray-400">{{ t("admin.settings.schedulerConfig.softIsolationEnabledHint") }}</p>
+                </div>
+                <Toggle v-model="form.openai_soft_isolation_enabled" />
+              </div>
+              <template v-if="form.openai_soft_isolation_enabled">
+                <div class="grid grid-cols-2 gap-4 sm:grid-cols-3">
+                  <div>
+                    <label class="mb-1 block text-xs font-medium text-gray-600 dark:text-gray-400">{{ t("admin.settings.schedulerConfig.severeTTFTMs") }}</label>
+                    <input v-model.number="form.openai_soft_isolation_severe_ttft_ms" type="number" min="1000" class="input w-full" />
+                  </div>
+                  <div>
+                    <label class="mb-1 block text-xs font-medium text-gray-600 dark:text-gray-400">{{ t("admin.settings.schedulerConfig.slidingTTFTMs") }}</label>
+                    <input v-model.number="form.openai_soft_isolation_sliding_ttft_ms" type="number" min="1000" class="input w-full" />
+                  </div>
+                  <div>
+                    <label class="mb-1 block text-xs font-medium text-gray-600 dark:text-gray-400">{{ t("admin.settings.schedulerConfig.slidingWindow") }}</label>
+                    <input v-model.number="form.openai_soft_isolation_sliding_window" type="number" min="1" class="input w-full" />
+                  </div>
+                  <div>
+                    <label class="mb-1 block text-xs font-medium text-gray-600 dark:text-gray-400">{{ t("admin.settings.schedulerConfig.slidingCount") }}</label>
+                    <input v-model.number="form.openai_soft_isolation_sliding_count" type="number" min="1" class="input w-full" />
+                  </div>
+                  <div>
+                    <label class="mb-1 block text-xs font-medium text-gray-600 dark:text-gray-400">{{ t("admin.settings.schedulerConfig.recoveryMinSecs") }}</label>
+                    <input v-model.number="form.openai_soft_isolation_recovery_min_secs" type="number" min="0" class="input w-full" />
+                  </div>
+                  <div>
+                    <label class="mb-1 block text-xs font-medium text-gray-600 dark:text-gray-400">{{ t("admin.settings.schedulerConfig.recoverySamples") }}</label>
+                    <input v-model.number="form.openai_soft_isolation_recovery_samples" type="number" min="1" class="input w-full" />
+                  </div>
+                  <div>
+                    <label class="mb-1 block text-xs font-medium text-gray-600 dark:text-gray-400">{{ t("admin.settings.schedulerConfig.outlierMultiplier") }}</label>
+                    <input v-model.number="form.openai_soft_isolation_outlier_multiplier" type="number" min="0" step="0.1" class="input w-full" />
+                    <p class="mt-1 text-xs text-gray-400 dark:text-gray-500">{{ t("admin.settings.schedulerConfig.outlierMultiplierHint") }}</p>
+                  </div>
+                  <div>
+                    <label class="mb-1 block text-xs font-medium text-gray-600 dark:text-gray-400">{{ t("admin.settings.schedulerConfig.maxIsolationRatio") }}</label>
+                    <input v-model.number="form.openai_soft_isolation_max_isolation_ratio" type="number" min="0" max="1" step="0.05" class="input w-full" />
+                    <p class="mt-1 text-xs text-gray-400 dark:text-gray-500">{{ t("admin.settings.schedulerConfig.maxIsolationRatioHint") }}</p>
+                  </div>
+                </div>
+              </template>
+            </div>
+          </div>
+        </div>
+
         <!-- Tab: General -->
         <div v-show="activeTab === 'general'" class="space-y-6">
           <!-- Site Settings -->
@@ -9031,12 +9124,8 @@
           <BackupSettings />
         </div>
 
-        <div v-show="activeTab === 'juice'" id="settings-section-juice-fixer" tabindex="-1">
-          <JuiceFixerSection />
-        </div>
-
         <!-- Save dock — sticky so long tabs never require scrolling to the end -->
-        <div v-show="activeTab !== 'backup' && activeTab !== 'juice'" class="settings-save-dock">
+        <div v-show="activeTab !== 'backup'" class="settings-save-dock">
           <button
             type="submit"
             :disabled="saving || loadFailed"
@@ -9169,7 +9258,6 @@ import { readProModeEnabled, writeProModeEnabled } from "@/utils/proMode";
 import ProxySelector from "@/components/common/ProxySelector.vue";
 import ImageUpload from "@/components/common/ImageUpload.vue";
 import BackupSettings from "@/views/admin/BackupView.vue";
-import JuiceFixerSection from "@/views/admin/settings/JuiceFixerSection.vue";
 import IntelligenceRulesSection from "@/views/admin/settings/IntelligenceRulesSection.vue";
 import EmailTemplateEditor from "@/views/admin/settings/EmailTemplateEditor.vue";
 import RechargeBonusTierEditor from "@/components/admin/settings/RechargeBonusTierEditor.vue";
@@ -9242,8 +9330,7 @@ type SettingsTab =
   | "gateway"
   | "payment"
   | "email"
-  | "backup"
-  | "juice";
+  | "backup";
 const activeTab = ref<SettingsTab>("general");
 const settingsTabs = [
   { key: "general" as SettingsTab, icon: "home" as const },
@@ -9255,7 +9342,6 @@ const settingsTabs = [
   { key: "payment" as SettingsTab, icon: "creditCard" as const },
   { key: "email" as SettingsTab, icon: "mail" as const },
   { key: "backup" as SettingsTab, icon: "database" as const },
-  { key: "juice" as SettingsTab, icon: "bolt" as const },
 ];
 
 const settingsTabKeyboardActions = {
@@ -9902,6 +9988,19 @@ type SettingsForm = Omit<
   openai_advanced_scheduler_weight_upstream_cost: string;
   openai_advanced_scheduler_weight_previous_response: string;
   openai_advanced_scheduler_weight_session_sticky: string;
+  // 网关调度热更新配置
+  openai_sticky_escape_wait_on_busy: boolean;
+  openai_sticky_escape_min_samples: number;
+  openai_ttft_ewma_alpha: number;
+  openai_soft_isolation_enabled: boolean;
+  openai_soft_isolation_severe_ttft_ms: number;
+  openai_soft_isolation_sliding_ttft_ms: number;
+  openai_soft_isolation_sliding_window: number;
+  openai_soft_isolation_sliding_count: number;
+  openai_soft_isolation_recovery_min_secs: number;
+  openai_soft_isolation_recovery_samples: number;
+  openai_soft_isolation_outlier_multiplier: number;
+  openai_soft_isolation_max_isolation_ratio: number;
   // 充值赠送阶梯编辑态：允许留空的行，提交时清洗为 RechargeBonusTier[]
   payment_recharge_bonus_tiers: RechargeBonusTierDraft[];
   payment_recharge_bonus_mode: RechargeBonusMode;
@@ -10160,6 +10259,19 @@ const form = reactive<SettingsForm>({
   openai_advanced_scheduler_weight_upstream_cost: "",
   openai_advanced_scheduler_weight_previous_response: "",
   openai_advanced_scheduler_weight_session_sticky: "",
+  // 网关调度热更新配置
+  openai_sticky_escape_wait_on_busy: false,
+  openai_sticky_escape_min_samples: 0,
+  openai_ttft_ewma_alpha: 0.2,
+  openai_soft_isolation_enabled: false,
+  openai_soft_isolation_severe_ttft_ms: 30000,
+  openai_soft_isolation_sliding_ttft_ms: 15000,
+  openai_soft_isolation_sliding_window: 3,
+  openai_soft_isolation_sliding_count: 2,
+  openai_soft_isolation_recovery_min_secs: 60,
+  openai_soft_isolation_recovery_samples: 3,
+  openai_soft_isolation_outlier_multiplier: 0,
+  openai_soft_isolation_max_isolation_ratio: 0,
   // Gateway forwarding behavior
   openai_ttft_mode: "semantic",
   enable_fingerprint_unification: true,
@@ -12000,6 +12112,19 @@ async function saveSettings() {
         form.openai_advanced_scheduler_weight_previous_response.trim(),
       openai_advanced_scheduler_weight_session_sticky:
         form.openai_advanced_scheduler_weight_session_sticky.trim(),
+      // 网关调度热更新配置
+      openai_sticky_escape_wait_on_busy: form.openai_sticky_escape_wait_on_busy,
+      openai_sticky_escape_min_samples: Number(form.openai_sticky_escape_min_samples) || 0,
+      openai_ttft_ewma_alpha: Number(form.openai_ttft_ewma_alpha) || 0.2,
+      openai_soft_isolation_enabled: form.openai_soft_isolation_enabled,
+      openai_soft_isolation_severe_ttft_ms: Number(form.openai_soft_isolation_severe_ttft_ms) || 30000,
+      openai_soft_isolation_sliding_ttft_ms: Number(form.openai_soft_isolation_sliding_ttft_ms) || 15000,
+      openai_soft_isolation_sliding_window: Number(form.openai_soft_isolation_sliding_window) || 3,
+      openai_soft_isolation_sliding_count: Number(form.openai_soft_isolation_sliding_count) || 2,
+      openai_soft_isolation_recovery_min_secs: Number(form.openai_soft_isolation_recovery_min_secs) || 60,
+      openai_soft_isolation_recovery_samples: Number(form.openai_soft_isolation_recovery_samples) || 3,
+      openai_soft_isolation_outlier_multiplier: Number(form.openai_soft_isolation_outlier_multiplier) || 0,
+      openai_soft_isolation_max_isolation_ratio: Number(form.openai_soft_isolation_max_isolation_ratio) || 0,
       // 余额、订阅到期与账号限额通知
       balance_low_notify_enabled: form.balance_low_notify_enabled,
       balance_low_notify_threshold:

@@ -549,6 +549,20 @@ func (s *SettingService) buildSystemSettingsUpdates(ctx context.Context, setting
 	updates[SettingKeyOpenAIAdvancedSchedulerWeightPreviousResponse] = settings.OpenAIAdvancedSchedulerWeightPreviousResponse
 	updates[SettingKeyOpenAIAdvancedSchedulerWeightSessionSticky] = settings.OpenAIAdvancedSchedulerWeightSessionSticky
 
+	// 网关调度热更新配置
+	updates[SettingKeyOpenAIStickyEscapeWaitOnBusy] = strconv.FormatBool(settings.OpenAIStickyEscapeWaitOnBusy)
+	updates[SettingKeyOpenAIStickyEscapeMinSamples] = strconv.Itoa(settings.OpenAIStickyEscapeMinSamples)
+	updates[SettingKeyOpenAITTFTEWMAAlpha] = strconv.FormatFloat(settings.OpenAITTFTEWMAAlpha, 'f', -1, 64)
+	updates[SettingKeyOpenAISoftIsolationEnabled] = strconv.FormatBool(settings.OpenAISoftIsolationEnabled)
+	updates[SettingKeyOpenAISoftIsolationSevereTTFTMs] = strconv.Itoa(settings.OpenAISoftIsolationSevereTTFTMs)
+	updates[SettingKeyOpenAISoftIsolationSlidingTTFTMs] = strconv.Itoa(settings.OpenAISoftIsolationSlidingTTFTMs)
+	updates[SettingKeyOpenAISoftIsolationSlidingWindow] = strconv.Itoa(settings.OpenAISoftIsolationSlidingWindow)
+	updates[SettingKeyOpenAISoftIsolationSlidingCount] = strconv.Itoa(settings.OpenAISoftIsolationSlidingCount)
+	updates[SettingKeyOpenAISoftIsolationRecoveryMinSecs] = strconv.Itoa(settings.OpenAISoftIsolationRecoveryMinSecs)
+	updates[SettingKeyOpenAISoftIsolationRecoverySamples] = strconv.Itoa(settings.OpenAISoftIsolationRecoverySamples)
+	updates[SettingKeyOpenAISoftIsolationOutlierMultiplier] = strconv.FormatFloat(settings.OpenAISoftIsolationOutlierMultiplier, 'f', -1, 64)
+	updates[SettingKeyOpenAISoftIsolationMaxIsolationRatio] = strconv.FormatFloat(settings.OpenAISoftIsolationMaxIsolationRatio, 'f', -1, 64)
+
 	// 余额、订阅到期与账号限额通知
 	updates[SettingKeyBalanceLowNotifyEnabled] = strconv.FormatBool(settings.BalanceLowNotifyEnabled)
 	updates[SettingKeyBalanceLowNotifyThreshold] = strconv.FormatFloat(settings.BalanceLowNotifyThreshold, 'f', 8, 64)

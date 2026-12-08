@@ -666,6 +666,22 @@ const (
 	SettingKeyOpenAIAdvancedSchedulerWeightPreviousResponse      = "openai_advanced_scheduler_weight_previous_response"
 	SettingKeyOpenAIAdvancedSchedulerWeightSessionSticky         = "openai_advanced_scheduler_weight_session_sticky"
 
+	// 粘性逃逸热更新配置
+	SettingKeyOpenAIStickyEscapeWaitOnBusy  = "openai_sticky_escape_wait_on_busy"
+	SettingKeyOpenAIStickyEscapeMinSamples  = "openai_sticky_escape_min_samples"
+	// TTFT EWMA 平滑系数热更新
+	SettingKeyOpenAITTFTEWMAAlpha = "openai_ttft_ewma_alpha"
+	// 软隔离热更新配置
+	SettingKeyOpenAISoftIsolationEnabled           = "openai_soft_isolation_enabled"
+	SettingKeyOpenAISoftIsolationSevereTTFTMs      = "openai_soft_isolation_severe_ttft_ms"
+	SettingKeyOpenAISoftIsolationSlidingTTFTMs     = "openai_soft_isolation_sliding_ttft_ms"
+	SettingKeyOpenAISoftIsolationSlidingWindow     = "openai_soft_isolation_sliding_window"
+	SettingKeyOpenAISoftIsolationSlidingCount      = "openai_soft_isolation_sliding_count"
+	SettingKeyOpenAISoftIsolationRecoveryMinSecs   = "openai_soft_isolation_recovery_min_secs"
+	SettingKeyOpenAISoftIsolationRecoverySamples   = "openai_soft_isolation_recovery_samples"
+	SettingKeyOpenAISoftIsolationOutlierMultiplier = "openai_soft_isolation_outlier_multiplier"
+	SettingKeyOpenAISoftIsolationMaxIsolationRatio = "openai_soft_isolation_max_isolation_ratio"
+
 	// SettingKeyBackendModeEnabled Backend 模式：禁用用户注册和自助服务，仅管理员可登录
 	SettingKeyBackendModeEnabled = "backend_mode_enabled"
 

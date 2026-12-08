@@ -951,6 +951,20 @@ func (s *SettingService) parseSettings(settings map[string]string) *SystemSettin
 	result.OpenAIAdvancedSchedulerWeightPreviousResponse = strings.TrimSpace(settings[SettingKeyOpenAIAdvancedSchedulerWeightPreviousResponse])
 	result.OpenAIAdvancedSchedulerWeightSessionSticky = strings.TrimSpace(settings[SettingKeyOpenAIAdvancedSchedulerWeightSessionSticky])
 	result.OpenAIAdvancedSchedulerEffectiveLBTopK = s.openAIAdvancedSchedulerEffectiveLBTopK()
+
+	// 网关调度热更新配置
+	result.OpenAIStickyEscapeWaitOnBusy = settings[SettingKeyOpenAIStickyEscapeWaitOnBusy] == "true"
+	result.OpenAIStickyEscapeMinSamples = parsePositiveIntSetting(settings[SettingKeyOpenAIStickyEscapeMinSamples])
+	result.OpenAITTFTEWMAAlpha = parsePositiveFloatSetting(settings[SettingKeyOpenAITTFTEWMAAlpha])
+	result.OpenAISoftIsolationEnabled = settings[SettingKeyOpenAISoftIsolationEnabled] == "true"
+	result.OpenAISoftIsolationSevereTTFTMs = parsePositiveIntSetting(settings[SettingKeyOpenAISoftIsolationSevereTTFTMs])
+	result.OpenAISoftIsolationSlidingTTFTMs = parsePositiveIntSetting(settings[SettingKeyOpenAISoftIsolationSlidingTTFTMs])
+	result.OpenAISoftIsolationSlidingWindow = parsePositiveIntSetting(settings[SettingKeyOpenAISoftIsolationSlidingWindow])
+	result.OpenAISoftIsolationSlidingCount = parsePositiveIntSetting(settings[SettingKeyOpenAISoftIsolationSlidingCount])
+	result.OpenAISoftIsolationRecoveryMinSecs = parsePositiveIntSetting(settings[SettingKeyOpenAISoftIsolationRecoveryMinSecs])
+	result.OpenAISoftIsolationRecoverySamples = parsePositiveIntSetting(settings[SettingKeyOpenAISoftIsolationRecoverySamples])
+	result.OpenAISoftIsolationOutlierMultiplier = parsePositiveFloatSetting(settings[SettingKeyOpenAISoftIsolationOutlierMultiplier])
+	result.OpenAISoftIsolationMaxIsolationRatio = parsePositiveFloatSetting(settings[SettingKeyOpenAISoftIsolationMaxIsolationRatio])
 	effectiveWeights := s.openAIAdvancedSchedulerEffectiveWeights()
 	result.OpenAIAdvancedSchedulerEffectiveWeightPriority = formatOpenAIAdvancedSchedulerFloat(effectiveWeights.Priority)
 	result.OpenAIAdvancedSchedulerEffectiveWeightLoad = formatOpenAIAdvancedSchedulerFloat(effectiveWeights.Load)
@@ -1360,4 +1374,28 @@ func normalizeTablePreferences(defaultPageSize int, options []int) (int, []int) 
 	}
 
 	return defaultPageSize, normalizedOptions
+}
+
+func parsePositiveIntSetting(raw string) int {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return 0
+	}
+	v, err := strconv.Atoi(raw)
+	if err != nil || v < 0 {
+		return 0
+	}
+	return v
+}
+
+func parsePositiveFloatSetting(raw string) float64 {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return 0
+	}
+	v, err := strconv.ParseFloat(raw, 64)
+	if err != nil || v < 0 {
+		return 0
+	}
+	return v
 }

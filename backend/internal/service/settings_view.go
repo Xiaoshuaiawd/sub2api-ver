@@ -302,6 +302,20 @@ type SystemSettings struct {
 	OpenAIAdvancedSchedulerEffectiveWeightPreviousResponse string
 	OpenAIAdvancedSchedulerEffectiveWeightSessionSticky    string
 
+	// 网关调度热更新配置
+	OpenAIStickyEscapeWaitOnBusy         bool
+	OpenAIStickyEscapeMinSamples         int
+	OpenAITTFTEWMAAlpha                  float64
+	OpenAISoftIsolationEnabled           bool
+	OpenAISoftIsolationSevereTTFTMs      int
+	OpenAISoftIsolationSlidingTTFTMs     int
+	OpenAISoftIsolationSlidingWindow     int
+	OpenAISoftIsolationSlidingCount      int
+	OpenAISoftIsolationRecoveryMinSecs   int
+	OpenAISoftIsolationRecoverySamples   int
+	OpenAISoftIsolationOutlierMultiplier float64
+	OpenAISoftIsolationMaxIsolationRatio float64
+
 	// 余额不足提醒
 	BalanceLowNotifyEnabled     bool
 	BalanceLowNotifyThreshold   float64
