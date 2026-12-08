@@ -1397,6 +1397,13 @@ func (s *OpenAIGatewayService) selectAccountWithLoadAwareness(ctx context.Contex
 			if a.loadInfo.LoadRate != b.loadInfo.LoadRate {
 				return a.loadInfo.LoadRate < b.loadInfo.LoadRate
 			}
+			// TTFT 分档平局决胜：在同优先级、同负载率时优先选首字快的账号。
+			// 未知账号（无样本）归为中间档，不惩罚也不加分。
+			tierA := openAILegacyTTFTTier(s.openaiAccountStats, a.account.ID)
+			tierB := openAILegacyTTFTTier(s.openaiAccountStats, b.account.ID)
+			if tierA != tierB {
+				return tierA < tierB
+			}
 			switch {
 			case a.account.LastUsedAt == nil && b.account.LastUsedAt != nil:
 				return true

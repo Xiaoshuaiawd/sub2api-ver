@@ -1057,6 +1057,11 @@ func (s *defaultOpenAIAccountScheduler) buildOpenAIAccountLoadPlan(
 		if item.hasTTFT && hasTTFTSample && maxTTFT > minTTFT {
 			ttftFactor = 1 - clamp01((item.ttft-minTTFT)/(maxTTFT-minTTFT))
 		}
+		// 绝对阈值惩罚：无论池内其他账号的 TTFT 表现如何，超过阈值的账号额外折扣。
+		// 防止全池慢时相对归一化将所有账号压缩到接近的分数，让慢账号仍然靠后。
+		if item.hasTTFT {
+			ttftFactor *= openAITTFTAbsolutePenaltyFactor(item.ttft)
+		}
 		resetFactor := 0.0
 		if weights.Reset > 0 && hasResetSample {
 			if end, ok := openAISchedulingResetWindowEnd(item.account, now); ok {
