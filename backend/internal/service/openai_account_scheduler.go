@@ -399,6 +399,9 @@ func (s *defaultOpenAIAccountScheduler) Select(
 	}
 	ctx = withOpenAIImageSizeStickyAccount(withOpenAIImageSizeStickyAccount(ctx, req.StickyAccountID), req.StickyPreviousAccountID)
 	start := time.Now()
+	if state := openAISchedulerStickyWritebackFromContext(ctx); state != nil {
+		state.warmAccountID.Store(0)
+	}
 	// 命名返回值保证 defer 写入的耗时同时返回给调用方。
 	defer func() {
 		decision.LatencyMs = time.Since(start).Milliseconds()
@@ -657,11 +660,15 @@ func (s *defaultOpenAIAccountScheduler) selectBySessionHash(
 		return nil, true, nil
 	}
 	limit := account.Concurrency
-	result, acquireErr := s.service.tryAcquireAccountSlot(ctx, accountID, limit)
+	result, acquireErr := s.service.tryAcquireOpenAIWarmAccountSlot(ctx, accountID, limit)
+	if acquireErr != nil && ctx.Err() != nil {
+		return nil, false, ctx.Err()
+	}
 	if acquireErr != nil && req.DisableStickyEscape {
 		return nil, false, acquireErr
 	}
 	if acquireErr == nil && result != nil && result.Acquired {
+		rememberOpenAIWarmAccount(ctx, accountID)
 		if !req.PreserveStickyBinding {
 			_ = s.service.refreshStickySessionTTL(ctx, req.GroupID, sessionHash, s.service.openAIWSSessionStickyTTL())
 		}

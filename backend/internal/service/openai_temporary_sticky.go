@@ -68,7 +68,7 @@ func (s *defaultOpenAIAccountScheduler) selectTemporaryStickyAccount(ctx context
 		logOpenAIPromptCacheSticky(ctx, req.GroupID, req.SessionHash, "temporary_eligibility", reason, accountID)
 		return nil, binding
 	}
-	result, acquireErr := s.service.tryAcquireAccountSlot(ctx, accountID, account.Concurrency)
+	result, acquireErr := s.service.tryAcquireOpenAIWarmAccountSlot(ctx, accountID, account.Concurrency)
 	if acquireErr != nil {
 		logOpenAIPromptCacheSticky(ctx, req.GroupID, req.SessionHash, "temporary_eligibility", "slot_acquire_error", accountID)
 		return nil, binding
@@ -79,6 +79,7 @@ func (s *defaultOpenAIAccountScheduler) selectTemporaryStickyAccount(ctx context
 		logOpenAIPromptCacheSticky(ctx, req.GroupID, req.SessionHash, "temporary_eligibility", "concurrency_full", accountID)
 		return nil, binding
 	}
+	rememberOpenAIWarmAccount(ctx, accountID)
 	return attachSelectionProfitGate(ctx, &AccountSelectionResult{
 		Account: account, Acquired: true, ReleaseFunc: result.ReleaseFunc,
 	}), binding

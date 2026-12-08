@@ -74,6 +74,10 @@ func (c *concurrencyCache) OpenAISchedulerGuardAccounts(ctx context.Context) (co
 	if err != nil {
 		return nil, nil, err
 	}
+	return parseOpenAISchedulerGuardAccounts(values)
+}
+
+func parseOpenAISchedulerGuardAccounts(values []string) (cooling, recovering []int64, err error) {
 	now, err := strconv.ParseInt(values[0], 10, 64)
 	if err != nil {
 		return nil, nil, err

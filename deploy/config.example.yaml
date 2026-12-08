@@ -470,6 +470,9 @@ gateway:
       upstream_cost: 0.0
   # OpenAI 高级调度器补充配置
   openai_scheduler:
+    # 调度插件开启时保护已绑定会话。单次慢首字仅限制新会话 10 分钟，
+    # 5 分钟内三次才触发全账号冷却；满并发时共享 1.5 秒额外轮询预算。
+    preserve_cache_affinity: true
     # 是否允许 session_hash sticky 在账号健康度恶化时临时逃逸；false 可一键回退旧行为
     sticky_escape_enabled: true
     # TTFT EWMA 超过该阈值（毫秒）时跳过 sticky，默认 15s，避免轻微抖动就逃逸

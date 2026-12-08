@@ -784,6 +784,23 @@ func TestLoadDefaultGrokFreeQuotaSoftGate(t *testing.T) {
 	require.Equal(t, 60, cfg.Gateway.Grok.FreeQuotaStatsCacheSeconds)
 }
 
+func TestLoadOpenAICacheAffinity(t *testing.T) {
+	for _, tc := range []struct {
+		name, env string
+		want      bool
+	}{
+		{"default", "", true}, {"disabled", "false", false}, {"enabled", "true", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			resetViperWithJWTSecret(t)
+			t.Setenv("GATEWAY_OPENAI_SCHEDULER_PRESERVE_CACHE_AFFINITY", tc.env)
+			cfg, err := Load()
+			require.NoError(t, err)
+			require.Equal(t, tc.want, cfg.Gateway.OpenAIScheduler.PreserveCacheAffinity)
+		})
+	}
+}
+
 func TestLoadDefaultOpenAIHTTP2Enabled(t *testing.T) {
 	resetViperWithJWTSecret(t)
 
