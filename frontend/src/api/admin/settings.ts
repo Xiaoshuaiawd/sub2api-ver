@@ -1069,6 +1069,18 @@ export interface UpdateSettingsRequest {
   openai_advanced_scheduler_weight_upstream_cost?: string;
   openai_advanced_scheduler_weight_previous_response?: string;
   openai_advanced_scheduler_weight_session_sticky?: string;
+  openai_sticky_escape_wait_on_busy?: boolean;
+  openai_sticky_escape_min_samples?: number;
+  openai_ttft_ewma_alpha?: number;
+  openai_soft_isolation_enabled?: boolean;
+  openai_soft_isolation_severe_ttft_ms?: number;
+  openai_soft_isolation_sliding_ttft_ms?: number;
+  openai_soft_isolation_sliding_window?: number;
+  openai_soft_isolation_sliding_count?: number;
+  openai_soft_isolation_recovery_min_secs?: number;
+  openai_soft_isolation_recovery_samples?: number;
+  openai_soft_isolation_outlier_multiplier?: number;
+  openai_soft_isolation_max_isolation_ratio?: number;
   // 余额、订阅到期与账号限额通知
   balance_low_notify_enabled?: boolean;
   balance_low_notify_threshold?: number;
