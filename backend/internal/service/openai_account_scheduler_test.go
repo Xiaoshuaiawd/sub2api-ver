@@ -2570,9 +2570,9 @@ func TestOpenAIGatewayService_SelectAccountWithScheduler_SessionStickyEscapeByTT
 		openaiAccountStats: newOpenAIAccountRuntimeStats(),
 	}
 	fastTTFT := 14999
-	svc.openaiAccountStats.report(21101, true, &fastTTFT)
+	svc.openaiAccountStats.report(21101, true, &fastTTFT, 0)
 	stableTTFT := 14999
-	svc.openaiAccountStats.report(21101, true, &stableTTFT)
+	svc.openaiAccountStats.report(21101, true, &stableTTFT, 0)
 
 	selection, decision, err := svc.SelectAccountWithScheduler(ctx, &groupID, "", "session_hash_sticky_ttft", "gpt-5.1", nil, OpenAIUpstreamTransportAny, false)
 	require.NoError(t, err)
@@ -2587,7 +2587,7 @@ func TestOpenAIGatewayService_SelectAccountWithScheduler_SessionStickyEscapeByTT
 
 	slowTTFT := 20000
 	for i := 0; i < 3; i++ {
-		svc.openaiAccountStats.report(21101, true, &slowTTFT)
+		svc.openaiAccountStats.report(21101, true, &slowTTFT, 0)
 	}
 
 	selection, decision, err = svc.SelectAccountWithScheduler(ctx, &groupID, "", "session_hash_sticky_ttft", "gpt-5.1", nil, OpenAIUpstreamTransportAny, false)
@@ -2624,7 +2624,7 @@ func TestOpenAIGatewayService_SelectAccountWithScheduler_SessionStickyEscapeByEr
 		openaiAccountStats: newOpenAIAccountRuntimeStats(),
 	}
 	for i := 0; i < 3; i++ {
-		svc.openaiAccountStats.report(21201, false, nil)
+		svc.openaiAccountStats.report(21201, false, nil, 0)
 	}
 	selection, decision, err := svc.SelectAccountWithScheduler(ctx, &groupID, "", "session_hash_sticky_error_rate", "gpt-5.1", nil, OpenAIUpstreamTransportAny, false)
 	require.NoError(t, err)
@@ -2637,7 +2637,7 @@ func TestOpenAIGatewayService_SelectAccountWithScheduler_SessionStickyEscapeByEr
 		selection.ReleaseFunc()
 	}
 	for i := 0; i < 2; i++ {
-		svc.openaiAccountStats.report(21201, false, nil)
+		svc.openaiAccountStats.report(21201, false, nil, 0)
 	}
 
 	selection, decision, err = svc.SelectAccountWithScheduler(ctx, &groupID, "", "session_hash_sticky_error_rate", "gpt-5.1", nil, OpenAIUpstreamTransportAny, false)
@@ -2723,9 +2723,9 @@ func TestOpenAIGatewayService_SelectAccountWithScheduler_SessionStickyEscapeDisa
 		openaiAccountStats: newOpenAIAccountRuntimeStats(),
 	}
 	slowTTFT := 20000
-	svc.openaiAccountStats.report(21401, true, &slowTTFT)
+	svc.openaiAccountStats.report(21401, true, &slowTTFT, 0)
 	for i := 0; i < 5; i++ {
-		svc.openaiAccountStats.report(21401, false, nil)
+		svc.openaiAccountStats.report(21401, false, nil, 0)
 	}
 
 	selection, decision, err := svc.SelectAccountWithScheduler(ctx, &groupID, "", "session_hash_sticky_disabled", "gpt-5.1", nil, OpenAIUpstreamTransportAny, false)
@@ -2977,9 +2977,9 @@ func TestDefaultOpenAIAccountScheduler_ShouldEscapeStickyAccount_ThresholdBounda
 	stats := newOpenAIAccountRuntimeStats()
 	accountID := int64(21501)
 	ttft := 15000
-	stats.report(accountID, true, &ttft)
-	stats.report(accountID, false, nil)
-	stats.report(accountID, true, nil)
+	stats.report(accountID, true, &ttft, 0)
+	stats.report(accountID, false, nil, 0)
+	stats.report(accountID, true, nil, 0)
 	scheduler := &defaultOpenAIAccountScheduler{stats: stats}
 
 	reason, errorRate, observedTTFT, shouldEscape := scheduler.shouldEscapeStickyAccount(accountID, openAIStickyEscapeConfig{
@@ -2993,7 +2993,7 @@ func TestDefaultOpenAIAccountScheduler_ShouldEscapeStickyAccount_ThresholdBounda
 	require.InDelta(t, 15000, observedTTFT, 1e-9)
 
 	for i := 0; i < 4; i++ {
-		stats.report(accountID, false, nil)
+		stats.report(accountID, false, nil, 0)
 	}
 	reason, errorRate, _, shouldEscape = scheduler.shouldEscapeStickyAccount(accountID, openAIStickyEscapeConfig{
 		enabled:   true,
@@ -3446,11 +3446,11 @@ func intPtrForTest(v int) *int {
 
 func TestOpenAIAccountRuntimeStats_ReportAndSnapshot(t *testing.T) {
 	stats := newOpenAIAccountRuntimeStats()
-	stats.report(1001, true, nil)
+	stats.report(1001, true, nil, 0)
 	firstTTFT := 100
-	stats.report(1001, false, &firstTTFT)
+	stats.report(1001, false, &firstTTFT, 0)
 	secondTTFT := 200
-	stats.report(1001, false, &secondTTFT)
+	stats.report(1001, false, &secondTTFT, 0)
 
 	errorRate, ttft, hasTTFT := stats.snapshot(1001)
 	require.True(t, hasTTFT)
@@ -3477,7 +3477,7 @@ func TestOpenAIAccountRuntimeStats_ReportConcurrent(t *testing.T) {
 				accountID := int64(i%accountCount + 1)
 				success := (i+worker)%3 != 0
 				ttft := 80 + (i+worker)%40
-				stats.report(accountID, success, &ttft)
+				stats.report(accountID, success, &ttft, 0)
 			}
 		}()
 	}

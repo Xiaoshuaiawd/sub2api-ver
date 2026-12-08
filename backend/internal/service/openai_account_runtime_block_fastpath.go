@@ -256,6 +256,10 @@ func (s *OpenAIGatewayService) markOpenAIOAuth429RateLimited(ctx context.Context
 	}
 	s.BlockAccountScheduling(account, cooldownUntil, "429")
 	s.openaiOAuth429RetryStartedAt.Delete(account.ID)
+	// 动态 RPM：仅针对明确的 RPM 限流（非配额耗尽）触发乘法降级。
+	if disposition == openAIOAuth429Transient && s.openaiDynamicRPM != nil {
+		s.openaiDynamicRPM.Record429(account.ID, account.GetBaseRPM())
+	}
 }
 
 func (s *OpenAIGatewayService) shouldRetryOpenAIOAuth429OnSameAccount(account *Account, statusCode int, shouldDisable bool) bool {

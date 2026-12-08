@@ -499,6 +499,8 @@ type OpenAIGatewayService struct {
 	openaiProxyStreamCircuit       *openAIProxyStreamCircuit
 	openaiProxyStreamFailOpenLogAt atomic.Int64
 	openaiSoftIsolation            *openAISoftIsolationStore
+	openaiOverloadStore            *openAIOverloadStore
+	openaiDynamicRPM               *openAIDynamicRPMStore
 
 	openaiWSFallbackUntil               sync.Map // key: int64(accountID), value: time.Time
 	openaiAccountRuntimeBlockUntil      sync.Map // key: int64(accountID), value: time.Time
@@ -592,6 +594,8 @@ func NewOpenAIGatewayService(
 		codexSnapshotThrottle: newAccountWriteThrottle(openAICodexSnapshotPersistMinInterval),
 		openaiModelTransient:  newOpenAIAccountModelTransientState(openAIModelTransientDefaultMax),
 		openaiSoftIsolation:   newOpenAISoftIsolationStore(),
+		openaiOverloadStore:   newOpenAIOverloadStore(),
+		openaiDynamicRPM:      newOpenAIDynamicRPMStore(),
 	}
 	if rateLimitService != nil {
 		rateLimitService.SetAccountRuntimeBlocker(svc)

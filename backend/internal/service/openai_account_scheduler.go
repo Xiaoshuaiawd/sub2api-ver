@@ -239,11 +239,15 @@ func updateEWMAAtomic(target *atomic.Uint64, sample float64, alpha float64) {
 	}
 }
 
-func (s *openAIAccountRuntimeStats) report(accountID int64, success bool, firstTokenMs *int) {
+func (s *openAIAccountRuntimeStats) report(accountID int64, success bool, firstTokenMs *int, ttftAlpha float64) {
 	if s == nil || accountID <= 0 {
 		return
 	}
-	const alpha = 0.2
+	const defaultAlpha = 0.2
+	alpha := defaultAlpha
+	if ttftAlpha > 0 && ttftAlpha < 1 {
+		alpha = ttftAlpha
+	}
 	stat := s.loadOrCreate(accountID)
 	stat.samples.Add(1)
 
@@ -308,6 +312,35 @@ func (s *openAIAccountRuntimeStats) sampleCounts(accountID int64) (samples int64
 		return 0, 0
 	}
 	return stat.samples.Load(), stat.ttftSamples.Load()
+}
+
+// PoolMedianTTFT 返回当前进程内所有已有 TTFT 样本的账号的中位数（毫秒）。
+// 样本数为 0 时返回 0。
+func (s *openAIAccountRuntimeStats) PoolMedianTTFT() float64 {
+	if s == nil {
+		return 0
+	}
+	var values []float64
+	s.accounts.Range(func(_, v any) bool {
+		stat, _ := v.(*openAIAccountRuntimeStat)
+		if stat == nil {
+			return true
+		}
+		ttft := math.Float64frombits(stat.ttftEWMABits.Load())
+		if !math.IsNaN(ttft) && ttft > 0 {
+			values = append(values, ttft)
+		}
+		return true
+	})
+	n := len(values)
+	if n == 0 {
+		return 0
+	}
+	sort.Float64s(values)
+	if n%2 == 1 {
+		return values[n/2]
+	}
+	return (values[n/2-1] + values[n/2]) / 2
 }
 
 func (s *openAIAccountRuntimeStats) size() int {
@@ -1055,6 +1088,21 @@ func (s *defaultOpenAIAccountScheduler) buildOpenAIAccountLoadPlan(
 		// 软隔离：恢复中的账号权重乘以流量系数，硬隔离账号已在候选过滤阶段剔除。
 		if w := s.service.softIsolationNewSessionWeight(item.account.ID); w < 1.0 {
 			item.score *= w
+		}
+		// Overloaded 健康系数：过载账号分数降权。
+		if s.service.openaiOverloadStore != nil {
+			if hf := s.service.openaiOverloadStore.HealthFactor(item.account.ID); hf < 1.0 {
+				item.score *= hf
+			}
+		}
+		// 动态 RPM：受限账号分数降权。
+		if s.service.openaiDynamicRPM != nil {
+			if configuredRPM := item.account.GetBaseRPM(); configuredRPM > 0 {
+				util := s.service.openaiDynamicRPM.RPMUtilization(item.account.ID, configuredRPM)
+				if util > 0 {
+					item.score *= (1.0 - util)
+				}
+			}
 		}
 		if req.StickyWeighted {
 			if req.PreviousResponseCanMove && req.StickyPreviousAccountID > 0 && item.account.ID == req.StickyPreviousAccountID {
@@ -1895,7 +1943,11 @@ func (s *defaultOpenAIAccountScheduler) ReportResult(accountID int64, success bo
 	if s == nil || s.stats == nil {
 		return
 	}
-	s.stats.report(accountID, success, firstTokenMs)
+	var ttftAlpha float64
+	if s.service != nil && s.service.cfg != nil {
+		ttftAlpha = s.service.cfg.Gateway.OpenAIScheduler.TTFTEWMAAlpha
+	}
+	s.stats.report(accountID, success, firstTokenMs, ttftAlpha)
 }
 
 func (s *defaultOpenAIAccountScheduler) ReportSwitch() {
@@ -2641,7 +2693,21 @@ func (s *OpenAIGatewayService) ReportOpenAIAccountScheduleResult(account *Accoun
 		if firstTokenMs != nil {
 			ttftMs = *firstTokenMs
 		}
-		s.openaiSoftIsolation.RecordResult(accountID, success, ttftMs, s.openAISoftIsolationConfig())
+		var poolMedian float64
+		poolSize := 0
+		if s.openaiAccountStats != nil {
+			poolMedian = s.openaiAccountStats.PoolMedianTTFT()
+			poolSize = s.openaiAccountStats.size()
+		}
+		s.openaiSoftIsolation.RecordResult(accountID, success, ttftMs, s.openAISoftIsolationConfig(), poolMedian, poolSize)
+	}
+	// Overloaded 健康系数上报：成功时逐步恢复。
+	if s.openaiOverloadStore != nil && success {
+		s.openaiOverloadStore.RecordSuccess(accountID)
+	}
+	// 动态 RPM：成功时推进恢复。
+	if s.openaiDynamicRPM != nil && success {
+		s.openaiDynamicRPM.RecordSuccess(accountID, account.GetBaseRPM())
 	}
 	return healthTripped
 }
@@ -2724,6 +2790,12 @@ func (s *OpenAIGatewayService) openAISoftIsolationConfig() OpenAISoftIsolationCo
 	}
 	if sc.RecoverySamples > 0 {
 		cfg.RecoverySamples = sc.RecoverySamples
+	}
+	if sc.OutlierMultiplier > 0 {
+		cfg.OutlierMultiplier = sc.OutlierMultiplier
+	}
+	if sc.MaxIsolationRatio > 0 {
+		cfg.MaxIsolationRatio = sc.MaxIsolationRatio
 	}
 	return cfg
 }

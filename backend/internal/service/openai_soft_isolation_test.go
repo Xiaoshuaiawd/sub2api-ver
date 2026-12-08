@@ -29,7 +29,7 @@ func TestSoftIsolation_HealthyByDefault(t *testing.T) {
 func TestSoftIsolation_SevereTTFTTriggersImmediately(t *testing.T) {
 	store := newOpenAISoftIsolationStore()
 	cfg := testIsolationCfg()
-	store.RecordResult(1, true, 31000, cfg)
+	store.RecordResult(1, true, 31000, cfg, 0, 0)
 	require.True(t, store.IsNewSessionBlocked(1, cfg))
 }
 
@@ -37,28 +37,28 @@ func TestSoftIsolation_SlidingWindowTriggers(t *testing.T) {
 	store := newOpenAISoftIsolationStore()
 	cfg := testIsolationCfg()
 	// 一次慢不触发
-	store.RecordResult(1, true, 16000, cfg)
+	store.RecordResult(1, true, 16000, cfg, 0, 0)
 	require.False(t, store.IsNewSessionBlocked(1, cfg))
 	// 第二次慢在窗口内 → 隔离
-	store.RecordResult(1, true, 16000, cfg)
+	store.RecordResult(1, true, 16000, cfg, 0, 0)
 	require.True(t, store.IsNewSessionBlocked(1, cfg))
 }
 
 func TestSoftIsolation_SlowThenFastResetsWindow(t *testing.T) {
 	store := newOpenAISoftIsolationStore()
 	cfg := testIsolationCfg()
-	store.RecordResult(1, true, 16000, cfg)
+	store.RecordResult(1, true, 16000, cfg, 0, 0)
 	// 两次快请求填满窗口后，慢计数不再达到阈值
-	store.RecordResult(1, true, 1000, cfg)
-	store.RecordResult(1, true, 1000, cfg)
-	store.RecordResult(1, true, 16000, cfg)
+	store.RecordResult(1, true, 1000, cfg, 0, 0)
+	store.RecordResult(1, true, 1000, cfg, 0, 0)
+	store.RecordResult(1, true, 16000, cfg, 0, 0)
 	require.False(t, store.IsNewSessionBlocked(1, cfg))
 }
 
 func TestSoftIsolation_HalfOpenAfterExpiry(t *testing.T) {
 	store := newOpenAISoftIsolationStore()
 	cfg := testIsolationCfg()
-	store.RecordResult(1, true, 31000, cfg)
+	store.RecordResult(1, true, 31000, cfg, 0, 0)
 	require.True(t, store.IsNewSessionBlocked(1, cfg))
 
 	// 把隔离时间强制到期
@@ -77,7 +77,7 @@ func TestSoftIsolation_RecoveryProgression(t *testing.T) {
 	store := newOpenAISoftIsolationStore()
 	cfg := testIsolationCfg()
 	// 触发隔离
-	store.RecordResult(1, true, 31000, cfg)
+	store.RecordResult(1, true, 31000, cfg, 0, 0)
 	// 强制到期进入 HalfOpen
 	st := store.get(1)
 	st.mu.Lock()
@@ -87,7 +87,7 @@ func TestSoftIsolation_RecoveryProgression(t *testing.T) {
 
 	// HalfOpen：上报健康样本推进到 Recovering
 	for i := 0; i < cfg.RecoverySamples; i++ {
-		store.RecordResult(1, true, 1000, cfg)
+		store.RecordResult(1, true, 1000, cfg, 0, 0)
 	}
 	st.mu.Lock()
 	status := st.status
@@ -102,7 +102,7 @@ func TestSoftIsolation_RecoveryFailureReIsolates(t *testing.T) {
 	store := newOpenAISoftIsolationStore()
 	cfg := testIsolationCfg()
 	// 触发隔离 → 到期 → HalfOpen
-	store.RecordResult(1, true, 31000, cfg)
+	store.RecordResult(1, true, 31000, cfg, 0, 0)
 	st := store.get(1)
 	st.mu.Lock()
 	st.isolatedAt = time.Now().Add(-5 * time.Minute)
@@ -111,7 +111,7 @@ func TestSoftIsolation_RecoveryFailureReIsolates(t *testing.T) {
 
 	// HalfOpen 时又来慢请求 → 下一阶梯重新隔离
 	prevCount := store.get(1).isolationCount
-	store.RecordResult(1, true, 31000, cfg)
+	store.RecordResult(1, true, 31000, cfg, 0, 0)
 	st.mu.Lock()
 	newCount := st.isolationCount
 	newStatus := st.status
@@ -132,7 +132,7 @@ func TestSoftIsolation_DisabledAlwaysAllows(t *testing.T) {
 	store := newOpenAISoftIsolationStore()
 	cfg := testIsolationCfg()
 	cfg.Enabled = false
-	store.RecordResult(1, true, 60000, cfg)
+	store.RecordResult(1, true, 60000, cfg, 0, 0)
 	require.False(t, store.IsNewSessionBlocked(1, cfg))
 	require.InDelta(t, 1.0, store.NewSessionWeight(1, cfg), 1e-9)
 }
@@ -142,7 +142,7 @@ func TestSoftIsolation_FullRecoveryRestoresHealthy(t *testing.T) {
 	cfg := testIsolationCfg()
 	cfg.RecoverySamples = 1
 	// 触发 → 到期 → HalfOpen → Recovering (3 阶段)
-	store.RecordResult(1, true, 31000, cfg)
+	store.RecordResult(1, true, 31000, cfg, 0, 0)
 	st := store.get(1)
 	st.mu.Lock()
 	st.isolatedAt = time.Now().Add(-5 * time.Minute)
@@ -150,10 +150,10 @@ func TestSoftIsolation_FullRecoveryRestoresHealthy(t *testing.T) {
 	store.NewSessionWeight(1, cfg) // → HalfOpen
 
 	// 推过 HalfOpen
-	store.RecordResult(1, true, 1000, cfg)
+	store.RecordResult(1, true, 1000, cfg, 0, 0)
 	// 推过所有 Recovering 阶段
 	for i := 0; i < len(openAIRecoveryStageWeights); i++ {
-		store.RecordResult(1, true, 1000, cfg)
+		store.RecordResult(1, true, 1000, cfg, 0, 0)
 	}
 	st.mu.Lock()
 	finalStatus := st.status

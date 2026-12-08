@@ -62,8 +62,9 @@ type openAIIsolationState struct {
 
 // openAISoftIsolationStore 进程级存储，账号 ID → 隔离状态。
 type openAISoftIsolationStore struct {
-	mu     sync.RWMutex
-	states map[int64]*openAIIsolationState
+	mu             sync.RWMutex
+	states         map[int64]*openAIIsolationState
+	isolatedCount  int // 当前处于 SoftIsolated 状态的账号数
 }
 
 func newOpenAISoftIsolationStore() *openAISoftIsolationStore {
@@ -102,6 +103,10 @@ type OpenAISoftIsolationConfig struct {
 	RecoveryMinSecs int
 	// 每个恢复阶段所需健康样本数
 	RecoverySamples int
+	// OutlierMultiplier > 0 时，只有账号 TTFT > 池中位数 × 倍数 才触发；0=不启用
+	OutlierMultiplier float64
+	// MaxIsolationRatio: 池中最多同时隔离的账号比例（0=不限制）
+	MaxIsolationRatio float64
 }
 
 func defaultOpenAISoftIsolationConfig() OpenAISoftIsolationConfig {
@@ -149,7 +154,12 @@ func (s *openAISoftIsolationStore) NewSessionWeight(accountID int64, cfg OpenAIS
 		st.recoveryStage = 0
 		st.recoveryStageSince = now
 		st.recoveryStageSamples = 0
-		return openAIRecoveryStageWeights[0] // 10%
+		s.mu.Lock()
+		if s.isolatedCount > 0 {
+			s.isolatedCount--
+		}
+		s.mu.Unlock()
+		return openAIRecoveryStageWeights[0]
 	case openAIIsolationHalfOpen:
 		return openAIRecoveryStageWeights[0]
 	case openAIIsolationRecovering:
@@ -169,8 +179,8 @@ func (s *openAISoftIsolationStore) IsNewSessionBlocked(accountID int64, cfg Open
 }
 
 // RecordResult 上报一次请求结果，驱动状态机转换。
-// ttftMs < 0 表示无首字数据（不用于隔离判断但计入健康样本）。
-func (s *openAISoftIsolationStore) RecordResult(accountID int64, success bool, ttftMs int, cfg OpenAISoftIsolationConfig) {
+// ttftMs < 0 表示无首字数据。poolMedianTTFTMs <= 0 表示无池中位数（跳过离群保护）。
+func (s *openAISoftIsolationStore) RecordResult(accountID int64, success bool, ttftMs int, cfg OpenAISoftIsolationConfig, poolMedianTTFTMs float64, poolSize int) {
 	if !cfg.Enabled || accountID <= 0 {
 		return
 	}
@@ -187,6 +197,26 @@ func (s *openAISoftIsolationStore) RecordResult(accountID int64, success bool, t
 
 	isSlow := ttftMs > 0 && ttftMs > cfg.SlidingTTFTMs
 	isSevere := ttftMs > 0 && ttftMs > cfg.SevereTTFTMs
+
+	// 离群保护：只有账号 TTFT 超过池中位数一定倍数时才视为慢/严重慢。
+	if cfg.OutlierMultiplier > 0 && poolMedianTTFTMs > 0 {
+		threshold := poolMedianTTFTMs * cfg.OutlierMultiplier
+		isSlow = isSlow && float64(ttftMs) > threshold
+		isSevere = isSevere && float64(ttftMs) > threshold
+	}
+
+	// 最大隔离比例检查：如果已达上限，不再新增隔离。
+	if cfg.MaxIsolationRatio > 0 && poolSize > 0 && st.status == openAIIsolationHealthy {
+		s.mu.RLock()
+		isolated := s.isolatedCount
+		s.mu.RUnlock()
+		maxIsolated := int(float64(poolSize)*cfg.MaxIsolationRatio + 0.5)
+		if isolated >= maxIsolated && (isSevere || isSlow) {
+			// 仍然推进滑窗但不触发
+			s.advanceSlidingWindow(st, isSlow || isSevere, cfg)
+			return
+		}
+	}
 
 	switch st.status {
 	case openAIIsolationHealthy:
@@ -237,13 +267,18 @@ func (s *openAISoftIsolationStore) RecordResult(accountID int64, success bool, t
 }
 
 func (s *openAISoftIsolationStore) triggerIsolation(st *openAIIsolationState, now time.Time) {
+	wasHealthy := st.status == openAIIsolationHealthy
 	st.isolationCount++
 	st.status = openAIIsolationSoftIsolated
 	st.isolatedAt = now
 	st.healthySince = time.Time{}
-	// 重置滑窗
 	for i := range st.slidingWindow {
 		st.slidingWindow[i] = false
+	}
+	if wasHealthy {
+		s.mu.Lock()
+		s.isolatedCount++
+		s.mu.Unlock()
 	}
 }
 

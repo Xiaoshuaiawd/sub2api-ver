@@ -14,7 +14,7 @@ func TestDefaultOpenAIAccountScheduler_ShouldEscapeStickyAccount_MinSamples(t *t
 	accountID := int64(21401)
 	scheduler := &defaultOpenAIAccountScheduler{stats: stats}
 	slow := 20000
-	stats.report(accountID, true, &slow)
+	stats.report(accountID, true, &slow, 0)
 
 	// minSamples 未配置时保持旧行为：单个慢样本即逃逸。
 	reason, _, _, escape := scheduler.shouldEscapeStickyAccount(accountID, openAIStickyEscapeConfig{enabled: true, ttftMs: 15000, errorRate: 0.5})
@@ -28,7 +28,7 @@ func TestDefaultOpenAIAccountScheduler_ShouldEscapeStickyAccount_MinSamples(t *t
 	require.Empty(t, reason)
 
 	// 第二个慢样本到达后触发。
-	stats.report(accountID, true, &slow)
+	stats.report(accountID, true, &slow, 0)
 	reason, _, _, escape = scheduler.shouldEscapeStickyAccount(accountID, cfg)
 	require.True(t, escape)
 	require.Equal(t, "ttft", reason)

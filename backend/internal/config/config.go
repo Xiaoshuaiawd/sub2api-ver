@@ -1519,6 +1519,8 @@ type GatewayOpenAISchedulerConfig struct {
 	StickyEscapeWaitOnBusy bool `mapstructure:"sticky_escape_wait_on_busy"`
 	// StickyEscapeMinSamples: TTFT / 错误率逃逸所需的最少样本数，避免新账号首个样本触发逃逸（默认 0，保持旧行为）
 	StickyEscapeMinSamples int `mapstructure:"sticky_escape_min_samples"`
+	// TTFTEWMAAlpha: TTFT EWMA 平滑系数，值越大越敏感；默认 0.2，方案建议 0.3
+	TTFTEWMAAlpha float64 `mapstructure:"ttft_ewma_alpha"`
 
 	// SoftIsolation: 软隔离系统配置
 	SoftIsolation GatewayOpenAISoftIsolationConfig `mapstructure:"soft_isolation"`
@@ -1540,6 +1542,10 @@ type GatewayOpenAISoftIsolationConfig struct {
 	RecoveryMinSecs int `mapstructure:"recovery_min_secs"`
 	// RecoverySamples: 每个恢复阶段所需健康样本数；默认 3
 	RecoverySamples int `mapstructure:"recovery_samples"`
+	// OutlierMultiplier: 账号 TTFT 超过池中位数的倍数才触发隔离；默认 0（不开启离群保护）
+	OutlierMultiplier float64 `mapstructure:"outlier_multiplier"`
+	// MaxIsolationRatio: 池中最多允许同时软隔离的账号比例（0～1）；默认 0（不限制）
+	MaxIsolationRatio float64 `mapstructure:"max_isolation_ratio"`
 }
 
 // GatewayUsageRecordConfig 使用量记录异步队列配置

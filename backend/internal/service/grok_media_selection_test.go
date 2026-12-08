@@ -92,7 +92,7 @@ func TestGrokVideoStickySelectionIgnoresHealthEscape(t *testing.T) {
 	}
 	stats := newOpenAIAccountRuntimeStats()
 	for range 20 {
-		stats.report(1, false, nil)
+		stats.report(1, false, nil, 0)
 	}
 	scheduler := &defaultOpenAIAccountScheduler{service: svc, stats: stats}
 	req := OpenAIAccountScheduleRequest{GroupID: &groupID, Platform: PlatformGrok,
