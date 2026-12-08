@@ -76,7 +76,6 @@ func recordOpenAIPromptCacheDiagnostic(c *gin.Context, resp *http.Response, raw 
 	if c == nil || c.Request == nil || resp == nil {
 		return
 	}
-	recordOpenAIPreludeOriginalText(c, raw)
 	value, _ := c.Get(openAIPromptCacheDiagnosticKey)
 	diagnostic, ok := value.(*openAIPromptCacheDiagnostic)
 	if !ok || diagnostic.logged {

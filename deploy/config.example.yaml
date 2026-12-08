@@ -366,12 +366,6 @@ gateway:
   openai_compact_model: "gpt-5.5"
   # Cache and sticky-session trace for HTTP Responses bodies of at least 64 KiB.
   disable_openai_prompt_cache_trace: false
-  # 无客户端会话头的大段纯文本请求可按共同前缀复用上游缓存路由。
-  # 比例范围 0–100，默认关闭。仅对名单中的 API Key 生效。
-  openai_shared_prefix_routing_percent: 0
-  openai_shared_prefix_routing_api_key_ids: []
-  # 实验选项。为固定参考材料插入空消息边界，会改变上游消息布局。
-  openai_shared_prefix_message_boundary: false
   # ChatGPT Frameless Live 单会话硬上限（秒）。
   live:
     max_session_duration_seconds: 3600

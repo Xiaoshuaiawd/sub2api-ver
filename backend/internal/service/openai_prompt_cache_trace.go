@@ -73,12 +73,6 @@ func recordOpenAIPromptCacheTraceAttempt(c *gin.Context, upstream *http.Request,
 			zap.Bool("transport_error", transportErr != nil),
 			zap.Int64("upstream_headers_ms", time.Since(start).Milliseconds()),
 		}
-		if state := openAIPrefixRoutingFromContext(ctx); state != nil {
-			fields = append(fields, zap.Bool("shared_prefix_routing_active", state.active))
-			if state.active {
-				fields = append(fields, zap.String("shared_prefix_route_sha256", hashOpenAIPromptCacheTraceValue(state.route)))
-			}
-		}
 		if response != nil {
 			fields = append(fields, zap.Int("upstream_status", response.StatusCode),
 				zap.String("upstream_http_protocol", response.Proto),
@@ -197,35 +191,7 @@ func appendOpenAIPromptCacheTraceSnapshot(fields []zap.Field, headers http.Heade
 		input = messages
 	}
 	count, checkpoints := openAIPromptCacheHistoryCheckpoints(input)
-	if size, prefixes := openAIPromptCacheFirstUserTextPrefixes(input); size > 0 {
-		fields = append(fields, zap.Int("first_user_text_bytes", size), zap.Any("first_user_text_prefix_sha256", prefixes))
-	}
-	if replay := openAIPromptCacheAssistantReplay(input); len(replay) > 0 {
-		fields = append(fields, zap.Any("assistant_replay", replay))
-	}
 	return append(fields, zap.Int("history_items", count), zap.Any("history_prefix_sha256", checkpoints))
-}
-
-func openAIPromptCacheFirstUserTextPrefixes(input gjson.Result) (int, map[string]string) {
-	text := ""
-	if input.Type == gjson.String {
-		text = input.String()
-	} else if input.IsArray() {
-		input.ForEach(func(_, item gjson.Result) bool {
-			if item.Get("role").String() != "user" {
-				return true
-			}
-			text = openAIPreludeContentText(item).String()
-			return false
-		})
-	}
-	prefixes := make(map[string]string)
-	for _, size := range []int{256, 1024, 4096, 16384, 65536, 131072, 262144} {
-		if len(text) >= size {
-			prefixes[strconv.Itoa(size)] = hashOpenAIPromptCacheTraceValue(text[:size])
-		}
-	}
-	return len(text), prefixes
 }
 
 func openAIPromptCacheHistoryCheckpoints(history gjson.Result) (int, map[string]string) {

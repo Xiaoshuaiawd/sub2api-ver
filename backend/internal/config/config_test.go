@@ -130,20 +130,6 @@ func TestLoadOpenAIPromptCacheTraceConfig(t *testing.T) {
 	require.True(t, cfg.Gateway.DisableOpenAIPromptCacheTrace)
 }
 
-func TestLoadOpenAISharedPrefixRoutingConfig(t *testing.T) {
-	resetViperWithJWTSecret(t)
-	cfg, err := Load()
-	require.NoError(t, err)
-	require.Zero(t, cfg.Gateway.OpenAISharedPrefixRoutingPercent)
-	require.Empty(t, cfg.Gateway.OpenAISharedPrefixRoutingAPIKeyIDs)
-	t.Setenv("GATEWAY_OPENAI_SHARED_PREFIX_ROUTING_PERCENT", "10")
-	t.Setenv("GATEWAY_OPENAI_SHARED_PREFIX_ROUTING_API_KEY_IDS", "5,6")
-	cfg, err = Load()
-	require.NoError(t, err)
-	require.Equal(t, 10, cfg.Gateway.OpenAISharedPrefixRoutingPercent)
-	require.Equal(t, []int64{5, 6}, cfg.Gateway.OpenAISharedPrefixRoutingAPIKeyIDs)
-}
-
 func TestLoadDefaultMinOutputTokens(t *testing.T) {
 	resetViperWithJWTSecret(t)
 	cfg, err := Load()

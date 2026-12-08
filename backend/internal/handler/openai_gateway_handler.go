@@ -462,13 +462,9 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 	if !bindIntelligenceRouting(c, body, h.gatewayService.IntelligenceRuleSettings()) {
 		return
 	}
-	sessionHashBody := body
-	if strippedBody, strippedCount, changed := h.gatewayService.RestoreOpenAIResponsesPreludeReplay(c, body); changed {
-		body = strippedBody
-		reqLog.Info("openai.prompt_cache_prelude_replay_stripped", zap.Int("assistant_items", strippedCount))
-	}
 
 	setOpsRequestContext(c, "", false)
+	sessionHashBody := body
 	body, ok = h.normalizeOpenAIResponsesCompactRequest(c, reqLog, body)
 	if !ok {
 		return
@@ -698,7 +694,6 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 	))
 	if requestPlatform == service.PlatformOpenAI && !imageIntent && !legacyCompact && !nativeV2 && previousResponseID == "" {
 		c.Request = c.Request.WithContext(h.gatewayService.WithOpenAISchedulerStickyWriteback(c.Request.Context(), sessionHash, apiKey.ID))
-		h.gatewayService.PrepareOpenAISharedPrefixRouting(c, sessionHashBody, sessionHash)
 	}
 	requireCompact := legacyCompact
 
@@ -1110,7 +1105,6 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 				if bindErr := h.gatewayService.CommitOpenAISchedulerStickyAccount(c.Request.Context(), apiKey.GroupID, sessionHash, selection, replaceableStickyAccountIDs); bindErr != nil {
 					reqLog.Warn("openai.bind_successful_sticky_account_failed", zap.Int64("account_id", account.ID), zap.Error(bindErr))
 				}
-				h.gatewayService.CommitOpenAISharedPrefixRouting(c.Request.Context(), apiKey.GroupID, account.ID)
 			}
 			// 排除 spark 影子:其 codex_* 仅由 QueryUsage(/wham/usage bengalfox)更新(外审第7轮 P1)。
 			if account.Type == service.AccountTypeOAuth && !account.IsShadow() {
