@@ -131,35 +131,49 @@ func TestOpenAICacheAffinityDoesNotClearConcurrentHardError(t *testing.T) {
 }
 
 // A recovery probe that times out without any output did not answer. It must not
-// be settled as recovered: the account stays cooling and new sessions avoid it.
+// be settled as recovered: the account stays cooling for the full hard cooldown
+// and new sessions keep avoiding it for the (longer) soft mark. The two periods
+// differ on purpose, so swapping them cannot go unnoticed.
 func TestOpenAICacheAffinityTimedOutRecoveryProbeKeepsAccountCooling(t *testing.T) {
+	const hardCooldown = 5 * time.Minute
 	base := time.Unix(10000, 0)
 	server, cache := newOpenAICacheAffinityTestCache(t, base)
 	ctx := context.Background()
 	require.NoError(t, cache.ObserveOpenAISchedulerGuardOutput(ctx, 7, "upstream-429", time.Second))
-	server.SetTime(base.Add(2 * time.Second))
+	timedOutAt := base.Add(2 * time.Second)
+	server.SetTime(timedOutAt)
 	allowed, claimed, err := cache.AdmitOpenAISchedulerGuardAccount(ctx, 7, "probe")
 	require.NoError(t, err)
 	require.True(t, allowed && claimed)
 
-	require.NoError(t, cache.ObserveOpenAISchedulerGuardTimeout(ctx, 7, "probe", 10*time.Minute))
+	require.NoError(t, cache.ObserveOpenAISchedulerGuardTimeout(ctx, 7, "probe", hardCooldown))
 
+	server.SetTime(timedOutAt.Add(hardCooldown - time.Second))
 	available, err := cache.OpenAISchedulerGuardAccountAvailable(ctx, 7, "warm-session")
 	require.NoError(t, err)
 	require.False(t, available, "the account failed its probe and keeps cooling for warm sessions")
 	hardCooling, _, err := cache.OpenAISchedulerGuardAccounts(ctx)
 	require.NoError(t, err)
 	require.Equal(t, []int64{7}, hardCooling)
+
+	// The hard cooldown is over: the lease went with the failed probe, so the
+	// account is not stuck busy and the next request probes it again. New sessions
+	// still avoid it until the soft mark expires.
+	server.SetTime(timedOutAt.Add(hardCooldown + time.Second))
+	available, err = cache.OpenAISchedulerGuardAccountAvailable(ctx, 7, "warm-session")
+	require.NoError(t, err)
+	require.True(t, available)
 	placementCooling, _, err := cache.OpenAISchedulerGuardNewSessionAccounts(ctx)
 	require.NoError(t, err)
 	require.Equal(t, []int64{7}, placementCooling)
-
-	// The lease was released with the failed probe, so the account is not stuck busy:
-	// once the re-armed cooldown ends the next request probes it again.
-	server.SetTime(base.Add(2*time.Second + 10*time.Minute + time.Second))
 	allowed, claimed, err = cache.AdmitOpenAISchedulerGuardAccount(ctx, 7, "next-probe")
 	require.NoError(t, err)
 	require.True(t, allowed && claimed)
+
+	server.SetTime(timedOutAt.Add(10*time.Minute + time.Second))
+	placementCooling, _, err = cache.OpenAISchedulerGuardNewSessionAccounts(ctx)
+	require.NoError(t, err)
+	require.Empty(t, placementCooling, "the soft mark lasts ten minutes")
 }
 
 // An ordinary timeout only marks the account for new placements: warm sessions

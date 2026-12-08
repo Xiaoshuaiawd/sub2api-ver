@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"slices"
 	"testing"
@@ -20,6 +21,7 @@ type cacheFirstLatencyCall struct {
 
 type cacheFirstTimeoutCall struct {
 	accountID int64
+	owner     string
 	cooldown  time.Duration
 }
 
@@ -57,8 +59,8 @@ func (c *cacheFirstGuardTestCache) OpenAISchedulerGuardNewSessionAccounts(contex
 	return append(slices.Clone(c.cooling), c.slow...), nil, nil
 }
 
-func (c *cacheFirstGuardTestCache) ObserveOpenAISchedulerGuardTimeout(_ context.Context, id int64, _ string, cooldown time.Duration) error {
-	c.timeouts = append(c.timeouts, cacheFirstTimeoutCall{accountID: id, cooldown: cooldown})
+func (c *cacheFirstGuardTestCache) ObserveOpenAISchedulerGuardTimeout(_ context.Context, id int64, owner string, cooldown time.Duration) error {
+	c.timeouts = append(c.timeouts, cacheFirstTimeoutCall{accountID: id, owner: owner, cooldown: cooldown})
 	return nil
 }
 
@@ -106,9 +108,14 @@ func TestOpenAICacheFirstSlowOutputOnlyMarksPlacementOnEveryScope(t *testing.T) 
 		t.Run(scope.name, func(t *testing.T) {
 			cache := &cacheFirstGuardTestCache{schedulerGuardSlotTestCache: schedulerGuardSlotTestCache{active: map[int64]int{}}}
 			svc := newCacheFirstTestService(cache, nil, true)
-			svc.ObserveOpenAISchedulerGuardOutput(scope.ctx, account, 25*time.Second)
-			svc.ObserveOpenAISchedulerGuardOutput(scope.ctx, account, time.Second)
-			require.Equal(t, []cacheFirstLatencyCall{{accountID: 7, slow: true}, {accountID: 7}}, cache.latency)
+			// The request owner is what lets the store tie an output to its recovery
+			// probe, so it has to reach the store.
+			ctx := svc.WithOpenAISchedulerGuardOwner(scope.ctx)
+			owner := openAISchedulerGuardOwner(ctx)
+			require.NotEmpty(t, owner)
+			svc.ObserveOpenAISchedulerGuardOutput(ctx, account, 25*time.Second)
+			svc.ObserveOpenAISchedulerGuardOutput(ctx, account, time.Second)
+			require.Equal(t, []cacheFirstLatencyCall{{accountID: 7, owner: owner, slow: true}, {accountID: 7, owner: owner}}, cache.latency)
 			require.Zero(t, cache.cooldown, "latency must never raise the hard cooldown that evicts warm sessions")
 		})
 	}
@@ -301,8 +308,13 @@ func TestOpenAICacheFirstFirstOutputTimeoutIsNotAnAnswer(t *testing.T) {
 	t.Run("cache-first", func(t *testing.T) {
 		cache := &cacheFirstGuardTestCache{schedulerGuardSlotTestCache: schedulerGuardSlotTestCache{active: map[int64]int{}}}
 		svc := newCacheFirstTestService(cache, nil, true)
-		failure := svc.newOpenAIFirstOutputTimeoutError(context.Background(), nil, account, nil, "", timedOutAfter(31*time.Second), "gpt-5.4", "", 30*time.Second, "semantic_output", nil)
-		require.Equal(t, []cacheFirstTimeoutCall{{accountID: 7, cooldown: openAISchedulerGuardCooldown}}, cache.timeouts)
+		// A recovery probe is recognized by its owner: without it a failed probe
+		// would never be re-armed.
+		ctx := svc.WithOpenAISchedulerGuardOwner(context.Background())
+		owner := openAISchedulerGuardOwner(ctx)
+		require.NotEmpty(t, owner)
+		failure := svc.newOpenAIFirstOutputTimeoutError(ctx, nil, account, nil, "", timedOutAfter(31*time.Second), "gpt-5.4", "", 30*time.Second, "semantic_output", nil)
+		require.Equal(t, []cacheFirstTimeoutCall{{accountID: 7, owner: owner, cooldown: openAISchedulerGuardCooldown}}, cache.timeouts)
 		require.Empty(t, cache.latency, "a timeout is not an output and must not settle a probe")
 		require.Zero(t, cache.cooldown, "an ordinary timeout does not cool the account for warm sessions")
 		require.False(t, svc.ShouldReplaceOpenAISchedulerStickyAccount(account, failure), "the failed turn borrows another account")
@@ -400,4 +412,50 @@ func TestOpenAICacheFirstIdleFailoverKeepsSlowMarkedAccountsOut(t *testing.T) {
 	_, _, _, _, err = scheduler.selectByLoadBalance(context.Background(), req)
 	require.ErrorIs(t, err, ErrNoAvailableAccounts)
 	require.Equal(t, 1, cache.poolReads, "idle failover must not run a second pass that ignores the marks")
+}
+
+// The timeout observer only acts on guarded OpenAI accounts and live requests.
+func TestOpenAICacheFirstFirstOutputTimeoutObserverSkipsOtherRequests(t *testing.T) {
+	const elapsed = 31 * time.Second
+	newService := func() (*OpenAIGatewayService, *cacheFirstGuardTestCache) {
+		cache := &cacheFirstGuardTestCache{schedulerGuardSlotTestCache: schedulerGuardSlotTestCache{active: map[int64]int{}}}
+		return newCacheFirstTestService(cache, nil, true), cache
+	}
+	canceled, cancel := context.WithCancel(context.Background())
+	cancel()
+
+	svc, cache := newService()
+	svc.ObserveOpenAISchedulerGuardFirstOutputTimeout(context.Background(), nil, elapsed)
+	svc.ObserveOpenAISchedulerGuardFirstOutputTimeout(context.Background(), &Account{ID: 8, Platform: PlatformGrok}, elapsed)
+	svc.ObserveOpenAISchedulerGuardFirstOutputTimeout(canceled, &Account{ID: 7, Platform: PlatformOpenAI}, elapsed)
+	require.Empty(t, cache.timeouts)
+	require.Empty(t, cache.latency)
+	require.Zero(t, cache.cooldown)
+
+	svc.ObserveOpenAISchedulerGuardFirstOutputTimeout(context.Background(), &Account{ID: 7, Platform: PlatformOpenAI}, elapsed)
+	require.Len(t, cache.timeouts, 1, "a live request on a guarded OpenAI account is recorded")
+}
+
+// Only an empty pool is worth a second pass without the slow marks. Any other
+// failure would just repeat, and an unreadable guard store must not be read twice.
+func TestOpenAISelectionMayIgnoreSlowMarks(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		err  error
+		want bool
+	}{
+		{"no accounts", ErrNoAvailableAccounts, true},
+		{"wrapped no accounts", fmt.Errorf("select: %w", ErrNoAvailableAccounts), true},
+		{"no accounts for a model", noAvailableOpenAISelectionError("gpt-5.1", false, "pool=2"), true},
+		{"no compact accounts", ErrNoAvailableCompactAccounts, true},
+		{"compact blocked", noAvailableOpenAISelectionError("gpt-5.1", true, ""), true},
+		{"guard store unreadable", errOpenAISchedulerGuardUnavailable, false},
+		{"wrapped guard store unreadable", fmt.Errorf("select: %w", errOpenAISchedulerGuardUnavailable), false},
+		{"request canceled", context.Canceled, false},
+		{"unrelated failure", errors.New("database unavailable"), false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			require.Equal(t, tc.want, openAISelectionMayIgnoreSlowMarks(tc.err))
+		})
+	}
 }

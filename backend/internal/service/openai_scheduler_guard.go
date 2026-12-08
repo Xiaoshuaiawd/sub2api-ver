@@ -59,9 +59,10 @@ var errOpenAISchedulerGuardUnavailable = fmt.Errorf("%w: scheduler cooldown unav
 //   - treats slow first output as a placement hint for new sessions only, on every
 //     transport, and never lets latency evict a session that is already bound;
 //   - keeps a warm session on its account when the guard state cannot be read;
-//   - on the HTTP Responses handler, lets transient failures borrow another
-//     account for one turn instead of rebinding the session for good. Other
-//     handlers rebind on a successful failover, as before.
+//   - on ordinary HTTP Responses requests (the ones that carry write-back state:
+//     no previous_response_id, not compact, image or native v2), lets transient
+//     failures borrow another account for one turn instead of rebinding the
+//     session for good. Everything else rebinds on a successful failover, as before.
 //
 // Hard cooldowns still come from upstream errors (429, overload) and still move
 // warm sessions, because those accounts cannot serve the request at all. A first

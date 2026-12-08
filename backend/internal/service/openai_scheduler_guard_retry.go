@@ -27,8 +27,9 @@ func (s *OpenAIGatewayService) OpenAISchedulerGuardForAccount(account *Account) 
 
 // ShouldReplaceOpenAISchedulerStickyAccount limits lasting session moves to
 // account failures that are more than temporary capacity or rate-limit errors.
-// Only the HTTP Responses handler consults it; the other handlers rebind a
-// session to the account that completed a failover.
+// It only takes effect on ordinary HTTP Responses requests, the ones that carry
+// write-back state; every other request rebinds a session to the account that
+// completed a failover.
 //
 // In cache-first mode a transport fault or upstream 5xx/408 is transient too: the
 // failed turn borrows another account, and the session keeps its primary binding

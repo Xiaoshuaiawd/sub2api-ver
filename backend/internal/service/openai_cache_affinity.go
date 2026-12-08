@@ -15,8 +15,9 @@ const openAIWarmAccountWait = 1500 * time.Millisecond
 // a shared 1.5s polling budget. Redis I/O retains its configured socket timeout
 // during network faults. Hard cooldowns are rechecked by terminal admission.
 //
-// The shared budget lives on the Responses write-back state; scopes without it
-// (WebSocket, Chat Completions, Messages) keep the immediate spillover.
+// The shared budget lives on the Responses write-back state; requests without it
+// (WebSocket, Chat Completions, Messages, compact, image, previous_response_id)
+// keep the immediate spillover.
 func (s *OpenAIGatewayService) tryAcquireOpenAIWarmAccountSlot(ctx context.Context, accountID int64, limit int) (result *AcquireResult, err error) {
 	defer func() {
 		if ctx.Err() != nil {

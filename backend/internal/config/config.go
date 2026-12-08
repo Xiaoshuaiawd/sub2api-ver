@@ -1513,8 +1513,8 @@ func (w GatewayOpenAIWSSchedulerScoreWeights) IsValid() bool {
 // GatewayOpenAISchedulerConfig OpenAI 高级调度器配置。
 type GatewayOpenAISchedulerConfig struct {
 	// PreserveCacheAffinity runs the OpenAI scheduling guard cache-first: slow first output only steers
-	// new sessions, unreadable guard state never moves a warm session, and on HTTP Responses transient
-	// failures borrow another account without rebinding the session.
+	// new sessions, unreadable guard state never moves a warm session, and on ordinary HTTP Responses
+	// requests transient failures borrow another account without rebinding the session.
 	PreserveCacheAffinity bool `mapstructure:"preserve_cache_affinity"`
 	// StickyEscapeEnabled: 是否允许 session_hash sticky 在账号健康度劣化时临时逃逸
 	StickyEscapeEnabled bool `mapstructure:"sticky_escape_enabled"`
