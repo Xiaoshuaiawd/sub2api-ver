@@ -596,6 +596,8 @@ func NewOpenAIGatewayService(
 		openaiSoftIsolation:   newOpenAISoftIsolationStore(),
 		openaiOverloadStore:   newOpenAIOverloadStore(),
 		openaiDynamicRPM:      newOpenAIDynamicRPMStore(),
+		// 进程内 TTFT/错误率统计：不依赖高级调度器，传统路径和高级调度器共享同一份数据。
+		openaiAccountStats:    newOpenAIAccountRuntimeStats(),
 	}
 	if rateLimitService != nil {
 		rateLimitService.SetAccountRuntimeBlocker(svc)

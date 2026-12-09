@@ -2691,6 +2691,14 @@ func (s *OpenAIGatewayService) ReportOpenAIAccountScheduleResult(account *Accoun
 	scheduler := s.getOpenAIAccountScheduler(context.Background())
 	if scheduler != nil {
 		scheduler.ReportResult(accountID, success, firstTokenMs)
+	} else if s.openaiAccountStats != nil {
+		// 高级调度器未启用时也要喂进程内统计：传统路径的 TTFT 分档排序、
+		// 软隔离的池中位数、粘性逃逸的样本数都读同一份 openaiAccountStats。
+		var ttftAlpha float64
+		if s.cfg != nil {
+			ttftAlpha = s.cfg.Gateway.OpenAIScheduler.TTFTEWMAAlpha
+		}
+		s.openaiAccountStats.report(accountID, success, firstTokenMs, ttftAlpha)
 	}
 	// 软隔离上报：有首字数据时更新滑窗状态机。
 	if s.openaiSoftIsolation != nil {
