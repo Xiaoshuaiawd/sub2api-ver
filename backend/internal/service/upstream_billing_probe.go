@@ -668,6 +668,9 @@ func (s *UpstreamBillingProbeService) fetchBilling(ctx context.Context, account 
 			return result, ErrUpstreamBillingProbeIdentityChanged
 		}
 		proxyURL = account.Proxy.URL()
+	} else {
+		// 未绑定代理的账号从代理池随机取一个（池空直连）。
+		proxyURL = resolveUpstreamProxyURL(account)
 	}
 	probeURL := buildOpenAIEndpointURL(normalizedBaseURL, "/v1/sub2api/billing")
 	probeCtx, cancel := context.WithTimeout(ctx, upstreamBillingProbeRequestTimeout)

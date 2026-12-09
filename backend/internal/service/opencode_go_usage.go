@@ -751,6 +751,8 @@ func (s *OpenCodeGoUsageService) refreshLoadedAccount(ctx context.Context, accou
 			return nil, ErrOpenCodeGoUsageIdentityChanged
 		}
 		proxyURL = account.Proxy.URL()
+	} else {
+		proxyURL = resolveUpstreamProxyURL(account)
 	}
 	requestCtx, cancel := context.WithTimeout(WithHTTPUpstreamRedirectsDisabled(ctx), opencodeGoUsageRequestTimeout)
 	defer cancel()

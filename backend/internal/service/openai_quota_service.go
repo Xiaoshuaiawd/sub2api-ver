@@ -534,6 +534,8 @@ func (s *OpenAIQuotaService) prepareUpstreamCall(ctx context.Context, accountID 
 				proxyURL = proxy.URL()
 			}
 		}
+	} else {
+		proxyURL = resolveUpstreamProxyURL(account)
 	}
 
 	return accessToken, chatGPTAccountID, proxyURL, fedRAMP, nil

@@ -917,6 +917,8 @@ func (s *OllamaCloudUsageService) refreshLoadedAccount(ctx context.Context, acco
 			return nil, ErrOllamaCloudUsageIdentityChanged
 		}
 		proxyURL = account.Proxy.URL()
+	} else {
+		proxyURL = resolveUpstreamProxyURL(account)
 	}
 	requestCtx, cancel := context.WithTimeout(WithHTTPUpstreamRedirectsDisabled(ctx), ollamaCloudUsageRequestTimeout)
 	defer cancel()
