@@ -2090,14 +2090,22 @@ func (s *RateLimitService) handle529(ctx context.Context, account *Account) {
 		cooldownMinutes = 10
 	}
 
-	until := time.Now().Add(time.Duration(cooldownMinutes) * time.Minute)
+	// 累计过载次数，根据分级递增冷却时长。
+	base := time.Duration(cooldownMinutes) * time.Minute
+	_, grade := recordAccountOverload(ctx, s.accountRepo, account)
+	until := time.Now().Add(overloadCooldownForGrade(grade, base))
+
 	s.notifyAccountSchedulingBlocked(account, until, "529")
 	if err := s.accountRepo.SetOverloaded(ctx, account.ID, until); err != nil {
 		slog.Warn("overload_set_failed", "account_id", account.ID, "error", err)
 		return
 	}
 
-	slog.Info("account_overloaded", "account_id", account.ID, "until", until)
+	slog.Info("account_overloaded",
+		"account_id", account.ID,
+		"until", until,
+		"grade", OverloadGradeLabel(grade),
+	)
 }
 
 // UpdateSessionWindow 从成功响应更新5h窗口状态并采样可用的额度窗口。

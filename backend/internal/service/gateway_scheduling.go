@@ -1885,6 +1885,11 @@ func sortAccountsByPriorityAndLastUsed(accounts []*Account, preferOAuth bool) {
 		if a.Priority != b.Priority {
 			return a.Priority < b.Priority
 		}
+		// 同 Priority 内：质量等级差的账号排后面（A < B < C < D）
+		ga, gb := AccountOverloadGrade(a), AccountOverloadGrade(b)
+		if ga != gb {
+			return ga < gb
+		}
 		switch {
 		case a.LastUsedAt == nil && b.LastUsedAt != nil:
 			return true
@@ -1984,6 +1989,9 @@ func sameAccountGroup(a, b *Account) bool {
 	if a.Priority != b.Priority {
 		return false
 	}
+	if AccountOverloadGrade(a) != AccountOverloadGrade(b) {
+		return false
+	}
 	return sameLastUsedAt(a.LastUsedAt, b.LastUsedAt)
 }
 
@@ -2012,12 +2020,17 @@ func (s *GatewayService) sortCandidatesForFallback(accounts []*Account, preferOA
 	}
 }
 
-// sortAccountsByPriorityOnly 仅按优先级排序
+// sortAccountsByPriorityOnly 仅按优先级排序（同 Priority 内按质量等级排序）
 func sortAccountsByPriorityOnly(accounts []*Account, preferOAuth bool) {
 	sort.SliceStable(accounts, func(i, j int) bool {
 		a, b := accounts[i], accounts[j]
 		if a.Priority != b.Priority {
 			return a.Priority < b.Priority
+		}
+		// 同 Priority 内：质量差的账号排后面
+		ga, gb := AccountOverloadGrade(a), AccountOverloadGrade(b)
+		if ga != gb {
+			return ga < gb
 		}
 		if preferOAuth && a.Type != b.Type {
 			return a.Type == AccountTypeOAuth
@@ -2026,7 +2039,7 @@ func sortAccountsByPriorityOnly(accounts []*Account, preferOAuth bool) {
 	})
 }
 
-// shuffleWithinPriority 在同优先级内随机打乱顺序
+// shuffleWithinPriority 在同优先级且同质量等级内随机打乱顺序
 func shuffleWithinPriority(accounts []*Account) {
 	if len(accounts) <= 1 {
 		return
@@ -2035,8 +2048,10 @@ func shuffleWithinPriority(accounts []*Account) {
 	start := 0
 	for start < len(accounts) {
 		priority := accounts[start].Priority
+		grade := AccountOverloadGrade(accounts[start])
 		end := start + 1
-		for end < len(accounts) && accounts[end].Priority == priority {
+		for end < len(accounts) && accounts[end].Priority == priority &&
+			AccountOverloadGrade(accounts[end]) == grade {
 			end++
 		}
 		// 对 [start, end) 范围内的账户随机打乱
