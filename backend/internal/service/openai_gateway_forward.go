@@ -21,6 +21,30 @@ import (
 type openAIClientModelContextKey struct{}
 
 // ForwardWithOriginalModel keeps the downstream model separate from the channel-mapped body.
+// openAIRequestStartTimeKey 在 gin.Context 里存放请求级开始时间，
+// 供 failover 换号时保持跨账号连续的 TTFT 基准（不因重试重置计时）。
+type openAIRequestStartTimeKey struct{}
+
+// SetOpenAIRequestStartTime 由 handler 在 failover 循环前调用一次。
+func SetOpenAIRequestStartTime(c *gin.Context, t time.Time) {
+	c.Set(openAIRequestStartTimeKeyVal, t)
+}
+
+const openAIRequestStartTimeKeyVal = "_oai_req_start"
+
+// openAIEffectiveStartTime 返回 gin.Context 里存放的请求起始时间；
+// 未设置时回退到当前时间（单账号无重试场景）。
+func openAIEffectiveStartTime(c *gin.Context) time.Time {
+	if c != nil {
+		if v, ok := c.Get(openAIRequestStartTimeKeyVal); ok {
+			if t, ok := v.(time.Time); ok && !t.IsZero() {
+				return t
+			}
+		}
+	}
+	return time.Now()
+}
+
 func (s *OpenAIGatewayService) ForwardWithOriginalModel(ctx context.Context, c *gin.Context, account *Account, body []byte, originalModel string) (*OpenAIForwardResult, error) {
 	return s.Forward(context.WithValue(ctx, openAIClientModelContextKey{}, strings.TrimSpace(originalModel)), c, account, body)
 }
@@ -46,8 +70,7 @@ func (s *OpenAIGatewayService) Forward(ctx context.Context, c *gin.Context, acco
 	if _, err := s.prepareCodexAccountIdentitySource(ctx, c, account); err != nil {
 		return nil, err
 	}
-	startTime := time.Now()
-	// 固定渠道映射后的请求级 canonical body；账号 normalize/strip 不得改写跨 failover hint。
+	startTime := openAIEffectiveStartTime(c)
 	canonicalImageIntentBody := body
 
 	restrictionResult := s.detectCodexClientRestriction(c, account, body)

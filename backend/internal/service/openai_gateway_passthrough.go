@@ -2316,6 +2316,29 @@ func (s *OpenAIGatewayService) handleStreamingResponsePassthrough(
 	// flushPending 表示已写入但未到 SSE 空行边界的脏状态；defer 兜底函数退出前的残留，断连后不再 Flush。
 	flushPending := false
 	pendingSSEEventType := ""
+	// 占位首字：记录扫描开始时间，首个真实输出写出前注入。
+	var ph *openAITTFTPlaceholder
+	var phStart time.Time
+	var phCancel chan struct{}
+	if openAITTFTPlaceholderEnabled {
+		ph = newOpenAITTFTPlaceholder()
+		phStart = time.Now()
+		phCancel = make(chan struct{})
+		ph.schedule(originalModel, func(lines []string) bool {
+			// 必须经 keepalive 包装后的 c.Writer 写出：占位 goroutine 与心跳
+			// goroutine 并发，包装 writer 内部互斥，避免对底层 writer 的竞争写。
+			for _, l := range lines {
+				if _, err := fmt.Fprintln(c.Writer, l); err != nil {
+					return false
+				}
+			}
+			if f, ok := c.Writer.(http.Flusher); ok {
+				f.Flush()
+			}
+			return true
+		}, phCancel)
+		_ = phStart
+	}
 	flushPendingOutput := func() {
 		if clientDisconnected || !flushPending {
 			return
@@ -2594,6 +2617,14 @@ func (s *OpenAIGatewayService) handleStreamingResponsePassthrough(
 			// 建立 happens-before —— 之后 ResponseWriter 由本循环独占。
 			if !clientOutputStarted {
 				stopKeepalive()
+				// 占位定时器未触发时取消；已触发则不再取消（占位已写出）。
+				if phCancel != nil {
+					select {
+					case <-phCancel:
+					default:
+						close(phCancel)
+					}
+				}
 			}
 			if !clientOutputStarted && len(pendingLines) > 0 {
 				if !writePendingLines() {
