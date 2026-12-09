@@ -1193,29 +1193,25 @@ func (s *OpenAIGatewayService) selectBestAccount(ctx context.Context, groupID *i
 // isBetterAccount checks if candidate is better than current.
 // Rules: higher priority (lower value) wins; same priority: never used > least recently used.
 func (s *OpenAIGatewayService) isBetterAccount(candidate, current *Account) bool {
-	// 优先级更高（数值更小）
-	// Higher priority (lower value)
 	if candidate.Priority < current.Priority {
 		return true
 	}
 	if candidate.Priority > current.Priority {
 		return false
 	}
-
-	// 同优先级，比较最后使用时间
-	// Same priority, compare last used time
+	// 同优先级：质量等级低的账号排后（A < B < C < D）
+	gc, gr := AccountOverloadGrade(candidate), AccountOverloadGrade(current)
+	if gc != gr {
+		return gc < gr
+	}
 	switch {
 	case candidate.LastUsedAt == nil && current.LastUsedAt != nil:
-		// candidate 从未使用，优先
 		return true
 	case candidate.LastUsedAt != nil && current.LastUsedAt == nil:
-		// current 从未使用，保持
 		return false
 	case candidate.LastUsedAt == nil && current.LastUsedAt == nil:
-		// 都未使用，保持
 		return false
 	default:
-		// 都使用过，选择最久未使用的
 		return candidate.LastUsedAt.Before(*current.LastUsedAt)
 	}
 }
@@ -1443,6 +1439,10 @@ func (s *OpenAIGatewayService) selectAccountWithLoadAwareness(ctx context.Contex
 			a, b := available[i], available[j]
 			if a.account.Priority != b.account.Priority {
 				return a.account.Priority < b.account.Priority
+			}
+			ga, gb := AccountOverloadGrade(a.account), AccountOverloadGrade(b.account)
+			if ga != gb {
+				return ga < gb
 			}
 			if a.loadInfo.LoadRate != b.loadInfo.LoadRate {
 				return a.loadInfo.LoadRate < b.loadInfo.LoadRate
