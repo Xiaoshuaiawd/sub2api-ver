@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"log/slog"
+	"sync"
 	"time"
 )
 
@@ -102,10 +103,39 @@ func overloadInfoFromExtra(extra map[string]any) AccountOverloadInfo {
 	return info
 }
 
+// liveOverloadGrades 进程内实时等级覆盖层。
+// recordAccountOverload 写 DB 的同时写这里；AccountOverloadGrade 优先读取，
+// 覆盖 Redis 快照异步重建前的窗口期（failover 重试必然同进程）。
+// 快照重建后 extra 里带最新计数，与内存值自然对齐；条目带过期时间，
+// 避免进程长期运行后内存漂移。
+var liveOverloadGrades struct {
+	sync.RWMutex
+	entries map[int64]liveOverloadEntry
+}
+
+type liveOverloadEntry struct {
+	grade     OverloadGrade
+	expiresAt time.Time
+}
+
+const liveOverloadTTL = 10 * time.Minute
+
 // AccountOverloadGrade 返回账号当前的过载质量等级。
 func AccountOverloadGrade(account *Account) OverloadGrade {
 	if account == nil {
 		return OverloadGradeA
+	}
+	// 进程内实时覆盖优先：刚发生过载的账号在快照重建前就能被正确降级。
+	liveOverloadGrades.RLock()
+	entry, ok := liveOverloadGrades.entries[account.ID]
+	liveOverloadGrades.RUnlock()
+	if ok {
+		if time.Now().Before(entry.expiresAt) {
+			return entry.grade
+		}
+		liveOverloadGrades.Lock()
+		delete(liveOverloadGrades.entries, account.ID)
+		liveOverloadGrades.Unlock()
 	}
 	info := overloadInfoFromExtra(account.Extra)
 	return overloadGradeFromCount(info.Count)
@@ -123,6 +153,17 @@ func recordAccountOverload(ctx context.Context, repo AccountRepository, account 
 	info.Count++
 
 	grade = overloadGradeFromCount(info.Count)
+
+	// 写进程内实时覆盖，让同进程的 failover 重试立即看到降级。
+	liveOverloadGrades.Lock()
+	if liveOverloadGrades.entries == nil {
+		liveOverloadGrades.entries = make(map[int64]liveOverloadEntry)
+	}
+	liveOverloadGrades.entries[account.ID] = liveOverloadEntry{
+		grade:     grade,
+		expiresAt: time.Now().Add(liveOverloadTTL),
+	}
+	liveOverloadGrades.Unlock()
 
 	updates := map[string]any{
 		"overload_quality": map[string]any{
