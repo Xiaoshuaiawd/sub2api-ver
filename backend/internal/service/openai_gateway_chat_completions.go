@@ -319,7 +319,7 @@ func (s *OpenAIGatewayService) forwardAsChatCompletions(
 		}
 		isJSONObjectFormat := strings.EqualFold(strings.TrimSpace(gjson.GetBytes(responsesBody, "text.format.type").String()), "json_object")
 		codexResult := applyCodexOAuthTransformWithOptions(reqBody, codexOAuthTransformOptions{
-			SkipDefaultInstructions:             !isResponsesShape,
+			SkipDefaultInstructions:             !isResponsesShape || !s.isOpenAICodexInstructionsInjectionEnabled(ctx),
 			OmitPromotedSystemMessagesFromInput: !isResponsesShape && !isJSONObjectFormat,
 		})
 		if codexResult.Error != nil {

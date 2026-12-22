@@ -616,6 +616,8 @@ export default {
         cchSigningHint: '对转发请求的 billing header 进行 CCH 哈希签名。关闭时保留原始占位符。',
         claudeOAuthSystemPromptInjection: 'Claude OAuth System 注入',
         claudeOAuthSystemPromptInjectionHint: '为非 Claude Code 客户端的 Claude OAuth 请求注入 Claude Code 形态的 system blocks。默认开启。',
+        codexInstructionsInjection: 'Codex 提示词自动补全',
+        codexInstructionsInjectionHint: 'OpenAI Codex 协议账号的请求未带 instructions 时，自动补全官方 Codex 提示词。默认开启。',
         claudeOAuthSystemPrompt: 'Claude OAuth 扩展提示词',
         claudeOAuthSystemPromptPlaceholder: '留空时使用内置 Claude Code 扩展提示词。',
         claudeOAuthSystemPromptHint: '兼容旧配置：仅控制第三个注入的 system block。',
