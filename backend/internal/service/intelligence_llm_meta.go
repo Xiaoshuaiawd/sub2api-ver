@@ -39,6 +39,7 @@ func ExtractIntelligenceRequestMeta(body []byte) IntelligenceRequestMeta {
 
 	meta := IntelligenceRequestMeta{}
 	var userTexts []string
+	var lastUserImages []IntelligenceImage
 	userTurns := 0
 	for i := 0; i < len(items); i++ {
 		item := items[i]
@@ -48,6 +49,7 @@ func ExtractIntelligenceRequestMeta(body []byte) IntelligenceRequestMeta {
 			if text != "" {
 				userTurns++
 				userTexts = append(userTexts, text)
+				lastUserImages = nil
 			}
 			meta.TotalMessages++
 		case map[string]any:
@@ -83,7 +85,7 @@ func ExtractIntelligenceRequestMeta(body []byte) IntelligenceRequestMeta {
 				text := strings.TrimSpace(strings.Join(texts, " "))
 				userTurns++
 				userTexts = append(userTexts, text)
-				meta.Images = append(meta.Images, images...)
+				lastUserImages = append([]IntelligenceImage(nil), images...)
 				meta.TotalMessages++
 				continue
 			}
@@ -104,7 +106,7 @@ func ExtractIntelligenceRequestMeta(body []byte) IntelligenceRequestMeta {
 				text := strings.TrimSpace(strings.Join(texts, " "))
 				userTurns++
 				userTexts = append(userTexts, text)
-				meta.Images = append(meta.Images, images...)
+				lastUserImages = append([]IntelligenceImage(nil), images...)
 			default:
 				// system/developer and unknown roles do not count as user turns
 			}
@@ -143,6 +145,7 @@ func ExtractIntelligenceRequestMeta(body []byte) IntelligenceRequestMeta {
 			break
 		}
 	}
+	meta.Images = lastUserImages
 	meta.HasImage = len(meta.Images) > 0
 	meta.IsSingleTurn = meta.UserTurns <= 1 && !meta.HasAssistant && !meta.HasTool
 	return meta

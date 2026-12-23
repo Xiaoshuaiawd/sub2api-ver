@@ -43,6 +43,14 @@ func TestExtractIntelligenceRequestMetaImages(t *testing.T) {
 	if !meta.HasImage || len(meta.Images) != 1 || meta.Images[0].URL != "https://example.com/b.png" {
 		t.Fatalf("unexpected chat image meta: %+v", meta)
 	}
+	historyImage := []byte(`{"input":[{"role":"user","content":[{"type":"input_text","text":"这题选什么"},{"type":"input_image","image_url":"https://example.com/q.png"}]},{"type":"message","role":"assistant","content":[{"type":"output_text","text":"B"}]},{"role":"user","content":[{"type":"input_text","text":"你是什么模型"}]}]}`)
+	meta = ExtractIntelligenceRequestMeta(historyImage)
+	if meta.HasImage || len(meta.Images) != 0 || meta.LatestUserText != "你是什么模型" || meta.IsSingleTurn {
+		t.Fatalf("history image must not leak into latest turn: %+v", meta)
+	}
+	if IntelligenceCandidate(meta) {
+		t.Fatalf("ordinary text turn after an old image must not be a candidate")
+	}
 }
 
 func TestIntelligenceLLMClassifierResponsesAndCache(t *testing.T) {
