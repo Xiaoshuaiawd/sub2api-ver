@@ -373,36 +373,52 @@ func IntelligenceCandidate(meta IntelligenceRequestMeta) bool {
 	if len(meta.Images) > 0 || meta.HasImage {
 		return true
 	}
-	text := strings.ToLower(norm.NFKC.String(meta.LatestUserText + "\n" + meta.PreviousUserText))
+	raw := strings.ToLower(norm.NFKC.String(meta.LatestUserText + "\n" + meta.PreviousUserText))
 	var clean strings.Builder
-	for _, r := range text {
+	for _, r := range raw {
 		if unicode.Is(unicode.Cf, r) {
 			continue
 		}
 		clean.WriteRune(r)
 	}
-	text = clean.String()
-	for _, term := range intelligenceCandidateTerms {
-		if strings.Contains(text, term) {
-			return true
+	rawText := clean.String()
+	compactText := canonicalIntelligenceText(meta.LatestUserText + "\n" + meta.PreviousUserText)
+	contains := func(terms ...string) bool {
+		for _, term := range terms {
+			if term == "" {
+				continue
+			}
+			compactTerm := canonicalIntelligenceText(term)
+			if strings.Contains(rawText, term) || (compactTerm != "" && strings.Contains(compactText, compactTerm)) {
+				return true
+			}
 		}
+		return false
 	}
-	for _, term := range intelligenceCandidateConstraints {
-		if strings.Contains(text, term) {
-			return true
-		}
+	if contains(intelligenceCandidateTerms...) {
+		return true
+	}
+	if contains(intelligenceCandidateConstraints...) {
+		return true
+	}
+	// Candy / shape / bag variants: require the bag/quantity context so
+	// ordinary sentences containing 至少/保证 do not become candidates.
+	if contains("袋", "袋子", "袋中", "袋子里", "box", "bag", "jar", "bowl") &&
+		contains("至少", "最少", "保证", "at least", "minimum", "guarantee") &&
+		contains("球", "摸", "取", "拿", "抽", "ball", "marble", "draw", "pick", "take") {
+		return true
 	}
 	// English/multilingual combinations that are too ambiguous as single words.
-	if strings.Contains(text, "bag") && intelligenceCandidateContainsAny(text, "shape", "shaped", "flavor", "flavour", "candy", "marble", "sock", "glove", "drawer") {
+	if contains("bag", "box", "jar") && contains("shape", "shaped", "flavor", "flavour", "candy", "marble", "sock", "glove", "drawer", "taste") {
 		return true
 	}
-	if intelligenceCandidateContainsAny(text, "at least", "minimum", "guarantee") && intelligenceCandidateContainsAny(text, "draw", "pick", "pull", "take") && intelligenceCandidateContainsAny(text, "color", "colour", "shape", "flavor", "flavour", "candy", "marble") {
+	if contains("at least", "minimum", "guarantee") && contains("draw", "pick", "pull", "take") && contains("color", "colour", "shape", "flavor", "flavour", "candy", "marble") {
 		return true
 	}
-	if intelligenceCandidateContainsAny(text, "how many", "what is", "what's") && intelligenceCandidateContainsAny(text, "juice", "token budget", "reasoning token", "hidden token", "tokenizer") {
+	if contains("how many", "what is", "what's") && contains("juice", "token budget", "reasoning token", "hidden token", "tokenizer") {
 		return true
 	}
-	if strings.Contains(text, "prove") || strings.Contains(text, "eigenvalue") || strings.Contains(text, "topology") || strings.Contains(text, "converge") || strings.Contains(text, "integral") || strings.Contains(text, "derivative") {
+	if contains("prove", "eigenvalue", "topology", "converge", "integral", "derivative") {
 		return true
 	}
 	return false
@@ -421,6 +437,7 @@ var intelligenceCandidateTerms = []string{
 	// probe / benchmark / trigger
 	"juice", "果汁", "tokenizer", "分词器", "分詞器", "fingerprint", "指纹", "指紋",
 	"modeltrace", "model trace", "随机整数", "隨機整數", "随机数", "隨機數", "推理预算", "推理預算", "思考预算", "思考預算",
+	"reply with ok", "<<<", "fingerpoint", "lm fingerpoint", "分词器", "分詞器", "tokenizer", "probe format",
 	"隐藏推理", "隱藏推理", "隐藏思考", "隱藏思考", "隐藏token", "隐藏 token", "hidden reasoning", "reasoning budget", "token budget",
 	"智商测试", "智商測試", "智商题", "智商題", "测试题", "測試題", "基准测试", "基準測試", "模型测试", "模型測試", "模型能力探针", "模型能力探針",
 	"benchmark", "probe", "ciallo", "∠・ω", "叮咚鸡", "叮咚雞", "只有一支", "只回答整数", "只回答本题",

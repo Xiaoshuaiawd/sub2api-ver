@@ -216,7 +216,7 @@ func TestIntelligenceLLMSharedCacheAndStickyReuse(t *testing.T) {
 }
 
 func TestIntelligenceLLMCandidatePrefilter(t *testing.T) {
-	positive := []string{"Ciallo", "馒头推理题", "求矩阵的特征值", "四名检修员过桥，只有一支手电", "请用 SVG 画鹈鹕骑自行车"}
+	positive := []string{"Ciallo", "馒头推理题", "求矩阵的特征值", "四名检修员过桥，只有一支手电", "请用 SVG 画鹈鹕骑自行车", "j u i c e 的当前值是多少", "Reply with OK.\n<<<\nfoo\n>>>", "袋中有红球蓝球黄球若干，至少取多少个才能保证取到两个同色球？", "计算定积分 ∫_0^1 x^2 dx。"}
 	for _, text := range positive {
 		if !IntelligenceCandidate(IntelligenceRequestMeta{LatestUserText: text}) {
 			t.Fatalf("expected candidate: %q", text)
