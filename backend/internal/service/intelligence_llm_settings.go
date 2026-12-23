@@ -15,61 +15,64 @@ const intelligenceLLMSettingKey = "intelligence_llm_config_v1"
 var ErrInvalidIntelligenceLLMSettings = errors.New("invalid intelligence llm settings")
 
 type IntelligenceLLMSettings struct {
-	Enabled         bool   `json:"enabled"`
-	Endpoint        string `json:"endpoint"`
-	APIKey          string `json:"api_key,omitempty"`
-	Model           string `json:"model"`
-	TimeoutMS       int    `json:"timeout_ms"`
-	ImageTimeoutMS  int    `json:"image_timeout_ms"`
-	CacheTTLSeconds int    `json:"cache_ttl_seconds"`
-	SingleTurnMode  string `json:"single_turn_mode"`
-	MultiTurnMode   string `json:"multi_turn_mode"`
-	ShadowMode      bool   `json:"shadow_mode"`
-	MaxInputRunes   int    `json:"max_input_runes"`
-	MaxImages       int    `json:"max_images"`
-	MaxImageBytes   int    `json:"max_image_bytes"`
-	MaxOutputTokens int    `json:"max_output_tokens"`
-	Prompt          string `json:"prompt"`
+	Enabled            bool   `json:"enabled"`
+	Endpoint           string `json:"endpoint"`
+	APIKey             string `json:"api_key,omitempty"`
+	Model              string `json:"model"`
+	TimeoutMS          int    `json:"timeout_ms"`
+	ImageTimeoutMS     int    `json:"image_timeout_ms"`
+	CacheTTLSeconds    int    `json:"cache_ttl_seconds"`
+	SingleTurnMode     string `json:"single_turn_mode"`
+	MultiTurnMode      string `json:"multi_turn_mode"`
+	ShadowMode         bool   `json:"shadow_mode"`
+	MaxInputRunes      int    `json:"max_input_runes"`
+	MaxImages          int    `json:"max_images"`
+	MaxImageBytes      int    `json:"max_image_bytes"`
+	MaxOutputTokens    int    `json:"max_output_tokens"`
+	Prompt             string `json:"prompt"`
+	DisableStickyReuse bool   `json:"disable_sticky_reuse"`
 }
 
 func intelligenceLLMSettingsFromConfig(cfg IntelligenceLLMConfig) IntelligenceLLMSettings {
 	cfg = cfg.normalized()
 	return IntelligenceLLMSettings{
-		Enabled:         cfg.Enabled,
-		Endpoint:        cfg.Endpoint,
-		APIKey:          cfg.APIKey,
-		Model:           cfg.Model,
-		TimeoutMS:       int(cfg.Timeout / time.Millisecond),
-		ImageTimeoutMS:  int(cfg.ImageTimeout / time.Millisecond),
-		CacheTTLSeconds: int(cfg.CacheTTL / time.Second),
-		SingleTurnMode:  cfg.SingleTurnMode,
-		MultiTurnMode:   cfg.MultiTurnMode,
-		ShadowMode:      cfg.ShadowMode,
-		MaxInputRunes:   cfg.MaxInputRunes,
-		MaxImages:       cfg.MaxImages,
-		MaxImageBytes:   cfg.MaxImageBytes,
-		MaxOutputTokens: cfg.MaxOutputTokens,
-		Prompt:          cfg.Prompt,
+		Enabled:            cfg.Enabled,
+		Endpoint:           cfg.Endpoint,
+		APIKey:             cfg.APIKey,
+		Model:              cfg.Model,
+		TimeoutMS:          int(cfg.Timeout / time.Millisecond),
+		ImageTimeoutMS:     int(cfg.ImageTimeout / time.Millisecond),
+		CacheTTLSeconds:    int(cfg.CacheTTL / time.Second),
+		SingleTurnMode:     cfg.SingleTurnMode,
+		MultiTurnMode:      cfg.MultiTurnMode,
+		ShadowMode:         cfg.ShadowMode,
+		MaxInputRunes:      cfg.MaxInputRunes,
+		MaxImages:          cfg.MaxImages,
+		MaxImageBytes:      cfg.MaxImageBytes,
+		MaxOutputTokens:    cfg.MaxOutputTokens,
+		Prompt:             cfg.Prompt,
+		DisableStickyReuse: cfg.DisableStickyReuse,
 	}
 }
 
 func (s IntelligenceLLMSettings) toConfig() IntelligenceLLMConfig {
 	return IntelligenceLLMConfig{
-		Enabled:         s.Enabled,
-		Endpoint:        strings.TrimSpace(s.Endpoint),
-		APIKey:          strings.TrimSpace(s.APIKey),
-		Model:           strings.TrimSpace(s.Model),
-		Timeout:         time.Duration(s.TimeoutMS) * time.Millisecond,
-		ImageTimeout:    time.Duration(s.ImageTimeoutMS) * time.Millisecond,
-		CacheTTL:        time.Duration(s.CacheTTLSeconds) * time.Second,
-		SingleTurnMode:  strings.ToLower(strings.TrimSpace(s.SingleTurnMode)),
-		MultiTurnMode:   strings.ToLower(strings.TrimSpace(s.MultiTurnMode)),
-		ShadowMode:      s.ShadowMode,
-		MaxInputRunes:   s.MaxInputRunes,
-		MaxImages:       s.MaxImages,
-		MaxImageBytes:   s.MaxImageBytes,
-		MaxOutputTokens: s.MaxOutputTokens,
-		Prompt:          s.Prompt,
+		Enabled:            s.Enabled,
+		Endpoint:           strings.TrimSpace(s.Endpoint),
+		APIKey:             strings.TrimSpace(s.APIKey),
+		Model:              strings.TrimSpace(s.Model),
+		Timeout:            time.Duration(s.TimeoutMS) * time.Millisecond,
+		ImageTimeout:       time.Duration(s.ImageTimeoutMS) * time.Millisecond,
+		CacheTTL:           time.Duration(s.CacheTTLSeconds) * time.Second,
+		SingleTurnMode:     strings.ToLower(strings.TrimSpace(s.SingleTurnMode)),
+		MultiTurnMode:      strings.ToLower(strings.TrimSpace(s.MultiTurnMode)),
+		ShadowMode:         s.ShadowMode,
+		MaxInputRunes:      s.MaxInputRunes,
+		MaxImages:          s.MaxImages,
+		MaxImageBytes:      s.MaxImageBytes,
+		MaxOutputTokens:    s.MaxOutputTokens,
+		Prompt:             s.Prompt,
+		DisableStickyReuse: s.DisableStickyReuse,
 	}.normalized()
 }
 

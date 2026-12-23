@@ -49,6 +49,10 @@
             <input v-model="settings.shadow_mode" type="checkbox" class="h-4 w-4 rounded border-gray-300" />
             仅记录结果（Shadow 模式）
           </label>
+          <label class="inline-flex items-center gap-2 text-sm text-gray-700 dark:text-gray-300">
+            <input v-model="settings.disable_sticky_reuse" type="checkbox" class="h-4 w-4 rounded border-gray-300" />
+            禁用多轮粘性复用
+          </label>
         </div>
 
         <div class="grid gap-3 md:grid-cols-2">
@@ -194,6 +198,7 @@ async function save() {
       max_image_bytes: s.max_image_bytes,
       max_output_tokens: s.max_output_tokens,
       prompt: s.prompt,
+      disable_sticky_reuse: !!s.disable_sticky_reuse,
     }
     if (apiKey.value.trim()) payload.api_key = apiKey.value.trim()
     settings.value = await saveIntelligenceLLMSettings(payload)

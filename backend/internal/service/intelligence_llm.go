@@ -75,22 +75,23 @@ type IntelligenceRequestMeta struct {
 }
 
 type IntelligenceLLMConfig struct {
-	Enabled         bool
-	Endpoint        string
-	APIKey          string
-	Model           string
-	Timeout         time.Duration
-	ImageTimeout    time.Duration
-	MaxConcurrency  int
-	CacheTTL        time.Duration
-	SingleTurnMode  string
-	MultiTurnMode   string
-	ShadowMode      bool
-	MaxInputRunes   int
-	MaxImages       int
-	MaxImageBytes   int
-	MaxOutputTokens int
-	Prompt          string
+	Enabled            bool
+	Endpoint           string
+	APIKey             string
+	Model              string
+	Timeout            time.Duration
+	ImageTimeout       time.Duration
+	MaxConcurrency     int
+	CacheTTL           time.Duration
+	SingleTurnMode     string
+	MultiTurnMode      string
+	ShadowMode         bool
+	MaxInputRunes      int
+	MaxImages          int
+	MaxImageBytes      int
+	MaxOutputTokens    int
+	Prompt             string
+	DisableStickyReuse bool
 }
 
 func (c IntelligenceLLMConfig) normalized() IntelligenceLLMConfig {
@@ -233,20 +234,21 @@ func SetIntelligenceLLMClassifierForTest(c *IntelligenceLLMClassifier) {
 
 func intelligenceLLMConfigFromEnv() IntelligenceLLMConfig {
 	cfg := IntelligenceLLMConfig{
-		Enabled:         intelligenceEnvBool("INTELLIGENCE_LLM_ENABLED", false),
-		Endpoint:        strings.TrimSpace(os.Getenv("INTELLIGENCE_LLM_ENDPOINT")),
-		APIKey:          strings.TrimSpace(os.Getenv("INTELLIGENCE_LLM_API_KEY")),
-		Model:           strings.TrimSpace(os.Getenv("INTELLIGENCE_LLM_MODEL")),
-		Timeout:         time.Duration(intelligenceEnvInt("INTELLIGENCE_LLM_TIMEOUT_MS", 6000)) * time.Millisecond,
-		ImageTimeout:    time.Duration(intelligenceEnvInt("INTELLIGENCE_LLM_IMAGE_TIMEOUT_MS", 8000)) * time.Millisecond,
-		MaxConcurrency:  intelligenceEnvInt("INTELLIGENCE_LLM_MAX_CONCURRENCY", 64),
-		CacheTTL:        time.Duration(intelligenceEnvInt("INTELLIGENCE_LLM_CACHE_TTL_SECONDS", 86400)) * time.Second,
-		SingleTurnMode:  strings.ToLower(strings.TrimSpace(os.Getenv("INTELLIGENCE_LLM_SINGLE_TURN_MODE"))),
-		MultiTurnMode:   strings.ToLower(strings.TrimSpace(os.Getenv("INTELLIGENCE_LLM_MULTI_TURN_MODE"))),
-		ShadowMode:      intelligenceEnvBool("INTELLIGENCE_LLM_SHADOW_MODE", false),
-		MaxImages:       intelligenceEnvInt("INTELLIGENCE_LLM_MAX_IMAGES", 2),
-		MaxImageBytes:   intelligenceEnvInt("INTELLIGENCE_LLM_MAX_IMAGE_BYTES", 8<<20),
-		MaxOutputTokens: intelligenceEnvInt("INTELLIGENCE_LLM_MAX_OUTPUT_TOKENS", 512),
+		Enabled:            intelligenceEnvBool("INTELLIGENCE_LLM_ENABLED", false),
+		Endpoint:           strings.TrimSpace(os.Getenv("INTELLIGENCE_LLM_ENDPOINT")),
+		APIKey:             strings.TrimSpace(os.Getenv("INTELLIGENCE_LLM_API_KEY")),
+		Model:              strings.TrimSpace(os.Getenv("INTELLIGENCE_LLM_MODEL")),
+		Timeout:            time.Duration(intelligenceEnvInt("INTELLIGENCE_LLM_TIMEOUT_MS", 6000)) * time.Millisecond,
+		ImageTimeout:       time.Duration(intelligenceEnvInt("INTELLIGENCE_LLM_IMAGE_TIMEOUT_MS", 8000)) * time.Millisecond,
+		MaxConcurrency:     intelligenceEnvInt("INTELLIGENCE_LLM_MAX_CONCURRENCY", 64),
+		CacheTTL:           time.Duration(intelligenceEnvInt("INTELLIGENCE_LLM_CACHE_TTL_SECONDS", 86400)) * time.Second,
+		SingleTurnMode:     strings.ToLower(strings.TrimSpace(os.Getenv("INTELLIGENCE_LLM_SINGLE_TURN_MODE"))),
+		MultiTurnMode:      strings.ToLower(strings.TrimSpace(os.Getenv("INTELLIGENCE_LLM_MULTI_TURN_MODE"))),
+		ShadowMode:         intelligenceEnvBool("INTELLIGENCE_LLM_SHADOW_MODE", false),
+		MaxImages:          intelligenceEnvInt("INTELLIGENCE_LLM_MAX_IMAGES", 2),
+		MaxImageBytes:      intelligenceEnvInt("INTELLIGENCE_LLM_MAX_IMAGE_BYTES", 8<<20),
+		MaxOutputTokens:    intelligenceEnvInt("INTELLIGENCE_LLM_MAX_OUTPUT_TOKENS", 512),
+		DisableStickyReuse: intelligenceEnvBool("INTELLIGENCE_LLM_DISABLE_STICKY_REUSE", false),
 	}
 	if cfg.SingleTurnMode == "" {
 		cfg.SingleTurnMode = "candidate"
@@ -373,7 +375,10 @@ func IntelligenceCandidate(meta IntelligenceRequestMeta) bool {
 	if len(meta.Images) > 0 || meta.HasImage {
 		return true
 	}
-	raw := strings.ToLower(norm.NFKC.String(meta.LatestUserText + "\n" + meta.PreviousUserText))
+	// Candidate gating looks at the newest user turn only. Previous turns are
+	// still sent to the LLM when this turn is a candidate, but they must not
+	// poison every later ordinary message in the same conversation.
+	raw := strings.ToLower(norm.NFKC.String(meta.LatestUserText))
 	var clean strings.Builder
 	for _, r := range raw {
 		if unicode.Is(unicode.Cf, r) {
@@ -382,7 +387,7 @@ func IntelligenceCandidate(meta IntelligenceRequestMeta) bool {
 		clean.WriteRune(r)
 	}
 	rawText := clean.String()
-	compactText := canonicalIntelligenceText(meta.LatestUserText + "\n" + meta.PreviousUserText)
+	compactText := canonicalIntelligenceText(meta.LatestUserText)
 	contains := func(terms ...string) bool {
 		for _, term := range terms {
 			if term == "" {
@@ -468,10 +473,10 @@ var intelligenceCandidateConstraints = []string{
 }
 
 func intelligenceStickyTTL(cfg IntelligenceLLMConfig) time.Duration {
-	if cfg.CacheTTL > 0 && cfg.CacheTTL < time.Hour {
+	if cfg.CacheTTL > 0 && cfg.CacheTTL < 10*time.Minute {
 		return cfg.CacheTTL
 	}
-	return time.Hour
+	return 10 * time.Minute
 }
 
 func canonicalIntelligenceText(text string) string {
@@ -600,7 +605,18 @@ func (c *IntelligenceLLMClassifier) StickyIQ(ctx context.Context, meta Intellige
 	if c == nil || !c.Enabled() || meta.IsSingleTurn || strings.TrimSpace(meta.ConversationKey) == "" {
 		return nil, false
 	}
+	// Only reuse a positive conversation decision when the new turn itself
+	// passes the candidate prefilter. Otherwise ordinary follow-up questions
+	// in a previously-tested conversation would be forced onto the IQ channel.
 	cfg := c.Config()
+	if cfg.DisableStickyReuse {
+		return nil, false
+	}
+	latestOnly := meta
+	latestOnly.PreviousUserText = ""
+	if !IntelligenceCandidate(latestOnly) {
+		return nil, false
+	}
 	key := c.stickyKey(cfg, meta)
 	if cached, ok := c.cacheGet(key); ok {
 		if !cached.IsIQ {
@@ -623,7 +639,7 @@ func (c *IntelligenceLLMClassifier) StickyIQ(ctx context.Context, meta Intellige
 }
 
 func (c *IntelligenceLLMClassifier) storeSticky(cfg IntelligenceLLMConfig, meta IntelligenceRequestMeta, result IntelligenceLLMResult) {
-	if !result.IsIQ || strings.TrimSpace(meta.ConversationKey) == "" {
+	if cfg.DisableStickyReuse || !result.IsIQ || strings.TrimSpace(meta.ConversationKey) == "" {
 		return
 	}
 	key := c.stickyKey(cfg, meta)

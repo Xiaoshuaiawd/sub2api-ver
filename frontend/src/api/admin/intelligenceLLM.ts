@@ -18,6 +18,7 @@ export interface IntelligenceLLMSettings {
   max_output_tokens: number
   prompt: string
   default_prompt?: string
+  disable_sticky_reuse?: boolean
 }
 
 export interface IntelligenceLLMSaveRequest {
@@ -36,6 +37,7 @@ export interface IntelligenceLLMSaveRequest {
   max_image_bytes: number
   max_output_tokens: number
   prompt: string
+  disable_sticky_reuse?: boolean
 }
 
 export async function getIntelligenceLLMSettings(): Promise<IntelligenceLLMSettings> {

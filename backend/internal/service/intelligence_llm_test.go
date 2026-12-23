@@ -205,7 +205,11 @@ func TestIntelligenceLLMSharedCacheAndStickyReuse(t *testing.T) {
 		t.Fatalf("shared cache should avoid remote call, got %d", calls)
 	}
 	// A later turn in the same conversation reuses the positive sticky decision.
-	multi := IntelligenceRequestMeta{LatestUserText: "继续做下一题", PreviousUserText: "馒头推理题", IsSingleTurn: false, UserTurns: 2, ConversationKey: "conv-1"}
+	ordinary := IntelligenceRequestMeta{LatestUserText: "今天天气怎么样", PreviousUserText: "馒头推理题", IsSingleTurn: false, UserTurns: 2, ConversationKey: "conv-1"}
+	if sticky, ok := c2.StickyIQ(context.Background(), ordinary); ok || sticky != nil {
+		t.Fatalf("ordinary follow-up must not reuse sticky IQ: %+v", sticky)
+	}
+	multi := IntelligenceRequestMeta{LatestUserText: "继续计算矩阵的特征值", PreviousUserText: "馒头推理题", IsSingleTurn: false, UserTurns: 2, ConversationKey: "conv-1"}
 	sticky, ok := c2.StickyIQ(context.Background(), multi)
 	if !ok || sticky == nil || !sticky.IsIQ || sticky.Source != "sticky" {
 		t.Fatalf("sticky reuse failed: %+v ok=%v", sticky, ok)
@@ -227,5 +231,8 @@ func TestIntelligenceLLMCandidatePrefilter(t *testing.T) {
 		if IntelligenceCandidate(IntelligenceRequestMeta{LatestUserText: text}) {
 			t.Fatalf("expected non-candidate: %q", text)
 		}
+	}
+	if IntelligenceCandidate(IntelligenceRequestMeta{LatestUserText: "今天天气怎么样", PreviousUserText: "馒头推理题", IsSingleTurn: false}) {
+		t.Fatal("previous IQ prompt must not make an ordinary follow-up a candidate")
 	}
 }
