@@ -163,6 +163,7 @@
 
         <!-- Tab: Gateway -->
         <div v-show="activeTab === 'gateway'" class="space-y-6">
+          <IntelligenceLLMSection />
           <IntelligenceRulesSection />
           <!-- Overload Cooldown (529) Settings -->
           <div class="card">
@@ -9196,6 +9197,7 @@ import ImageUpload from "@/components/common/ImageUpload.vue";
 import BackupSettings from "@/views/admin/BackupView.vue";
 import JuiceFixerSection from "@/views/admin/settings/JuiceFixerSection.vue";
 import IntelligenceRulesSection from "@/views/admin/settings/IntelligenceRulesSection.vue";
+import IntelligenceLLMSection from "@/views/admin/settings/IntelligenceLLMSection.vue";
 import EmailTemplateEditor from "@/views/admin/settings/EmailTemplateEditor.vue";
 import RechargeBonusTierEditor from "@/components/admin/settings/RechargeBonusTierEditor.vue";
 import {

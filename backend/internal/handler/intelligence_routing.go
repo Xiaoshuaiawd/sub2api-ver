@@ -48,6 +48,9 @@ func bindIntelligenceRoutingInternal(c *gin.Context, body, original []byte, extr
 	// sent to the LLM classifier, and only on text/multimodal chat endpoints.
 	if len(matches) == 0 && c.Request != nil && c.Request.URL != nil && service.IntelligenceLLMEligiblePath(c.Request.URL.Path) {
 		classifier := service.GetIntelligenceLLMClassifier()
+		if len(settings) > 0 && settings[0] != nil {
+			classifier.ApplyConfig(settings[0].GetIntelligenceLLMConfig(c.Request.Context()))
+		}
 		if classifier != nil && classifier.Enabled() {
 			meta := service.ExtractIntelligenceRequestMeta(body)
 			if classifier.ShouldClassify(meta) {
