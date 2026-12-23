@@ -981,6 +981,26 @@ func (s *GatewayService) ResolveChannelMappingAndRestrict(ctx context.Context, g
 	return s.channelService.ResolveChannelMappingAndRestrict(ctx, groupID, model)
 }
 
+// mappedTargetModelAllowedBySource reports whether a server-side mapping from
+// an allowed source model exempts its mapped target from model restrictions.
+// Direct requests for the target have source == mapped and keep normal checks.
+func mappedTargetModelAllowedBySource(ctx context.Context, channelService *ChannelService, groupID int64, targetModel string) bool {
+	if channelService == nil {
+		return false
+	}
+	sourceModel, mappedModel, ok := AccountModelMappingModels(ctx)
+	if !ok {
+		return false
+	}
+	sourceModel = strings.TrimSpace(sourceModel)
+	mappedModel = strings.TrimSpace(mappedModel)
+	targetModel = strings.TrimSpace(targetModel)
+	if sourceModel == "" || mappedModel == "" || sourceModel == mappedModel || sourceModel == targetModel {
+		return false
+	}
+	return !channelService.IsModelRestricted(ctx, groupID, sourceModel)
+}
+
 // checkChannelPricingRestriction 根据渠道计费基准检查模型是否受定价列表限制。
 // 供调度阶段预检查（requested / channel_mapped）。
 // upstream 需逐账号检查，此处返回 false。
@@ -993,7 +1013,10 @@ func (s *GatewayService) checkChannelPricingRestriction(ctx context.Context, gro
 	if billingModel == "" {
 		return false
 	}
-	return s.channelService.IsModelRestricted(ctx, *groupID, billingModel)
+	if !s.channelService.IsModelRestricted(ctx, *groupID, billingModel) {
+		return false
+	}
+	return !mappedTargetModelAllowedBySource(ctx, s.channelService, *groupID, billingModel)
 }
 
 // billingModelForRestriction 根据计费基准确定限制检查使用的模型。
@@ -1028,7 +1051,10 @@ func (s *GatewayService) isUpstreamModelRestrictedByChannel(ctx context.Context,
 	if upstreamModel == "" {
 		return false
 	}
-	return s.channelService.IsModelRestricted(ctx, groupID, upstreamModel)
+	if !s.channelService.IsModelRestricted(ctx, groupID, upstreamModel) {
+		return false
+	}
+	return !mappedTargetModelAllowedBySource(ctx, s.channelService, groupID, upstreamModel)
 }
 
 // resolveAccountUpstreamModel 确定账号将请求模型映射为什么上游模型。

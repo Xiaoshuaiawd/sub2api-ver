@@ -39,6 +39,27 @@ func AccountModelMappingModels(ctx context.Context) (sourceModel, channelModel s
 	return basis.source, basis.channel, ok && basis.source != ""
 }
 
+// supportsOpenAIRequestModelWithContext allows an administrator-configured
+// mapping target to run when the account supports the original source model,
+// even if the account model whitelist does not list the mapped target. Direct
+// requests for the target have source == channel and retain normal checks.
+func supportsOpenAIRequestModelWithContext(ctx context.Context, account *Account, requestedModel string, requireCompact bool) bool {
+	if supportsOpenAIRequestModel(account, requestedModel, requireCompact) {
+		return true
+	}
+	sourceModel, channelModel, ok := AccountModelMappingModels(ctx)
+	if !ok {
+		return false
+	}
+	sourceModel = strings.TrimSpace(sourceModel)
+	channelModel = strings.TrimSpace(channelModel)
+	requestedModel = strings.TrimSpace(requestedModel)
+	if sourceModel == "" || channelModel == "" || sourceModel == channelModel || requestedModel != channelModel {
+		return false
+	}
+	return supportsOpenAIRequestModel(account, sourceModel, requireCompact)
+}
+
 // ResolveConfiguredModelMapping matches only administrator-supplied rules.
 // Provider defaults and protocol projections must not suppress channel rules.
 // Identity targets count as matches, and wildcards retain longest-first order.
