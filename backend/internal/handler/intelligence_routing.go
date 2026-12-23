@@ -6,9 +6,11 @@ import (
 	"strings"
 
 	pkghttputil "github.com/Wei-Shaw/sub2api/internal/pkg/httputil"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/logger"
 	middleware2 "github.com/Wei-Shaw/sub2api/internal/server/middleware"
 	"github.com/Wei-Shaw/sub2api/internal/service"
 	"github.com/gin-gonic/gin"
+	"go.uber.org/zap"
 )
 
 // bindIntelligenceRouting keeps the requirement on the request context for all
@@ -41,6 +43,41 @@ func bindIntelligenceRoutingInternal(c *gin.Context, body, original []byte, extr
 		extraBody, _ := json.Marshal(map[string]string{"prompt": *extraPrompt})
 		extraMatches, _ := service.ClassifyIntelligenceRequest(c.Request.Context(), extraBody, rules)
 		matches = service.MergeIntelligenceRuleMatches(matches, extraMatches)
+	}
+	// Regex rules are the fast path. Only requests that did not match are
+	// sent to the LLM classifier, and only on text/multimodal chat endpoints.
+	if len(matches) == 0 && c.Request != nil && c.Request.URL != nil && service.IntelligenceLLMEligiblePath(c.Request.URL.Path) {
+		classifier := service.GetIntelligenceLLMClassifier()
+		if classifier != nil && classifier.Enabled() {
+			meta := service.ExtractIntelligenceRequestMeta(body)
+			if classifier.ShouldClassify(meta) {
+				result, classifyErr := classifier.Classify(c.Request.Context(), meta)
+				if classifyErr != nil {
+					logger.L().Warn("intelligence.llm_classify_failed",
+						zap.Error(classifyErr),
+						zap.Bool("single_turn", meta.IsSingleTurn),
+						zap.Int("images", len(meta.Images)),
+					)
+				} else if result != nil {
+					logger.L().Debug("intelligence.llm_classify_result",
+						zap.Bool("iq_test", result.IsIQ),
+						zap.String("type", result.Type),
+						zap.String("source", result.Source),
+						zap.Bool("shadow", classifier.ShadowMode()),
+						zap.Bool("single_turn", meta.IsSingleTurn),
+						zap.Int("images", len(meta.Images)),
+					)
+					if result.IsIQ && !classifier.ShadowMode() {
+						matches = append(matches, service.IntelligenceRuleMatch{
+							ID:              "llm.iq_test",
+							Name:            "LLM 智商/模型能力探针分类",
+							Type:            "llm",
+							MatchedKeywords: []string{result.Type},
+						})
+					}
+				}
+			}
+		}
 	}
 	if len(matches) > 0 {
 		var setting *service.SettingService
