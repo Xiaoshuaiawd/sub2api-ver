@@ -137,6 +137,12 @@ func ExtractIntelligenceRequestMeta(body []byte) IntelligenceRequestMeta {
 			}
 		}
 	}
+	for _, text := range userTexts {
+		if strings.TrimSpace(text) != "" {
+			meta.ConversationKey = intelligenceConversationFingerprint(text)
+			break
+		}
+	}
 	meta.HasImage = len(meta.Images) > 0
 	meta.IsSingleTurn = meta.UserTurns <= 1 && !meta.HasAssistant && !meta.HasTool
 	return meta

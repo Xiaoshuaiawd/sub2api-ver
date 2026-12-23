@@ -77,6 +77,10 @@ export interface IntelligenceLLMMetrics {
   llm_latency_buckets: Record<string, number>
   rule_hits: Record<string, number>
   llm_result_types: Record<string, number>
+  llm_sticky_hits_total: number
+  llm_shared_cache_errors_total: number
+  llm_shared_lock_waits_total: number
+  llm_shared_lock_fallbacks_total: number
 }
 
 export async function getIntelligenceLLMMetrics(): Promise<IntelligenceLLMMetrics> {

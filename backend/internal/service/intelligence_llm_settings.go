@@ -84,10 +84,10 @@ func (s IntelligenceLLMSettings) normalizedAndValidated() (IntelligenceLLMSettin
 	s.SingleTurnMode = strings.ToLower(strings.TrimSpace(s.SingleTurnMode))
 	s.MultiTurnMode = strings.ToLower(strings.TrimSpace(s.MultiTurnMode))
 	if s.SingleTurnMode == "" {
-		s.SingleTurnMode = "always"
+		s.SingleTurnMode = "candidate"
 	}
 	if s.MultiTurnMode == "" {
-		s.MultiTurnMode = "all"
+		s.MultiTurnMode = "candidate"
 	}
 	if s.Endpoint == "" {
 		s.Endpoint = "http://127.0.0.1:8443/v1/responses"
@@ -114,8 +114,8 @@ func (s IntelligenceLLMSettings) normalizedAndValidated() (IntelligenceLLMSettin
 	if s.CacheTTLSeconds < 0 || s.CacheTTLSeconds > 604800 {
 		return s, fmt.Errorf("%w: cache_ttl_seconds must be 0..604800", ErrInvalidIntelligenceLLMSettings)
 	}
-	if s.SingleTurnMode != "always" && s.SingleTurnMode != "off" {
-		return s, fmt.Errorf("%w: single_turn_mode must be always or off", ErrInvalidIntelligenceLLMSettings)
+	if s.SingleTurnMode != "always" && s.SingleTurnMode != "candidate" && s.SingleTurnMode != "off" {
+		return s, fmt.Errorf("%w: single_turn_mode must be always, candidate or off", ErrInvalidIntelligenceLLMSettings)
 	}
 	if s.MultiTurnMode != "all" && s.MultiTurnMode != "candidate" && s.MultiTurnMode != "off" {
 		return s, fmt.Errorf("%w: multi_turn_mode must be all, candidate or off", ErrInvalidIntelligenceLLMSettings)

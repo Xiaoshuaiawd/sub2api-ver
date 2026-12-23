@@ -33,6 +33,8 @@
             <div>禁用/跳过：{{ metrics.classifier_disabled_total }}/{{ metrics.classifier_skipped_total }}</div>
             <div>平均延迟：{{ metrics.llm_latency_count ? Math.round(metrics.llm_latency_sum_ms / metrics.llm_latency_count) : 0 }}ms</div>
             <div>最大延迟：{{ metrics.llm_latency_max_ms }}ms</div>
+            <div>粘性复用：{{ metrics.llm_sticky_hits_total }}</div>
+            <div>Redis错误/锁等待/回退：{{ metrics.llm_shared_cache_errors_total }}/{{ metrics.llm_shared_lock_waits_total }}/{{ metrics.llm_shared_lock_fallbacks_total }}</div>
           </div>
         </div>
         <div v-if="error" class="rounded border border-red-300 bg-red-50 px-3 py-2 text-sm text-red-700 dark:border-red-800 dark:bg-red-950 dark:text-red-200">{{ error }}</div>
@@ -90,6 +92,7 @@
           <label class="block text-sm font-medium text-gray-700 dark:text-gray-300">
             单轮策略
             <select v-model="settings.single_turn_mode" class="input mt-1 w-full">
+              <option value="candidate">仅候选分类</option>
               <option value="always">总是分类</option>
               <option value="off">关闭</option>
             </select>

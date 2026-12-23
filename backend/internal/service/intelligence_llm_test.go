@@ -125,7 +125,7 @@ func TestIntelligenceLLMClassifierFailures(t *testing.T) {
 }
 
 func TestIntelligenceLLMShouldClassify(t *testing.T) {
-	c := NewIntelligenceLLMClassifier(IntelligenceLLMConfig{Enabled: true, Endpoint: "http://x/v1/responses", APIKey: "k", MultiTurnMode: "all"})
+	c := NewIntelligenceLLMClassifier(IntelligenceLLMConfig{Enabled: true, Endpoint: "http://x/v1/responses", APIKey: "k", SingleTurnMode: "always", MultiTurnMode: "all"})
 	if !c.ShouldClassify(IntelligenceRequestMeta{LatestUserText: "hi", IsSingleTurn: true, UserTurns: 1}) {
 		t.Fatal("single turn should classify")
 	}
@@ -144,5 +144,88 @@ func TestIntelligenceLLMShouldClassify(t *testing.T) {
 	}
 	if IntelligenceLLMEligiblePath("/v1/embeddings") || IntelligenceLLMEligiblePath("/v1/responses/input_tokens/count_tokens") {
 		t.Fatal("unexpected eligible path")
+	}
+}
+
+type intelligenceLLMTestSharedCache struct {
+	results map[string]IntelligenceLLMResult
+}
+
+func (f *intelligenceLLMTestSharedCache) GetIntelligenceLLMResult(_ context.Context, key string) (*IntelligenceLLMResult, bool, error) {
+	if f.results == nil {
+		return nil, false, nil
+	}
+	r, ok := f.results[key]
+	if !ok {
+		return nil, false, nil
+	}
+	return &r, true, nil
+}
+func (f *intelligenceLLMTestSharedCache) SetIntelligenceLLMResult(_ context.Context, key string, result IntelligenceLLMResult, _ time.Duration) error {
+	if f.results == nil {
+		f.results = make(map[string]IntelligenceLLMResult)
+	}
+	f.results[key] = result
+	return nil
+}
+func (f *intelligenceLLMTestSharedCache) AcquireIntelligenceLLMLock(context.Context, string, time.Duration) (string, bool, error) {
+	return "test-token", true, nil
+}
+func (f *intelligenceLLMTestSharedCache) ReleaseIntelligenceLLMLock(context.Context, string, string) error {
+	return nil
+}
+
+func TestIntelligenceLLMSharedCacheAndStickyReuse(t *testing.T) {
+	var calls int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		atomic.AddInt32(&calls, 1)
+		_, _ = w.Write([]byte(`{"output_text":"{\"iq_test\":true,\"type\":\"candy_puzzle\",\"reason\":\"candy\"}"}`))
+	}))
+	defer srv.Close()
+	shared := &intelligenceLLMTestSharedCache{}
+	cfg := IntelligenceLLMConfig{Enabled: true, Endpoint: srv.URL + "/v1/responses", APIKey: "k", MultiTurnMode: "candidate"}
+	c1 := NewIntelligenceLLMClassifier(cfg)
+	c1.SetSharedCache(shared)
+	meta := IntelligenceRequestMeta{LatestUserText: "馒头推理题", IsSingleTurn: true, UserTurns: 1, ConversationKey: "conv-1"}
+	res, err := c1.Classify(context.Background(), meta)
+	if err != nil || res == nil || !res.IsIQ {
+		t.Fatalf("first classify failed: %+v err=%v", res, err)
+	}
+	if calls != 1 {
+		t.Fatalf("expected one remote call, got %d", calls)
+	}
+	// A second process/instance should hit the shared cache.
+	c2 := NewIntelligenceLLMClassifier(cfg)
+	c2.SetSharedCache(shared)
+	res2, err := c2.Classify(context.Background(), meta)
+	if err != nil || res2 == nil || !res2.IsIQ || res2.Source != "cache" {
+		t.Fatalf("shared cache miss: %+v err=%v", res2, err)
+	}
+	if calls != 1 {
+		t.Fatalf("shared cache should avoid remote call, got %d", calls)
+	}
+	// A later turn in the same conversation reuses the positive sticky decision.
+	multi := IntelligenceRequestMeta{LatestUserText: "继续做下一题", PreviousUserText: "馒头推理题", IsSingleTurn: false, UserTurns: 2, ConversationKey: "conv-1"}
+	sticky, ok := c2.StickyIQ(context.Background(), multi)
+	if !ok || sticky == nil || !sticky.IsIQ || sticky.Source != "sticky" {
+		t.Fatalf("sticky reuse failed: %+v ok=%v", sticky, ok)
+	}
+	if calls != 1 {
+		t.Fatalf("sticky reuse should not call remote, got %d", calls)
+	}
+}
+
+func TestIntelligenceLLMCandidatePrefilter(t *testing.T) {
+	positive := []string{"Ciallo", "馒头推理题", "求矩阵的特征值", "四名检修员过桥，只有一支手电", "请用 SVG 画鹈鹕骑自行车"}
+	for _, text := range positive {
+		if !IntelligenceCandidate(IntelligenceRequestMeta{LatestUserText: text}) {
+			t.Fatalf("expected candidate: %q", text)
+		}
+	}
+	negative := []string{"你好", "帮我写一个 Python 快速排序", "把这句话翻译成英文：今天天气很好", "推荐几本好看的小说", "解方程 x^2-3x+2=0"}
+	for _, text := range negative {
+		if IntelligenceCandidate(IntelligenceRequestMeta{LatestUserText: text}) {
+			t.Fatalf("expected non-candidate: %q", text)
+		}
 	}
 }

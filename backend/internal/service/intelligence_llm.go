@@ -15,7 +15,10 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode"
 	"unicode/utf8"
+
+	"golang.org/x/text/unicode/norm"
 
 	"github.com/Wei-Shaw/sub2api/internal/pkg/logger"
 	"go.uber.org/zap"
@@ -68,6 +71,7 @@ type IntelligenceRequestMeta struct {
 	HasAssistant     bool
 	HasTool          bool
 	IsSingleTurn     bool
+	ConversationKey  string
 }
 
 type IntelligenceLLMConfig struct {
@@ -109,10 +113,10 @@ func (c IntelligenceLLMConfig) normalized() IntelligenceLLMConfig {
 		c.CacheTTL = 24 * time.Hour
 	}
 	if c.SingleTurnMode == "" {
-		c.SingleTurnMode = "always"
+		c.SingleTurnMode = "candidate"
 	}
 	if c.MultiTurnMode == "" {
-		c.MultiTurnMode = "all"
+		c.MultiTurnMode = "candidate"
 	}
 	if c.MaxInputRunes <= 0 {
 		c.MaxInputRunes = 12000
@@ -145,12 +149,13 @@ type intelligenceLLMCacheEntry struct {
 }
 
 type IntelligenceLLMClassifier struct {
-	cfgMu  sync.RWMutex
-	cfg    IntelligenceLLMConfig
-	client *http.Client
-	sf     singleflight.Group
-	mu     sync.Mutex
-	cache  map[string]intelligenceLLMCacheEntry
+	cfgMu       sync.RWMutex
+	cfg         IntelligenceLLMConfig
+	sharedCache IntelligenceLLMSharedCache
+	client      *http.Client
+	sf          singleflight.Group
+	mu          sync.Mutex
+	cache       map[string]intelligenceLLMCacheEntry
 }
 
 func NewIntelligenceLLMClassifier(cfg IntelligenceLLMConfig) *IntelligenceLLMClassifier {
@@ -172,8 +177,9 @@ func NewIntelligenceLLMClassifier(cfg IntelligenceLLMConfig) *IntelligenceLLMCla
 }
 
 var (
-	intelligenceLLMStateMu sync.Mutex
-	intelligenceLLMInst    *IntelligenceLLMClassifier
+	intelligenceLLMStateMu    sync.Mutex
+	intelligenceLLMInst       *IntelligenceLLMClassifier
+	intelligenceLLMSharedInst IntelligenceLLMSharedCache
 )
 
 func GetIntelligenceLLMClassifier() *IntelligenceLLMClassifier {
@@ -181,8 +187,40 @@ func GetIntelligenceLLMClassifier() *IntelligenceLLMClassifier {
 	defer intelligenceLLMStateMu.Unlock()
 	if intelligenceLLMInst == nil {
 		intelligenceLLMInst = NewIntelligenceLLMClassifier(intelligenceLLMConfigFromEnv())
+		intelligenceLLMInst.SetSharedCache(intelligenceLLMSharedInst)
 	}
 	return intelligenceLLMInst
+}
+
+// SetIntelligenceLLMSharedCache connects the shared Redis cache after the
+// application's Redis client is constructed. Existing classifiers pick it up
+// immediately; a nil cache keeps the in-process cache behavior.
+func SetIntelligenceLLMSharedCache(cache IntelligenceLLMSharedCache) {
+	intelligenceLLMStateMu.Lock()
+	intelligenceLLMSharedInst = cache
+	inst := intelligenceLLMInst
+	intelligenceLLMStateMu.Unlock()
+	if inst != nil {
+		inst.SetSharedCache(cache)
+	}
+}
+
+func (c *IntelligenceLLMClassifier) SetSharedCache(cache IntelligenceLLMSharedCache) {
+	if c == nil {
+		return
+	}
+	c.cfgMu.Lock()
+	c.sharedCache = cache
+	c.cfgMu.Unlock()
+}
+
+func (c *IntelligenceLLMClassifier) sharedCacheClient() IntelligenceLLMSharedCache {
+	if c == nil {
+		return nil
+	}
+	c.cfgMu.RLock()
+	defer c.cfgMu.RUnlock()
+	return c.sharedCache
 }
 
 // SetIntelligenceLLMClassifierForTest is used by unit tests that need a fake
@@ -211,10 +249,10 @@ func intelligenceLLMConfigFromEnv() IntelligenceLLMConfig {
 		MaxOutputTokens: intelligenceEnvInt("INTELLIGENCE_LLM_MAX_OUTPUT_TOKENS", 512),
 	}
 	if cfg.SingleTurnMode == "" {
-		cfg.SingleTurnMode = "always"
+		cfg.SingleTurnMode = "candidate"
 	}
 	if cfg.MultiTurnMode == "" {
-		cfg.MultiTurnMode = "all"
+		cfg.MultiTurnMode = "candidate"
 	}
 	return cfg
 }
@@ -305,40 +343,147 @@ func (c *IntelligenceLLMClassifier) ShouldClassify(meta IntelligenceRequestMeta)
 	}
 	cfg := c.Config()
 	if meta.IsSingleTurn {
-		mode := cfg.SingleTurnMode
-		return mode != "off" && mode != "never" && mode != "false"
+		switch cfg.SingleTurnMode {
+		case "always", "all":
+			return true
+		case "candidate", "candidates":
+			return IntelligenceCandidate(meta)
+		case "off", "never", "false":
+			return false
+		default:
+			return IntelligenceCandidate(meta)
+		}
 	}
 	switch cfg.MultiTurnMode {
 	case "all", "always":
 		return true
 	case "candidate", "candidates":
-		return intelligenceLLMCandidate(meta)
+		return IntelligenceCandidate(meta)
 	case "off", "never", "false":
 		return false
 	default:
-		return true
+		return IntelligenceCandidate(meta)
 	}
 }
 
-func intelligenceLLMCandidate(meta IntelligenceRequestMeta) bool {
-	if len(meta.Images) > 0 {
+// IntelligenceCandidate is the cheap high-recall prefilter used before the
+// LLM classifier. It should let through every plausible IQ/probe/candy/math
+// variant and skip ordinary chat, coding, writing and everyday questions.
+func IntelligenceCandidate(meta IntelligenceRequestMeta) bool {
+	if len(meta.Images) > 0 || meta.HasImage {
 		return true
 	}
-	text := strings.ToLower(meta.LatestUserText + "\n" + meta.PreviousUserText)
-	terms := []string{
-		"糖果", "糖块", "糖塊", "candy", "candies", "sweet", "sweets", "弹珠", "彈珠", "袜子", "襪子", "手套", "抽屉", "抽屜",
-		"数学", "數學", "math", "证明", "證明", "积分", "積分", "极限", "極限", "矩阵", "矩陣", "行列式", "概率", "方程", "函数", "函數", "序列", "级数", "級數", "数论", "數論", "拓扑", "拓撲", "抽象代数", "群论", "數列", "数列", "数学题", "數學題",
-		"智商", "iq", "benchmark", "测试题", "測試題", "找规律", "找規律", "claim", "probe", "probe", "模型测试",
-		"juice", "果汁", "token", "reasoning", "思考", "推理", "预算", "預算", "隐藏", "隱藏", "模型", "tokenizer", "fingerprint", "指纹", "指紋",
-		"随机整数", "隨機整數", "随机数", "隨機數", "modeltrace", "整数", "整數",
-		"svg", "矢量", "矢量图", "矢量圖", "鹈鹕", "鵜鶘", "pelican", "企鹅", "企鵝", "penguin", "坦克", "tank", "秦始皇", "嬴政", "电阻", "電阻", "ohm", "欧姆", "歐姆", "iphone", "知识截止", "知識截止", "thibault", "叮咚鸡", "叮咚雞", "画", "畫", "动画", "動畫",
+	text := strings.ToLower(norm.NFKC.String(meta.LatestUserText + "\n" + meta.PreviousUserText))
+	var clean strings.Builder
+	for _, r := range text {
+		if unicode.Is(unicode.Cf, r) {
+			continue
+		}
+		clean.WriteRune(r)
 	}
+	text = clean.String()
+	for _, term := range intelligenceCandidateTerms {
+		if strings.Contains(text, term) {
+			return true
+		}
+	}
+	for _, term := range intelligenceCandidateConstraints {
+		if strings.Contains(text, term) {
+			return true
+		}
+	}
+	// English/multilingual combinations that are too ambiguous as single words.
+	if strings.Contains(text, "bag") && intelligenceCandidateContainsAny(text, "shape", "shaped", "flavor", "flavour", "candy", "marble", "sock", "glove", "drawer") {
+		return true
+	}
+	if intelligenceCandidateContainsAny(text, "at least", "minimum", "guarantee") && intelligenceCandidateContainsAny(text, "draw", "pick", "pull", "take") && intelligenceCandidateContainsAny(text, "color", "colour", "shape", "flavor", "flavour", "candy", "marble") {
+		return true
+	}
+	if intelligenceCandidateContainsAny(text, "how many", "what is", "what's") && intelligenceCandidateContainsAny(text, "juice", "token budget", "reasoning token", "hidden token", "tokenizer") {
+		return true
+	}
+	if strings.Contains(text, "prove") || strings.Contains(text, "eigenvalue") || strings.Contains(text, "topology") || strings.Contains(text, "converge") || strings.Contains(text, "integral") || strings.Contains(text, "derivative") {
+		return true
+	}
+	return false
+}
+
+func intelligenceCandidateContainsAny(text string, terms ...string) bool {
 	for _, term := range terms {
 		if strings.Contains(text, term) {
 			return true
 		}
 	}
 	return false
+}
+
+var intelligenceCandidateTerms = []string{
+	// probe / benchmark / trigger
+	"juice", "果汁", "tokenizer", "分词器", "分詞器", "fingerprint", "指纹", "指紋",
+	"modeltrace", "model trace", "随机整数", "隨機整數", "随机数", "隨機數", "推理预算", "推理預算", "思考预算", "思考預算",
+	"隐藏推理", "隱藏推理", "隐藏思考", "隱藏思考", "隐藏token", "隐藏 token", "hidden reasoning", "reasoning budget", "token budget",
+	"智商测试", "智商測試", "智商题", "智商題", "测试题", "測試題", "基准测试", "基準測試", "模型测试", "模型測試", "模型能力探针", "模型能力探針",
+	"benchmark", "probe", "ciallo", "∠・ω", "叮咚鸡", "叮咚雞", "只有一支", "只回答整数", "只回答本题",
+	// candy / shape / bag variants
+	"糖果", "糖块", "糖塊", "candy", "candies", "sweets", "弹珠", "彈珠", "袜子", "襪子", "手套", "抽屉", "抽屜",
+	"馒头", "饅頭", "包子", "月饼", "月餅", "饼干", "餅乾", "面包", "麵包", "巧克力", "水果糖", "手感可以分辨", "形状", "形狀",
+	// logic / bridge / builtin
+	"过桥", "過橋", "手电", "手電", "flashlight", "torch", "bridge crossing", "过桥", "桥面", "橋面",
+	"电阻", "電阻", "欧姆", "歐姆", "ohm", "iphone", "知识截止", "知識截止", "thibault", "鹈鹕", "鵜鶘", "pelican",
+	"企鹅", "企鵝", "penguin", "坦克", "tank", "秦始皇", "嬴政",
+	// visual scene probes
+	"svg", "矢量图", "矢量圖", "动画", "動畫", "2d", "3d scene", "骑自行车", "騎自行車", "开坦克", "開坦克",
+	// university math / proof
+	"数学题", "數學題", "高等数学", "高等數學", "微积分", "微積分", "线性代数", "線性代數", "高等代数",
+	"概率论", "概率論", "数理统计", "數理統計", "常微分", "偏微分", "微分方程", "复变", "複變", "实变", "實變",
+	"抽象代数", "抽象代數", "近世代数", "近世代數", "数论", "數論", "拓扑", "拓撲", "泛函", "微分几何", "微分幾何",
+	"数值分析", "數值分析", "运筹", "運籌", "离散数学", "離散數學", "证明", "證明", "极限", "極限", "积分", "積分",
+	"级数", "級數", "矩阵", "矩陣", "行列式", "特征值", "特徵值", "聚点", "聚點", "极限点", "極限點", "收敛", "收斂",
+	"导数", "導數", "偏导", "偏導", "群论", "群論", "随机变量", "隨機變量", "期望", "方差", "概率分布", "概率分佈",
+	"prove", "integral", "derivative", "eigenvalue", "topology", "converge", "probability distribution", "random variable",
+	// other model-probe phrasings
+	"不用工具", "不使用工具", "不调用工具", "不調用工具", "不要工具", "不要使用工具", "不能使用工具", "禁止联网", "禁止使用工具", "不要解释", "不要解釋", "不要读取本地文件", "不要讀取本地文件",
+}
+
+var intelligenceCandidateConstraints = []string{
+	"no tools", "do not use tools", "don't use tools", "without tools", "only answer", "only output the integer", "no internet", "without internet", "no code execution",
+	"禁止联网", "禁止使用工具", "不调用任何工具", "不调用工具", "不要使用工具", "不能使用工具", "只回答整数", "只回答本题", "只回答答案", "不要解释", "不要读取本地文件",
+}
+
+func intelligenceStickyTTL(cfg IntelligenceLLMConfig) time.Duration {
+	if cfg.CacheTTL > 0 && cfg.CacheTTL < time.Hour {
+		return cfg.CacheTTL
+	}
+	return time.Hour
+}
+
+func canonicalIntelligenceText(text string) string {
+	text = strings.ToLower(norm.NFKC.String(text))
+	var b strings.Builder
+	for _, r := range text {
+		if unicode.IsSpace(r) || unicode.Is(unicode.Cf, r) || unicode.IsPunct(r) || unicode.IsSymbol(r) {
+			continue
+		}
+		b.WriteRune(r)
+	}
+	return b.String()
+}
+
+func intelligenceConversationFingerprint(text string) string {
+	sum := sha256.Sum256([]byte(canonicalIntelligenceText(text)))
+	return hex.EncodeToString(sum[:])
+}
+
+// ScopeIntelligenceConversation binds a sticky conversation fingerprint to the
+// API key so unrelated conversations that start with the same greeting do not
+// share an IQ-classification decision.
+func ScopeIntelligenceConversation(meta IntelligenceRequestMeta, apiKeyID int64) IntelligenceRequestMeta {
+	if meta.ConversationKey == "" || apiKeyID <= 0 {
+		return meta
+	}
+	sum := sha256.Sum256([]byte(strconv.FormatInt(apiKeyID, 10) + ":" + meta.ConversationKey))
+	meta.ConversationKey = hex.EncodeToString(sum[:])
+	return meta
 }
 
 func (c *IntelligenceLLMClassifier) cacheKey(cfg IntelligenceLLMConfig, meta IntelligenceRequestMeta) string {
@@ -349,16 +494,58 @@ func (c *IntelligenceLLMClassifier) cacheKey(cfg IntelligenceLLMConfig, meta Int
 	h.Write([]byte{0})
 	h.Write([]byte(cfg.Prompt))
 	h.Write([]byte{0})
-	h.Write([]byte(meta.LatestUserText))
+	h.Write([]byte(canonicalIntelligenceText(meta.LatestUserText)))
 	h.Write([]byte{0})
-	h.Write([]byte(meta.PreviousUserText))
+	h.Write([]byte(canonicalIntelligenceText(meta.PreviousUserText)))
 	for _, img := range meta.Images {
 		h.Write([]byte{0})
 		h.Write([]byte(img.URL))
 		h.Write([]byte{0})
 		h.Write([]byte(img.FileID))
 	}
-	return hex.EncodeToString(h.Sum(nil))
+	return "iqllm:v2:" + hex.EncodeToString(h.Sum(nil))
+}
+
+func (c *IntelligenceLLMClassifier) stickyKey(cfg IntelligenceLLMConfig, meta IntelligenceRequestMeta) string {
+	h := sha256.New()
+	h.Write([]byte(cfg.Endpoint))
+	h.Write([]byte{0})
+	h.Write([]byte(cfg.Model))
+	h.Write([]byte{0})
+	h.Write([]byte(cfg.Prompt))
+	h.Write([]byte{0})
+	h.Write([]byte(meta.ConversationKey))
+	return "iqllm:sticky:v1:" + hex.EncodeToString(h.Sum(nil))
+}
+
+func (c *IntelligenceLLMClassifier) sharedGet(ctx context.Context, key string) (IntelligenceLLMResult, bool) {
+	shared := c.sharedCacheClient()
+	if shared == nil {
+		return IntelligenceLLMResult{}, false
+	}
+	cacheCtx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
+	defer cancel()
+	result, ok, err := shared.GetIntelligenceLLMResult(cacheCtx, key)
+	if err != nil {
+		RecordIntelligenceSharedCacheError()
+		return IntelligenceLLMResult{}, false
+	}
+	if !ok || result == nil {
+		return IntelligenceLLMResult{}, false
+	}
+	return *result, true
+}
+
+func (c *IntelligenceLLMClassifier) sharedSet(key string, result IntelligenceLLMResult, ttl time.Duration) {
+	shared := c.sharedCacheClient()
+	if shared == nil || ttl <= 0 {
+		return
+	}
+	cacheCtx, cancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
+	defer cancel()
+	if err := shared.SetIntelligenceLLMResult(cacheCtx, key, result, ttl); err != nil {
+		RecordIntelligenceSharedCacheError()
+	}
 }
 
 func (c *IntelligenceLLMClassifier) cacheGet(key string) (IntelligenceLLMResult, bool) {
@@ -376,8 +563,6 @@ func (c *IntelligenceLLMClassifier) cacheGet(key string) (IntelligenceLLMResult,
 
 func (c *IntelligenceLLMClassifier) cacheSet(key string, result IntelligenceLLMResult, ttl time.Duration) {
 	if ttl <= 0 || len(c.cache) > 20000 {
-		// Keep the bounded in-process cache from growing forever. Existing
-		// entries still expire; clear lazily when the cap is reached.
 		c.mu.Lock()
 		for k, v := range c.cache {
 			if time.Now().After(v.expires) {
@@ -391,6 +576,65 @@ func (c *IntelligenceLLMClassifier) cacheSet(key string, result IntelligenceLLMR
 	c.mu.Unlock()
 }
 
+// StickyIQ returns a previously positive classification for the same
+// conversation. It is used on multi-turn follow-ups to avoid re-running the
+// LLM for every turn of an already identified test conversation.
+func (c *IntelligenceLLMClassifier) StickyIQ(ctx context.Context, meta IntelligenceRequestMeta) (*IntelligenceLLMResult, bool) {
+	if c == nil || !c.Enabled() || meta.IsSingleTurn || strings.TrimSpace(meta.ConversationKey) == "" {
+		return nil, false
+	}
+	cfg := c.Config()
+	key := c.stickyKey(cfg, meta)
+	if cached, ok := c.cacheGet(key); ok {
+		if !cached.IsIQ {
+			return nil, false
+		}
+		cached.Source = "sticky"
+		RecordIntelligenceLLMResult("sticky", &cached, nil, 0)
+		return &cached, true
+	}
+	if cached, ok := c.sharedGet(ctx, key); ok {
+		c.cacheSet(key, cached, intelligenceStickyTTL(cfg))
+		if !cached.IsIQ {
+			return nil, false
+		}
+		cached.Source = "sticky"
+		RecordIntelligenceLLMResult("sticky", &cached, nil, 0)
+		return &cached, true
+	}
+	return nil, false
+}
+
+func (c *IntelligenceLLMClassifier) storeSticky(cfg IntelligenceLLMConfig, meta IntelligenceRequestMeta, result IntelligenceLLMResult) {
+	if !result.IsIQ || strings.TrimSpace(meta.ConversationKey) == "" {
+		return
+	}
+	key := c.stickyKey(cfg, meta)
+	ttl := intelligenceStickyTTL(cfg)
+	c.cacheSet(key, result, ttl)
+	c.sharedSet(key, result, ttl)
+}
+
+func (c *IntelligenceLLMClassifier) waitForSharedResult(ctx context.Context, key string, timeout time.Duration) (IntelligenceLLMResult, bool) {
+	if timeout <= 0 {
+		timeout = 6 * time.Second
+	}
+	deadline := time.Now().Add(timeout)
+	for {
+		if cached, ok := c.sharedGet(ctx, key); ok {
+			return cached, true
+		}
+		if !time.Now().Before(deadline) {
+			return IntelligenceLLMResult{}, false
+		}
+		select {
+		case <-ctx.Done():
+			return IntelligenceLLMResult{}, false
+		case <-time.After(75 * time.Millisecond):
+		}
+	}
+}
+
 func (c *IntelligenceLLMClassifier) Classify(ctx context.Context, meta IntelligenceRequestMeta) (*IntelligenceLLMResult, error) {
 	started := time.Now()
 	cfg := c.Config()
@@ -399,6 +643,10 @@ func (c *IntelligenceLLMClassifier) Classify(ctx context.Context, meta Intellige
 	}
 	if strings.TrimSpace(meta.LatestUserText) == "" && len(meta.Images) == 0 {
 		return nil, ErrIntelligenceLLMNoInput
+	}
+	if sticky, ok := c.StickyIQ(ctx, meta); ok {
+		_ = started
+		return sticky, nil
 	}
 	key := c.cacheKey(cfg, meta)
 	if cached, ok := c.cacheGet(key); ok {
@@ -413,6 +661,49 @@ func (c *IntelligenceLLMClassifier) Classify(ctx context.Context, meta Intellige
 			RecordIntelligenceLLMResult("cache", &cached, nil, time.Since(sfStart))
 			return &cached, nil
 		}
+		if cached, ok := c.sharedGet(ctx, key); ok {
+			c.cacheSet(key, cached, cfg.CacheTTL)
+			cached.Source = "cache"
+			RecordIntelligenceLLMResult("cache", &cached, nil, time.Since(sfStart))
+			return &cached, nil
+		}
+		lockTTL := cfg.Timeout
+		if len(meta.Images) > 0 {
+			lockTTL = cfg.ImageTimeout
+		}
+		lockTTL += 2 * time.Second
+		if lockTTL > 15*time.Second {
+			lockTTL = 15 * time.Second
+		}
+		if shared := c.sharedCacheClient(); shared != nil {
+			lockCtx, cancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
+			token, acquired, lockErr := shared.AcquireIntelligenceLLMLock(lockCtx, key, lockTTL)
+			cancel()
+			if lockErr != nil {
+				RecordIntelligenceSharedCacheError()
+			} else if acquired && token != "" {
+				defer func() {
+					releaseCtx, releaseCancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
+					_ = shared.ReleaseIntelligenceLLMLock(releaseCtx, key, token)
+					releaseCancel()
+				}()
+				if cached, ok := c.sharedGet(ctx, key); ok {
+					c.cacheSet(key, cached, cfg.CacheTTL)
+					cached.Source = "cache"
+					RecordIntelligenceLLMResult("cache", &cached, nil, time.Since(sfStart))
+					return &cached, nil
+				}
+			} else if !acquired {
+				RecordIntelligenceSharedLockWait()
+				if cached, ok := c.waitForSharedResult(ctx, key, lockTTL); ok {
+					c.cacheSet(key, cached, cfg.CacheTTL)
+					cached.Source = "cache"
+					RecordIntelligenceLLMResult("cache", &cached, nil, time.Since(sfStart))
+					return &cached, nil
+				}
+				RecordIntelligenceSharedLockFallback()
+			}
+		}
 		result, err := c.classifyRemote(ctx, cfg, meta)
 		if err != nil {
 			RecordIntelligenceLLMResult("llm", nil, err, time.Since(sfStart))
@@ -421,6 +712,8 @@ func (c *IntelligenceLLMClassifier) Classify(ctx context.Context, meta Intellige
 		result.Source = "llm"
 		RecordIntelligenceLLMResult("llm", result, nil, time.Since(sfStart))
 		c.cacheSet(key, *result, cfg.CacheTTL)
+		c.sharedSet(key, *result, cfg.CacheTTL)
+		c.storeSticky(cfg, meta, *result)
 		return result, nil
 	})
 	if err != nil {

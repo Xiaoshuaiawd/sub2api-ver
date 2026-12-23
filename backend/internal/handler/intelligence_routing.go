@@ -50,6 +50,9 @@ func bindIntelligenceRoutingInternal(c *gin.Context, body, original []byte, extr
 	var meta service.IntelligenceRequestMeta
 	if eligiblePath && len(matches) == 0 {
 		meta = service.ExtractIntelligenceRequestMeta(body)
+		if key, ok := middleware2.GetAPIKeyFromContext(c); ok && key != nil {
+			meta = service.ScopeIntelligenceConversation(meta, key.ID)
+		}
 	}
 	if eligiblePath {
 		service.RecordIntelligenceRequest(matches, meta, true)
@@ -61,6 +64,18 @@ func bindIntelligenceRoutingInternal(c *gin.Context, body, original []byte, extr
 		}
 		if classifier == nil || !classifier.Enabled() {
 			service.RecordIntelligenceClassifierDisabled()
+		} else if sticky, ok := func() (*service.IntelligenceLLMResult, bool) {
+			if classifier.ShadowMode() {
+				return nil, false
+			}
+			return classifier.StickyIQ(c.Request.Context(), meta)
+		}(); ok && sticky != nil {
+			matches = append(matches, service.IntelligenceRuleMatch{
+				ID:              "llm.sticky_iq_test",
+				Name:            "LLM 对话复用智商题分类",
+				Type:            "llm",
+				MatchedKeywords: []string{sticky.Type},
+			})
 		} else if !classifier.ShouldClassify(meta) {
 			service.RecordIntelligenceClassifierSkipped()
 		} else {
