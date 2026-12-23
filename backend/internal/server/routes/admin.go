@@ -583,6 +583,7 @@ func registerSettingsRoutes(admin *gin.RouterGroup, h *handler.Handlers, stepUpA
 		adminSettings.PUT("/intelligence-rules", h.Admin.Setting.UpdateIntelligenceRules)
 		adminSettings.GET("/intelligence-llm", h.Admin.Setting.GetIntelligenceLLMSettings)
 		adminSettings.PUT("/intelligence-llm", h.Admin.Setting.UpdateIntelligenceLLMSettings)
+		adminSettings.GET("/intelligence-llm/metrics", h.Admin.Setting.GetIntelligenceLLMMetrics)
 		adminSettings.GET("", h.Admin.Setting.GetSettings)
 		adminSettings.PUT("", h.Admin.Setting.UpdateSettings)
 		adminSettings.POST("/test-smtp", h.Admin.Setting.TestSMTPConnection)

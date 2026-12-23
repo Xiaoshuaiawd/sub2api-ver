@@ -47,3 +47,38 @@ export async function saveIntelligenceLLMSettings(
 ): Promise<IntelligenceLLMSettings> {
   return (await apiClient.put<IntelligenceLLMSettings>('/admin/settings/intelligence-llm', value)).data
 }
+
+
+export interface IntelligenceLLMMetrics {
+  started_at: string
+  requests_total: number
+  regex_matched_total: number
+  regex_miss_total: number
+  single_turn_total: number
+  multi_turn_total: number
+  image_requests_total: number
+  image_only_total: number
+  classifier_disabled_total: number
+  classifier_skipped_total: number
+  classifier_attempted_total: number
+  shadow_total: number
+  llm_cache_hits_total: number
+  llm_calls_total: number
+  llm_success_total: number
+  llm_errors_total: number
+  llm_timeouts_total: number
+  llm_http_429_total: number
+  llm_invalid_json_total: number
+  llm_true_total: number
+  llm_false_total: number
+  llm_latency_count: number
+  llm_latency_sum_ms: number
+  llm_latency_max_ms: number
+  llm_latency_buckets: Record<string, number>
+  rule_hits: Record<string, number>
+  llm_result_types: Record<string, number>
+}
+
+export async function getIntelligenceLLMMetrics(): Promise<IntelligenceLLMMetrics> {
+  return (await apiClient.get<IntelligenceLLMMetrics>('/admin/settings/intelligence-llm/metrics')).data
+}

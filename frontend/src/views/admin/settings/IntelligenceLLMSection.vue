@@ -11,6 +11,30 @@
     <div class="space-y-4 p-6">
       <p v-if="loading" class="text-sm text-gray-500">加载中...</p>
       <template v-else-if="settings">
+        <div v-if="metrics" class="rounded-lg border border-gray-200 p-4 dark:border-dark-600">
+          <div class="mb-2 flex items-center justify-between gap-2">
+            <span class="text-sm font-medium text-gray-900 dark:text-white">实时指标（本实例启动后）</span>
+            <button type="button" class="btn btn-secondary btn-sm" @click="load">刷新指标</button>
+          </div>
+          <div class="grid grid-cols-2 gap-2 text-xs md:grid-cols-4 lg:grid-cols-6">
+            <div>总请求：{{ metrics.requests_total }}</div>
+            <div>正则命中：{{ metrics.regex_matched_total }}</div>
+            <div>正则未命中：{{ metrics.regex_miss_total }}</div>
+            <div>单轮：{{ metrics.single_turn_total }}</div>
+            <div>多轮：{{ metrics.multi_turn_total }}</div>
+            <div>含图：{{ metrics.image_requests_total }}</div>
+            <div>LLM 调用：{{ metrics.llm_calls_total }}</div>
+            <div>缓存命中：{{ metrics.llm_cache_hits_total }}</div>
+            <div>LLM 真：{{ metrics.llm_true_total }}</div>
+            <div>LLM 假：{{ metrics.llm_false_total }}</div>
+            <div>LLM 错误：{{ metrics.llm_errors_total }}</div>
+            <div>超时：{{ metrics.llm_timeouts_total }}</div>
+            <div>429：{{ metrics.llm_http_429_total }}</div>
+            <div>禁用/跳过：{{ metrics.classifier_disabled_total }}/{{ metrics.classifier_skipped_total }}</div>
+            <div>平均延迟：{{ metrics.llm_latency_count ? Math.round(metrics.llm_latency_sum_ms / metrics.llm_latency_count) : 0 }}ms</div>
+            <div>最大延迟：{{ metrics.llm_latency_max_ms }}ms</div>
+          </div>
+        </div>
         <div v-if="error" class="rounded border border-red-300 bg-red-50 px-3 py-2 text-sm text-red-700 dark:border-red-800 dark:bg-red-950 dark:text-red-200">{{ error }}</div>
         <div v-if="success" class="rounded border border-emerald-300 bg-emerald-50 px-3 py-2 text-sm text-emerald-700 dark:border-emerald-800 dark:bg-emerald-950 dark:text-emerald-200">{{ success }}</div>
 
@@ -116,13 +140,16 @@
 <script setup lang="ts">
 import { onMounted, ref } from 'vue'
 import {
+  getIntelligenceLLMMetrics,
   getIntelligenceLLMSettings,
   saveIntelligenceLLMSettings,
+  type IntelligenceLLMMetrics,
   type IntelligenceLLMSettings,
   type IntelligenceLLMSaveRequest,
 } from '@/api/admin/intelligenceLLM'
 
 const settings = ref<IntelligenceLLMSettings | null>(null)
+const metrics = ref<IntelligenceLLMMetrics | null>(null)
 const apiKey = ref('')
 const loading = ref(true)
 const saving = ref(false)
@@ -134,6 +161,7 @@ async function load() {
   error.value = ''
   try {
     settings.value = await getIntelligenceLLMSettings()
+    metrics.value = await getIntelligenceLLMMetrics()
   } catch (e: any) {
     error.value = e?.response?.data?.message || e?.message || '加载失败'
   } finally {

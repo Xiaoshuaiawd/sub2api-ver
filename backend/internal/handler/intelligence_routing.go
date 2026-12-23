@@ -46,38 +46,51 @@ func bindIntelligenceRoutingInternal(c *gin.Context, body, original []byte, extr
 	}
 	// Regex rules are the fast path. Only requests that did not match are
 	// sent to the LLM classifier, and only on text/multimodal chat endpoints.
-	if len(matches) == 0 && c.Request != nil && c.Request.URL != nil && service.IntelligenceLLMEligiblePath(c.Request.URL.Path) {
+	eligiblePath := c.Request != nil && c.Request.URL != nil && service.IntelligenceLLMEligiblePath(c.Request.URL.Path)
+	var meta service.IntelligenceRequestMeta
+	if eligiblePath && len(matches) == 0 {
+		meta = service.ExtractIntelligenceRequestMeta(body)
+	}
+	if eligiblePath {
+		service.RecordIntelligenceRequest(matches, meta, true)
+	}
+	if len(matches) == 0 && eligiblePath {
 		classifier := service.GetIntelligenceLLMClassifier()
 		if len(settings) > 0 && settings[0] != nil {
 			classifier.ApplyConfig(settings[0].GetIntelligenceLLMConfig(c.Request.Context()))
 		}
-		if classifier != nil && classifier.Enabled() {
-			meta := service.ExtractIntelligenceRequestMeta(body)
-			if classifier.ShouldClassify(meta) {
-				result, classifyErr := classifier.Classify(c.Request.Context(), meta)
-				if classifyErr != nil {
-					logger.L().Warn("intelligence.llm_classify_failed",
-						zap.Error(classifyErr),
-						zap.Bool("single_turn", meta.IsSingleTurn),
-						zap.Int("images", len(meta.Images)),
-					)
-				} else if result != nil {
-					logger.L().Debug("intelligence.llm_classify_result",
-						zap.Bool("iq_test", result.IsIQ),
-						zap.String("type", result.Type),
-						zap.String("source", result.Source),
-						zap.Bool("shadow", classifier.ShadowMode()),
-						zap.Bool("single_turn", meta.IsSingleTurn),
-						zap.Int("images", len(meta.Images)),
-					)
-					if result.IsIQ && !classifier.ShadowMode() {
-						matches = append(matches, service.IntelligenceRuleMatch{
-							ID:              "llm.iq_test",
-							Name:            "LLM 智商/模型能力探针分类",
-							Type:            "llm",
-							MatchedKeywords: []string{result.Type},
-						})
-					}
+		if classifier == nil || !classifier.Enabled() {
+			service.RecordIntelligenceClassifierDisabled()
+		} else if !classifier.ShouldClassify(meta) {
+			service.RecordIntelligenceClassifierSkipped()
+		} else {
+			service.RecordIntelligenceClassifierAttempted()
+			if classifier.ShadowMode() {
+				service.RecordIntelligenceShadow()
+			}
+			result, classifyErr := classifier.Classify(c.Request.Context(), meta)
+			if classifyErr != nil {
+				logger.L().Warn("intelligence.llm_classify_failed",
+					zap.Error(classifyErr),
+					zap.Bool("single_turn", meta.IsSingleTurn),
+					zap.Int("images", len(meta.Images)),
+				)
+			} else if result != nil {
+				logger.L().Debug("intelligence.llm_classify_result",
+					zap.Bool("iq_test", result.IsIQ),
+					zap.String("type", result.Type),
+					zap.String("source", result.Source),
+					zap.Bool("shadow", classifier.ShadowMode()),
+					zap.Bool("single_turn", meta.IsSingleTurn),
+					zap.Int("images", len(meta.Images)),
+				)
+				if result.IsIQ && !classifier.ShadowMode() {
+					matches = append(matches, service.IntelligenceRuleMatch{
+						ID:              "llm.iq_test",
+						Name:            "LLM 智商/模型能力探针分类",
+						Type:            "llm",
+						MatchedKeywords: []string{result.Type},
+					})
 				}
 			}
 		}

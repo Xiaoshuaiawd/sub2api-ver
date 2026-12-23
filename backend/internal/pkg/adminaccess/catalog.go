@@ -50,7 +50,7 @@ var definitions = []permissionDefinition{
 	{Permission{"models.defaults.read", "读取默认白名单模型 ID（含默认映射）", "模型", "global"}, []string{"GET /accounts/antigravity/default-model-mapping", "GET /groups/:id/model-allowlist-candidates"}},
 	{Permission{"intelligence_rules.read", "读取智商测试规则", "智商分流", "global"}, []string{"GET /settings/intelligence-rules"}},
 	{Permission{"intelligence_rules.write", "修改智商测试规则", "智商分流", "global"}, []string{"PATCH /settings/intelligence-rules", "PUT /settings/intelligence-rules"}},
-	{Permission{"intelligence_llm.read", "读取智商 LLM 分类配置", "智商分流", "global"}, []string{"GET /settings/intelligence-llm"}},
+	{Permission{"intelligence_llm.read", "读取智商 LLM 分类配置", "智商分流", "global"}, []string{"GET /settings/intelligence-llm", "GET /settings/intelligence-llm/metrics"}},
 	{Permission{"intelligence_llm.write", "修改智商 LLM 分类配置", "智商分流", "global"}, []string{"PUT /settings/intelligence-llm"}},
 	{Permission{"dashboard.read", "读取全站经营报表", "报表", "global"}, []string{"GET /dashboard/snapshot-v2", "GET /dashboard/stats", "GET /dashboard/realtime", "GET /dashboard/trend", "GET /dashboard/models", "GET /dashboard/groups", "GET /dashboard/api-keys-trend", "GET /dashboard/users-trend", "GET /dashboard/users-ranking", "POST /dashboard/users-usage", "POST /dashboard/api-keys-usage", "GET /dashboard/user-breakdown"}},
 	{Permission{"users.read", "读取全站用户资料（含联系方式）", "用户", "global"}, []string{"GET /users", "GET /users/:id", "GET /users/:id/rpm-status", "GET /users/:id/attributes"}},

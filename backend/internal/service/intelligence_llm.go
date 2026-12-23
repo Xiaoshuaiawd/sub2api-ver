@@ -392,6 +392,7 @@ func (c *IntelligenceLLMClassifier) cacheSet(key string, result IntelligenceLLMR
 }
 
 func (c *IntelligenceLLMClassifier) Classify(ctx context.Context, meta IntelligenceRequestMeta) (*IntelligenceLLMResult, error) {
+	started := time.Now()
 	cfg := c.Config()
 	if !c.Enabled() {
 		return nil, ErrIntelligenceLLMDisabled
@@ -402,18 +403,23 @@ func (c *IntelligenceLLMClassifier) Classify(ctx context.Context, meta Intellige
 	key := c.cacheKey(cfg, meta)
 	if cached, ok := c.cacheGet(key); ok {
 		cached.Source = "cache"
+		RecordIntelligenceLLMResult("cache", &cached, nil, time.Since(started))
 		return &cached, nil
 	}
 	value, err, _ := c.sf.Do(key, func() (any, error) {
+		sfStart := time.Now()
 		if cached, ok := c.cacheGet(key); ok {
 			cached.Source = "cache"
+			RecordIntelligenceLLMResult("cache", &cached, nil, time.Since(sfStart))
 			return &cached, nil
 		}
 		result, err := c.classifyRemote(ctx, cfg, meta)
 		if err != nil {
+			RecordIntelligenceLLMResult("llm", nil, err, time.Since(sfStart))
 			return nil, err
 		}
 		result.Source = "llm"
+		RecordIntelligenceLLMResult("llm", result, nil, time.Since(sfStart))
 		c.cacheSet(key, *result, cfg.CacheTTL)
 		return result, nil
 	})

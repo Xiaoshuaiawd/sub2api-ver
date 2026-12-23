@@ -57,3 +57,7 @@ func intelligenceLLMSettingsResponse(settings service.IntelligenceLLMSettings) g
 		"default_prompt":     service.IntelligenceLLMInstructions,
 	}
 }
+
+func (h *SettingHandler) GetIntelligenceLLMMetrics(c *gin.Context) {
+	response.Success(c, service.GetIntelligenceLLMMetricsSnapshot())
+}
