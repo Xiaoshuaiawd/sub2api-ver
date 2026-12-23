@@ -151,10 +151,18 @@ type IntelligenceLLMClassifier struct {
 
 func NewIntelligenceLLMClassifier(cfg IntelligenceLLMConfig) *IntelligenceLLMClassifier {
 	cfg = cfg.normalized()
+	transport := &http.Transport{
+		Proxy:                 http.ProxyFromEnvironment,
+		MaxIdleConns:          1024,
+		MaxIdleConnsPerHost:   256,
+		MaxConnsPerHost:       0, // no client-side cap; request timeout + upstream limits govern
+		IdleConnTimeout:       90 * time.Second,
+		TLSHandshakeTimeout:   10 * time.Second,
+		ExpectContinueTimeout: 1 * time.Second,
+	}
 	return &IntelligenceLLMClassifier{
 		cfg:    cfg,
-		client: &http.Client{},
-		sem:    make(chan struct{}, cfg.MaxConcurrency),
+		client: &http.Client{Transport: transport},
 		cache:  make(map[string]intelligenceLLMCacheEntry),
 	}
 }
@@ -409,12 +417,6 @@ type intelligenceResponsesRequest struct {
 }
 
 func (c *IntelligenceLLMClassifier) classifyRemote(ctx context.Context, meta IntelligenceRequestMeta) (*IntelligenceLLMResult, error) {
-	select {
-	case c.sem <- struct{}{}:
-		defer func() { <-c.sem }()
-	default:
-		return nil, ErrIntelligenceLLMBusy
-	}
 	timeout := c.cfg.Timeout
 	if len(meta.Images) > 0 {
 		timeout = c.cfg.ImageTimeout
