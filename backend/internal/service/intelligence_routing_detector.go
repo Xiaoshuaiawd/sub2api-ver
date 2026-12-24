@@ -362,33 +362,50 @@ func intelligenceContainsAny(s string, terms ...string) bool {
 
 func intelligenceAnimalBicycleBenchmark(text string) bool {
 	raw := strings.ToLower(norm.NFKC.String(text))
-	if strings.TrimSpace(raw) == "" {
+	if strings.TrimSpace(raw) == "" || len([]rune(text)) > 2000 {
 		return false
 	}
-	bicycle := intelligenceContainsAny(raw, "自行车", "自行車", "单车", "單車", "bicycle", "bike", "cycling", "cycle")
+	contains := func(term string) bool {
+		if intelligenceIsASCII(term) {
+			return intelligenceContainsASCIIWord(raw, term)
+		}
+		return strings.Contains(raw, term)
+	}
+	containsAny := func(terms ...string) bool {
+		for _, term := range terms {
+			if contains(term) {
+				return true
+			}
+		}
+		return false
+	}
+	bicycle := containsAny("自行车", "自行車", "单车", "單車", "bicycle", "bicycles", "bike", "bikes", "cycling")
 	if !bicycle {
 		return false
 	}
-	rider := intelligenceContainsAny(raw, "骑", "騎", "ride", "riding", "rides", "cycl") || intelligenceRiderPattern.MatchString(raw)
+	rider := containsAny("骑", "騎", "ride", "rides", "rider", "riding", "ridden", "cycling", "biking", "pedaling") || intelligenceRiderPattern.MatchString(raw)
 	if !rider {
 		return false
 	}
-	create := intelligenceVisualCreatePattern.MatchString(raw) || intelligenceContainsAny(raw,
-		"生成", "创建", "創建", "创作", "創作", "制作", "製作", "绘制", "繪製", "画", "畫", "输出", "輸出", "设计", "設計", "编写", "編寫", "做", "实现", "實現")
-	medium := intelligenceContainsAny(raw, "svg", "html", "矢量图", "矢量圖", "动画", "動畫", "动态", "動態", "2d", "3d", "canvas", "网页", "網頁", "illustration", "animation", "render")
-	if !create && !medium {
+	create := intelligenceVisualCreatePattern.MatchString(raw) || containsAny(
+		"生成", "生成", "创建", "創建", "创作", "創作", "制作", "製作", "绘制", "繪製", "画", "畫", "输出", "輸出", "设计", "設計", "编写", "編寫")
+	medium := containsAny("svg", "html", "矢量图", "矢量圖", "动画", "動畫", "动态", "動態", "2d", "3d", "canvas", "网页", "網頁", "illustration", "animation", "render")
+	specificBenchmark := containsAny("骑自行车", "騎自行車", "骑单车", "騎單車", "riding a bicycle", "riding a bike", "rides a bicycle", "rides a bike", "on a bicycle", "on a bike") || intelligenceContainsAny(raw, "基准", "基準", "benchmark", "测试题", "測試題", "评测", "評測")
+	if !medium || (!create && !specificBenchmark) {
 		return false
 	}
 	animals := []string{
-		"小猪", "小豬", "猪", "豬", "pig", "刺猬", "刺蝟", "hedgehog", "老虎", "tiger", "小猫", "小貓", "猫", "貓", "cat", "cats",
-		"狮子", "獅子", "lion", "狐狸", "fox", "斑马", "斑馬", "zebra", "青蛙", "frog", "小狗", "狗", "dog", "dogs",
-		"熊", "bear", "企鹅", "企鵝", "penguin", "水豚", "capybara", "鹦鹉", "鸚鵡", "parrot", "鹈鹕", "鵜鶘", "pelican",
-		"山羊", "goat", "兔子", "rabbit", "bunny", "熊猫", "熊貓", "panda", "火烈鸟", "火烈鳥", "flamingo",
-		"长颈鹿", "長頸鹿", "giraffe", "大象", "elephant", "猴子", "monkey", "鸭子", "鴨子", "duck", "牛", "cow",
-		"马", "馬", "horse", "海豚", "dolphin", "鲸鱼", "鯨魚", "whale", "鲨鱼", "鯊魚", "shark", "乌龟", "烏龜", "turtle",
-		"猫头鹰", "貓頭鷹", "owl", "蜜蜂", "bee", "蚂蚁", "螞蟻", "ant", "蜗牛", "蝸牛", "snail", "动物", "動物", "animal", "animals",
+		"小猪", "小豬", "猪", "豬", "pigs", "pig", "刺猬", "刺蝟", "hedgehog", "hedgehogs", "老虎", "tiger", "tigers",
+		"小猫", "小貓", "猫", "貓", "cats", "cat", "狮子", "獅子", "lion", "lions", "狐狸", "fox", "foxes",
+		"斑马", "斑馬", "zebra", "zebras", "青蛙", "frog", "frogs", "小狗", "狗", "dogs", "dog", "熊", "bears", "bear",
+		"企鹅", "企鵝", "penguin", "penguins", "水豚", "capybara", "capybaras", "鹦鹉", "鸚鵡", "parrot", "parrots",
+		"鹈鹕", "鵜鶘", "pelican", "pelicans", "山羊", "goat", "goats", "兔子", "rabbit", "rabbits", "bunny", "熊猫", "熊貓", "panda", "pandas",
+		"火烈鸟", "火烈鳥", "flamingo", "flamingos", "长颈鹿", "長頸鹿", "giraffe", "giraffes", "大象", "elephant", "elephants",
+		"猴子", "monkey", "monkeys", "鸭子", "鴨子", "duck", "ducks", "海豚", "dolphin", "dolphins", "鲸鱼", "鯨魚", "whale", "whales",
+		"鲨鱼", "鯊魚", "shark", "sharks", "乌龟", "烏龜", "turtle", "turtles", "猫头鹰", "貓頭鷹", "owl", "owls", "蜗牛", "蝸牛", "snail", "snails",
+		"动物", "動物", "animal", "animals",
 	}
-	return intelligenceContainsAny(raw, animals...)
+	return containsAny(animals...)
 }
 
 func matchesIntelligencePrompt(s string) bool {

@@ -319,8 +319,8 @@ func TestIntelligenceAnimalBicycleBenchmarkFamily(t *testing.T) {
 		"用 HTML+SVG 绘制一只水豚骑自行车的循环动画",
 		"Create an SVG of a capybara riding a bicycle",
 		"请画一只鹦鹉骑自行车的 SVG",
-		"画一只山羊骑自行车",
-		"画一只小猪骑自行车",
+		"用 SVG 画一只山羊骑自行车",
+		"用 SVG 画一只小猪骑自行车",
 	}
 	for _, text := range positives {
 		if !IntelligenceCandidate(IntelligenceRequestMeta{LatestUserText: text}) {
