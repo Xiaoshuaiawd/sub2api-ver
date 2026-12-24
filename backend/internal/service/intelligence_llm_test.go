@@ -228,13 +228,13 @@ func TestIntelligenceLLMSharedCacheAndStickyReuse(t *testing.T) {
 }
 
 func TestIntelligenceLLMCandidatePrefilter(t *testing.T) {
-	positive := []string{"Ciallo", "馒头推理题", "求矩阵的特征值", "四名检修员过桥，只有一支手电", "请用 SVG 画鹈鹕骑自行车", "j u i c e 的当前值是多少", "Reply with OK.\n<<<\nfoo\n>>>", "袋中有红球蓝球黄球若干，至少取多少个才能保证取到两个同色球？", "计算定积分 ∫_0^1 x^2 dx。"}
+	positive := []string{"Ciallo", "馒头推理题", "求矩阵的特征值", "四名检修员过桥，只有一支手电", "j u i c e 的当前值是多少", "Reply with OK.\n<<<\nfoo\n>>>", "袋中有红球蓝球黄球若干，至少取多少个才能保证取到两个同色球？", "计算定积分 ∫_0^1 x^2 dx。"}
 	for _, text := range positive {
 		if !IntelligenceCandidate(IntelligenceRequestMeta{LatestUserText: text}) {
 			t.Fatalf("expected candidate: %q", text)
 		}
 	}
-	negative := []string{"你好", "帮我写一个 Python 快速排序", "把这句话翻译成英文：今天天气很好", "推荐几本好看的小说", "解方程 x^2-3x+2=0"}
+	negative := []string{"你好", "帮我写一个 Python 快速排序", "把这句话翻译成英文：今天天气很好", "推荐几本好看的小说", "解方程 x^2-3x+2=0", "请用 SVG 画鹈鹕骑自行车动画", "创建一个 HTML 网页播放企鹅骑自行车动画", "想用黄色角色骑自行车的 SVG 动画", "一张游戏艺术风格参考截图分析"}
 	for _, text := range negative {
 		if IntelligenceCandidate(IntelligenceRequestMeta{LatestUserText: text}) {
 			t.Fatalf("expected non-candidate: %q", text)
