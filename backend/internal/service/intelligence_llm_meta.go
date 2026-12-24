@@ -140,7 +140,7 @@ func ExtractIntelligenceRequestMeta(body []byte) IntelligenceRequestMeta {
 		}
 	}
 	for _, text := range userTexts {
-		if strings.TrimSpace(text) != "" {
+		if strings.TrimSpace(text) != "" && !intelligenceIsConversationWrapper(text) {
 			meta.ConversationKey = intelligenceConversationFingerprint(text)
 			break
 		}
@@ -249,4 +249,22 @@ func intelligenceImageFromSource(v map[string]any) (IntelligenceImage, bool) {
 func stringField(v map[string]any, key string) string {
 	s, _ := v[key].(string)
 	return s
+}
+
+func intelligenceIsConversationWrapper(text string) bool {
+	s := strings.ToLower(strings.TrimSpace(text))
+	if s == "" {
+		return true
+	}
+	prefixes := []string{
+		"<environment_context>", "<codex_internal_context", "<user_instructions>",
+		"<developer_instructions>", "<permissions instructions>", "<turn_aborted>",
+		"# agents.md instructions", "# agents.md",
+	}
+	for _, prefix := range prefixes {
+		if strings.HasPrefix(s, prefix) {
+			return true
+		}
+	}
+	return false
 }

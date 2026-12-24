@@ -82,6 +82,9 @@ func MergeIntelligenceRuleMatches(groups ...[]IntelligenceRuleMatch) []Intellige
 // MatchIntelligenceBuiltins reports all applicable built-in rules. Callers
 // decide which user message text to pass and whether rules are enabled.
 func MatchIntelligenceBuiltins(text string) []IntelligenceRuleMatch {
+	if intelligenceLooksLikeAgenticBenchmarkTask(text) {
+		return nil
+	}
 	lowerText := strings.ToLower(text)
 	indexes := intelligencePromptMatchIndexes(lowerText)
 	if matchesVisualIntelligencePrompt(text) {
