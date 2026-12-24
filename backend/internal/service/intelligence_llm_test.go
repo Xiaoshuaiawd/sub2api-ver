@@ -253,7 +253,7 @@ func TestIntelligenceCandidateImageRouting(t *testing.T) {
 			t.Fatalf("expected image candidate: %q", text)
 		}
 	}
-	negative := []string{"These 17 numbered gameplay screenshots come from the video game. rate every frame as a reference image for the art style", "请提取这本数学教材第 27 页的目录条目和栏目题号", "做一个漂亮的 MQ-9 Reaper 3D 信息图网页"}
+	negative := []string{"These 17 numbered gameplay screenshots come from the video game. rate every frame as a reference image for the art style", "请提取这本数学教材第 27 页的目录条目和栏目题号", "做一个漂亮的 MQ-9 Reaper 3D 信息图网页", "# 候选错因整条批改可接受性评价 你会收到学段、章节、题目、标准答案、学生作答原图与转写、候选错因、参考错因。判断候选错因整条批改是否可接受。"}
 	for _, text := range negative {
 		meta := IntelligenceRequestMeta{LatestUserText: text, HasImage: true, Images: []IntelligenceImage{{URL: "https://example.com/x.png"}}}
 		if IntelligenceCandidate(meta) {
