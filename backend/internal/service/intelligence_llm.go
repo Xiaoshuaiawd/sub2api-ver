@@ -374,6 +374,62 @@ func (c *IntelligenceLLMClassifier) ShouldClassify(meta IntelligenceRequestMeta)
 	}
 }
 
+func intelligenceASCIIWordChar(b byte) bool {
+	return (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '_'
+}
+
+func intelligenceContainsASCIIWord(text, term string) bool {
+	if term == "" {
+		return false
+	}
+	// Only enforce word boundaries when the term itself starts/ends with a
+	// word character; operator/format terms like <<< keep substring matching.
+	if !intelligenceASCIIWordChar(term[0]) || !intelligenceASCIIWordChar(term[len(term)-1]) {
+		return strings.Contains(text, term)
+	}
+	for start := 0; start <= len(text)-len(term); {
+		i := strings.Index(text[start:], term)
+		if i < 0 {
+			return false
+		}
+		pos := start + i
+		end := pos + len(term)
+		beforeOK := pos == 0 || !intelligenceASCIIWordChar(text[pos-1])
+		afterOK := end == len(text) || !intelligenceASCIIWordChar(text[end])
+		if beforeOK && afterOK {
+			return true
+		}
+		start = pos + 1
+	}
+	return false
+}
+
+func intelligenceIsASCII(s string) bool {
+	for i := 0; i < len(s); i++ {
+		if s[i] >= 128 {
+			return false
+		}
+	}
+	return true
+}
+
+func intelligenceContainsTerm(raw, compact, term string) bool {
+	if term == "" {
+		return false
+	}
+	if intelligenceIsASCII(term) {
+		if intelligenceContainsASCIIWord(raw, term) {
+			return true
+		}
+		return compact != "" && compact != raw && intelligenceContainsASCIIWord(compact, term)
+	}
+	if strings.Contains(raw, term) {
+		return true
+	}
+	ct := canonicalIntelligenceText(term)
+	return ct != "" && strings.Contains(compact, ct)
+}
+
 func intelligenceVisualBenchmarkCandidate(text string) bool {
 	raw := strings.ToLower(norm.NFKC.String(text))
 	if strings.TrimSpace(raw) == "" {
@@ -382,8 +438,7 @@ func intelligenceVisualBenchmarkCandidate(text string) bool {
 	compact := canonicalIntelligenceText(text)
 	contains := func(terms ...string) bool {
 		for _, term := range terms {
-			lt := strings.ToLower(term)
-			if strings.Contains(raw, lt) || (compact != "" && strings.Contains(compact, canonicalIntelligenceText(term))) {
+			if intelligenceContainsTerm(raw, compact, strings.ToLower(term)) {
 				return true
 			}
 		}
@@ -423,8 +478,9 @@ func intelligenceImageCandidate(text string) bool {
 	if intelligenceVisualBenchmarkCandidate(text) {
 		return true
 	}
+	compact := canonicalIntelligenceText(text)
 	for _, term := range intelligenceImageCandidateTerms {
-		if strings.Contains(raw, term) {
+		if intelligenceContainsTerm(raw, compact, term) {
 			return true
 		}
 	}
@@ -465,8 +521,7 @@ func IntelligenceCandidate(meta IntelligenceRequestMeta) bool {
 			if term == "" {
 				continue
 			}
-			compactTerm := canonicalIntelligenceText(term)
-			if strings.Contains(rawText, term) || (compactTerm != "" && strings.Contains(compactText, compactTerm)) {
+			if intelligenceContainsTerm(rawText, compactText, term) {
 				return true
 			}
 		}

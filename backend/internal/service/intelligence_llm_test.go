@@ -234,7 +234,7 @@ func TestIntelligenceLLMCandidatePrefilter(t *testing.T) {
 			t.Fatalf("expected candidate: %q", text)
 		}
 	}
-	negative := []string{"你好", "帮我写一个 Python 快速排序", "把这句话翻译成英文：今天天气很好", "推荐几本好看的小说", "解方程 x^2-3x+2=0", "创建一个 HTML 网页播放企鹅骑自行车动画", "想用黄色角色骑自行车的 SVG 动画", "一张游戏艺术风格参考截图分析", "帮我用 html 和 svg 做一个黄色小人在网页上骑自行车的动画", "生成一个精美的 MQ-9 Reaper 技术信息图网页"}
+	negative := []string{"你好", "帮我写一个 Python 快速排序", "把这句话翻译成英文：今天天气很好", "推荐几本好看的小说", "解方程 x^2-3x+2=0", "创建一个 HTML 网页播放企鹅骑自行车动画", "想用黄色角色骑自行车的 SVG 动画", "一张游戏艺术风格参考截图分析", "帮我用 html 和 svg 做一个黄色小人在网页上骑自行车的动画", "生成一个精美的 MQ-9 Reaper 技术信息图网页", "The owner approved the transfer plan for the new Memos instance"}
 	for _, text := range negative {
 		if IntelligenceCandidate(IntelligenceRequestMeta{LatestUserText: text}) {
 			t.Fatalf("expected non-candidate: %q", text)
