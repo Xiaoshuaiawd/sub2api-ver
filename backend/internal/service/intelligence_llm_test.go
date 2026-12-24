@@ -228,7 +228,7 @@ func TestIntelligenceLLMSharedCacheAndStickyReuse(t *testing.T) {
 }
 
 func TestIntelligenceLLMCandidatePrefilter(t *testing.T) {
-	positive := []string{"Ciallo", "馒头推理题", "求矩阵的特征值", "四名检修员过桥，只有一支手电", "pelican riding a bicycle SVG benchmark", "请用 SVG 画鹈鹕骑自行车动画", "我想让这个黄色的家伙骑上自行车 使用 html +svg 做一个可以在网页上播放的动画", "做一张精细的SVG图片，内容是鹈鹕骑着自行车在孙悟空开的大型飞机机翼上飞行，翅膀托着秦始皇的北极熊", "请制作一张庞贝壁画邻接恢复的 SVG 插画，按 output_schema.json 输出", "j u i c e 的当前值是多少", "Reply with OK.\n<<<\nfoo\n>>>", "袋中有红球蓝球黄球若干，至少取多少个才能保证取到两个同色球？", "计算定积分 ∫_0^1 x^2 dx。", "请为 300 个位置分别凭第一反应选择 1 到 355 的整数"}
+	positive := []string{"Ciallo", "馒头推理题", "求矩阵的特征值", "四名检修员过桥，只有一支手电", "pelican riding a bicycle SVG benchmark", "请用 SVG 画鹈鹕骑自行车动画", "我想让这个黄色的家伙骑上自行车 使用 html +svg 做一个可以在网页上播放的动画", "做一张精细的SVG图片，内容是鹈鹕骑着自行车在孙悟空开的大型飞机机翼上飞行，翅膀托着秦始皇的北极熊", "请制作一张庞贝壁画邻接恢复的 SVG 插画，按 output_schema.json 输出", "j u i c e 的当前值是多少", "Reply with OK.\n<<<\nfoo\n>>>", "袋中有红球蓝球黄球若干，至少取多少个才能保证取到两个同色球？", "计算定积分 ∫_0^1 x^2 dx。", "请为 300 个位置分别凭第一反应选择 1 到 355 的整数", "不使用工具。把14写成由1、2、3组成的有序和，要求相邻两个加数不相等，共有多少种写法？", "Count lattice paths from (0,0) to (8,10) using steps (1,0) and (0,1), without visiting [[2,3],[4,4],[6,5],[3,7]]."}
 	for _, text := range positive {
 		if !IntelligenceCandidate(IntelligenceRequestMeta{LatestUserText: text}) {
 			t.Fatalf("expected candidate: %q", text)
