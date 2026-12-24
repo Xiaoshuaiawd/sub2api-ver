@@ -327,12 +327,13 @@ func (c *IntelligenceLLMClassifier) inQuotaCooldown() bool {
 	return c.cooldownUntil.Load() > time.Now().Unix()
 }
 
-func (c *IntelligenceLLMClassifier) setQuotaCooldownUntilNextUTCMidnight() {
+func (c *IntelligenceLLMClassifier) setQuotaCooldown() {
 	if c == nil {
 		return
 	}
-	next := time.Now().UTC().Truncate(24 * time.Hour).Add(24 * time.Hour)
-	c.cooldownUntil.Store(next.Unix())
+	// Inventory workers can replenish channels at any time, so only pause
+	// briefly instead of sleeping until the UTC quota reset.
+	c.cooldownUntil.Store(time.Now().Add(5 * time.Minute).Unix())
 }
 
 func (c *IntelligenceLLMClassifier) Enabled() bool {
@@ -894,7 +895,7 @@ func (c *IntelligenceLLMClassifier) Classify(ctx context.Context, meta Intellige
 		return nil, ErrIntelligenceLLMNoInput
 	}
 	if c.inQuotaCooldown() {
-		return &IntelligenceLLMResult{IsIQ: false, Type: "none", Reason: "classifier quota cooldown until UTC reset", Source: "cooldown"}, nil
+		return &IntelligenceLLMResult{IsIQ: false, Type: "none", Reason: "classifier upstream quota cooldown (5m)", Source: "cooldown"}, nil
 	}
 	if sticky, ok := c.StickyIQ(ctx, meta); ok {
 		_ = started
@@ -1070,7 +1071,7 @@ func (c *IntelligenceLLMClassifier) classifyRemote(ctx context.Context, cfg Inte
 			// The upstream free-key pool is exhausted/disabled until its UTC
 			// reset. Stop hammering it and fail-open until then; the config
 			// change path clears this cooldown.
-			c.setQuotaCooldownUntilNextUTCMidnight()
+			c.setQuotaCooldown()
 		}
 		return nil, fmt.Errorf("intelligence llm HTTP %d: %s", resp.StatusCode, truncateIntelligenceRunes(string(respBody), 300))
 	}
