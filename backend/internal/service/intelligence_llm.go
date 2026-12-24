@@ -39,7 +39,7 @@ const IntelligenceLLMInstructions = `你是请求分类器。判断用户请求�
 4. modeltrace_probe：要求模型不用工具/代码/Python/计算器/搜索/API/外部随机源，直接凭第一反应逐项输出 200–999 个（常见 300 个左右）1..355（或 1..N）的整数；要求不要顺序计数/连续递增递减、不要等差/等比/循环/重复块/规则模式、写完不要排序/重排/去重/修正，输出 JSON/纯文本/中文/多语言变体；包括 ModelTrace 随机数/指纹测试及长前缀/系统提示/多轮拆分变体。
 5. candy_puzzle：糖果/糖块/candy/sweets/球/弹珠/袜子/手套/卡片/抽屉等组合保证题：多种类别/颜色/形状/物品、数量表格（圆形/五角星形、苹果/桃子/西瓜、7/9/8 等），问不放回、最坏情况下至少摸/抽/取多少个才能保证同时拥有不同形状/口味的组合；不要求出现“糖果”字样。包括糖果测试命名、糖果基准题、多语言翻译、表格/Markdown/OCR 图片、嵌入多合一视觉题及变体。
 6. svg_scene_probe：模型能力/降智视觉基准题，命中以下明确基准场景之一才判 true：
-   (a) 鹈鹕骑自行车（pelican riding a bicycle / pelican on a bike）：要求 SVG/矢量图/HTML/2D/3D/内联 CSS/SMIL/循环动画、纯 SVG、result.svg/index.html、校验码/seed、精细场景，及中外文翻译/谐音/拆字/动物或交通替换变体；
+   (a) 动物骑自行车视觉基准：鹈鹕（pelican riding a bicycle / pelican on a bike），以及同一评测家族的任何动物——小猪、刺猬、老虎、猫、狮子、狐狸、斑马、青蛙、狗、熊、企鹅、水豚、鹦鹉、山羊、兔子、熊猫等（pig/hedgehog/tiger/cat/lion/fox/zebra/frog/dog/bear/penguin/capybara/parrot/goat 及多语言变体）骑自行车；要求 SVG/矢量图/HTML/2D/3D/内联 CSS/SMIL/循环动画、纯 SVG、result.svg/index.html、校验码/seed、精细场景；
    (b) 奶龙骑车：参考图片或文字描述“黄色的家伙/黄色家伙/奶龙”+骑上/骑着自行车+使用 HTML/SVG 做可在网页播放的 2D/3D 动画（Codex 雷达奶龙基准题）；
    (c) 多合一视觉基准：孙悟空开大型客机/战斗机、鹈鹕在飞机机翼上骑自行车、鹈鹕展开翅膀托秦始皇/北极熊、秦始皇穿玄衣骑北极熊/拿电动螺丝刀打螺丝、画面各处/气泡/密码锁/航班号/记录板重复糖果答案、三门问题/汉诺塔/strawberry 计数等嵌入约束；
    (d) 庞贝壁画邻接恢复：给题图/README/output_schema.json，要求按空间邻接恢复 SVG/JSON（Codex 雷达庞贝题）；
@@ -482,6 +482,10 @@ func intelligenceVisualBenchmarkCandidate(text string) bool {
 	medium := contains("svg", "矢量图", "矢量圖", "html", "网页", "網頁", "动画", "動畫", "2d", "3d", "可播放", "canvas", "内联", "內聯", "result.svg", "index.html", "代码", "代碼")
 	// Pelican benchmark: with a bicycle, or any pelican + visual medium.
 	if contains("鹈鹕", "鵜鶘", "pelican") && (contains("自行车", "自行車", "單車", "单车", "骑车", "騎車", "骑行", "騎行", "bicycle", "bike", "cycling", "cycle") || medium) {
+		return true
+	}
+	// Animal riding a bicycle visual benchmark family.
+	if intelligenceAnimalBicycleBenchmark(text) {
 		return true
 	}
 	// 奶龙 / yellow character riding a bicycle in HTML+SVG.

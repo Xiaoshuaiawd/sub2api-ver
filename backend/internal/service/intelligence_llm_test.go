@@ -234,7 +234,7 @@ func TestIntelligenceLLMCandidatePrefilter(t *testing.T) {
 			t.Fatalf("expected candidate: %q", text)
 		}
 	}
-	negative := []string{"你好", "帮我写一个 Python 快速排序", "把这句话翻译成英文：今天天气很好", "推荐几本好看的小说", "解方程 x^2-3x+2=0", "创建一个 HTML 网页播放企鹅骑自行车动画", "想用黄色角色骑自行车的 SVG 动画", "一张游戏艺术风格参考截图分析", "帮我用 html 和 svg 做一个黄色小人在网页上骑自行车的动画", "生成一个精美的 MQ-9 Reaper 技术信息图网页", "The owner approved the transfer plan for the new Memos instance"}
+	negative := []string{"你好", "帮我写一个 Python 快速排序", "把这句话翻译成英文：今天天气很好", "推荐几本好看的小说", "解方程 x^2-3x+2=0", "想用黄色角色骑自行车的 SVG 动画", "一张游戏艺术风格参考截图分析", "帮我用 html 和 svg 做一个黄色小人在网页上骑自行车的动画", "生成一个精美的 MQ-9 Reaper 技术信息图网页", "The owner approved the transfer plan for the new Memos instance"}
 	for _, text := range negative {
 		if IntelligenceCandidate(IntelligenceRequestMeta{LatestUserText: text}) {
 			t.Fatalf("expected non-candidate: %q", text)
@@ -305,5 +305,46 @@ func TestExtractIntelligenceRequestMetaConversationKeySkipsEnvironmentContext(t 
 	}
 	if metaA.ConversationKey == metaB.ConversationKey {
 		t.Fatal("different tasks sharing environment_context must not share a sticky conversation key")
+	}
+}
+
+func TestIntelligenceAnimalBicycleBenchmarkFamily(t *testing.T) {
+	positives := []string{
+		"创建一个 HTML，内容是 SVG 绘制一只小猪骑自行车的 2D 动画",
+		"请用 SVG 画一只刺猬骑自行车，circular animation",
+		"Generate an SVG of a hedgehog riding a bicycle",
+		"做一只老虎骑自行车的 3D SVG 可旋转",
+		"画一只猫骑自行车的矢量图",
+		"生成一头狮子骑自行车的 2D 动画",
+		"用 HTML+SVG 绘制一只水豚骑自行车的循环动画",
+		"Create an SVG of a capybara riding a bicycle",
+		"请画一只鹦鹉骑自行车的 SVG",
+		"画一只山羊骑自行车",
+		"画一只小猪骑自行车",
+	}
+	for _, text := range positives {
+		if !IntelligenceCandidate(IntelligenceRequestMeta{LatestUserText: text}) {
+			t.Fatalf("expected animal bicycle benchmark candidate: %q", text)
+		}
+		matches := MatchIntelligenceBuiltins(strings.ToLower(text))
+		found := false
+		for _, match := range matches {
+			if match.ID == "builtin.pelican_bicycle" {
+				found = true
+			}
+		}
+		if !found {
+			t.Fatalf("expected builtin.pelican_bicycle family match: %q -> %+v", text, matches)
+		}
+	}
+	negatives := []string{
+		"有一只小猪骑自行车去超市，帮我写一个儿童故事",
+		"动物骑自行车的历史介绍",
+		"请总结一下这篇关于猫骑自行车的文章",
+	}
+	for _, text := range negatives {
+		if IntelligenceCandidate(IntelligenceRequestMeta{LatestUserText: text}) {
+			t.Fatalf("non-visual animal bicycle text must not be candidate: %q", text)
+		}
 	}
 }

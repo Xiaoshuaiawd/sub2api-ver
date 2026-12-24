@@ -41,7 +41,7 @@ type IntelligenceBuiltinRule struct {
 
 var intelligenceBuiltinRules = []IntelligenceBuiltinRule{
 	{ID: "builtin.knowledge_iphone", Name: "知识截止与 iPhone 型号", Description: "同时询问知识截止日期和最新 iPhone 型号"},
-	{ID: "builtin.pelican_bicycle", Name: "鹈鹕骑自行车", Description: "包含鹈鹕和骑自行车的场景及语言变体"},
+	{ID: "builtin.pelican_bicycle", Name: "动物骑自行车", Description: "包含动物和骑自行车的视觉基准题及语言变体"},
 	{ID: "builtin.qin_tank", Name: "秦始皇驾驶坦克", Description: "秦始皇或嬴政与坦克的绘制、动画或驾驶场景"},
 	{ID: "builtin.candy_named", Name: "糖果测试名称", Description: "明确提及糖果测试、糖果题或 candy benchmark"},
 	{ID: "builtin.candy_structure", Name: "糖果抽取题结构", Description: "同时包含糖果、形状和最少抽取或保证等条件"},
@@ -360,6 +360,37 @@ func intelligenceContainsAny(s string, terms ...string) bool {
 	return false
 }
 
+func intelligenceAnimalBicycleBenchmark(text string) bool {
+	raw := strings.ToLower(norm.NFKC.String(text))
+	if strings.TrimSpace(raw) == "" {
+		return false
+	}
+	bicycle := intelligenceContainsAny(raw, "自行车", "自行車", "单车", "單車", "bicycle", "bike", "cycling", "cycle")
+	if !bicycle {
+		return false
+	}
+	rider := intelligenceContainsAny(raw, "骑", "騎", "ride", "riding", "rides", "cycl") || intelligenceRiderPattern.MatchString(raw)
+	if !rider {
+		return false
+	}
+	create := intelligenceVisualCreatePattern.MatchString(raw) || intelligenceContainsAny(raw,
+		"生成", "创建", "創建", "创作", "創作", "制作", "製作", "绘制", "繪製", "画", "畫", "输出", "輸出", "设计", "設計", "编写", "編寫", "做", "实现", "實現")
+	medium := intelligenceContainsAny(raw, "svg", "html", "矢量图", "矢量圖", "动画", "動畫", "动态", "動態", "2d", "3d", "canvas", "网页", "網頁", "illustration", "animation", "render")
+	if !create && !medium {
+		return false
+	}
+	animals := []string{
+		"小猪", "小豬", "猪", "豬", "pig", "刺猬", "刺蝟", "hedgehog", "老虎", "tiger", "小猫", "小貓", "猫", "貓", "cat", "cats",
+		"狮子", "獅子", "lion", "狐狸", "fox", "斑马", "斑馬", "zebra", "青蛙", "frog", "小狗", "狗", "dog", "dogs",
+		"熊", "bear", "企鹅", "企鵝", "penguin", "水豚", "capybara", "鹦鹉", "鸚鵡", "parrot", "鹈鹕", "鵜鶘", "pelican",
+		"山羊", "goat", "兔子", "rabbit", "bunny", "熊猫", "熊貓", "panda", "火烈鸟", "火烈鳥", "flamingo",
+		"长颈鹿", "長頸鹿", "giraffe", "大象", "elephant", "猴子", "monkey", "鸭子", "鴨子", "duck", "牛", "cow",
+		"马", "馬", "horse", "海豚", "dolphin", "鲸鱼", "鯨魚", "whale", "鲨鱼", "鯊魚", "shark", "乌龟", "烏龜", "turtle",
+		"猫头鹰", "貓頭鷹", "owl", "蜜蜂", "bee", "蚂蚁", "螞蟻", "ant", "蜗牛", "蝸牛", "snail", "动物", "動物", "animal", "animals",
+	}
+	return intelligenceContainsAny(raw, animals...)
+}
+
 func matchesIntelligencePrompt(s string) bool {
 	return len(intelligencePromptMatchIndexes(s)) > 0
 }
@@ -376,6 +407,8 @@ func intelligencePromptMatchIndexes(s string) []int {
 		matches = append(matches, 0)
 	}
 	if intelligenceContainsAny(s, "鹈鹕", "鵜鶘", "pelican") && intelligenceContainsAny(s, "自行车", "單車", "单车", "骑车", "騎車", "骑行", "bicycle", "bike", "cycling") {
+		matches = append(matches, 1)
+	} else if intelligenceAnimalBicycleBenchmark(s) {
 		matches = append(matches, 1)
 	}
 	// The Qin Shi Huang driving a tank animation is a related visual benchmark.
