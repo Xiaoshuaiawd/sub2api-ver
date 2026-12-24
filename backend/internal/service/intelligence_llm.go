@@ -14,6 +14,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 	"unicode"
 	"unicode/utf8"
@@ -156,13 +157,14 @@ type intelligenceLLMCacheEntry struct {
 }
 
 type IntelligenceLLMClassifier struct {
-	cfgMu       sync.RWMutex
-	cfg         IntelligenceLLMConfig
-	sharedCache IntelligenceLLMSharedCache
-	client      *http.Client
-	sf          singleflight.Group
-	mu          sync.Mutex
-	cache       map[string]intelligenceLLMCacheEntry
+	cfgMu         sync.RWMutex
+	cfg           IntelligenceLLMConfig
+	sharedCache   IntelligenceLLMSharedCache
+	client        *http.Client
+	sf            singleflight.Group
+	mu            sync.Mutex
+	cache         map[string]intelligenceLLMCacheEntry
+	cooldownUntil atomic.Int64
 }
 
 func NewIntelligenceLLMClassifier(cfg IntelligenceLLMConfig) *IntelligenceLLMClassifier {
@@ -314,7 +316,23 @@ func (c *IntelligenceLLMClassifier) ApplyConfig(cfg IntelligenceLLMConfig) {
 		c.mu.Lock()
 		c.cache = make(map[string]intelligenceLLMCacheEntry)
 		c.mu.Unlock()
+		c.cooldownUntil.Store(0)
 	}
+}
+
+func (c *IntelligenceLLMClassifier) inQuotaCooldown() bool {
+	if c == nil {
+		return false
+	}
+	return c.cooldownUntil.Load() > time.Now().Unix()
+}
+
+func (c *IntelligenceLLMClassifier) setQuotaCooldownUntilNextUTCMidnight() {
+	if c == nil {
+		return
+	}
+	next := time.Now().UTC().Truncate(24 * time.Hour).Add(24 * time.Hour)
+	c.cooldownUntil.Store(next.Unix())
 }
 
 func (c *IntelligenceLLMClassifier) Enabled() bool {
@@ -875,6 +893,9 @@ func (c *IntelligenceLLMClassifier) Classify(ctx context.Context, meta Intellige
 	if strings.TrimSpace(meta.LatestUserText) == "" && len(meta.Images) == 0 {
 		return nil, ErrIntelligenceLLMNoInput
 	}
+	if c.inQuotaCooldown() {
+		return &IntelligenceLLMResult{IsIQ: false, Type: "none", Reason: "classifier quota cooldown until UTC reset", Source: "cooldown"}, nil
+	}
 	if sticky, ok := c.StickyIQ(ctx, meta); ok {
 		_ = started
 		return sticky, nil
@@ -1045,6 +1066,12 @@ func (c *IntelligenceLLMClassifier) classifyRemote(ctx context.Context, cfg Inte
 		return nil, fmt.Errorf("intelligence llm read response failed: %w", err)
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		if resp.StatusCode == http.StatusTooManyRequests || resp.StatusCode == http.StatusServiceUnavailable {
+			// The upstream free-key pool is exhausted/disabled until its UTC
+			// reset. Stop hammering it and fail-open until then; the config
+			// change path clears this cooldown.
+			c.setQuotaCooldownUntilNextUTCMidnight()
+		}
 		return nil, fmt.Errorf("intelligence llm HTTP %d: %s", resp.StatusCode, truncateIntelligenceRunes(string(respBody), 300))
 	}
 	textOut, err := extractIntelligenceResponsesText(respBody)

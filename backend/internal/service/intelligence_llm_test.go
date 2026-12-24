@@ -348,3 +348,26 @@ func TestIntelligenceAnimalBicycleBenchmarkFamily(t *testing.T) {
 		}
 	}
 }
+
+func TestIntelligenceLLMQuotaCooldownUntilReset(t *testing.T) {
+	var calls int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		atomic.AddInt32(&calls, 1)
+		http.Error(w, `{"error":{"message":"请求超出 OpenAI Free 密钥的可用额度"}}`, http.StatusTooManyRequests)
+	}))
+	defer srv.Close()
+	c := NewIntelligenceLLMClassifier(IntelligenceLLMConfig{Enabled: true, Endpoint: srv.URL + "/v1/responses", APIKey: "k"})
+	if _, err := c.Classify(context.Background(), IntelligenceRequestMeta{LatestUserText: "x", IsSingleTurn: true}); err == nil {
+		t.Fatal("expected first 429 error")
+	}
+	if calls != 1 {
+		t.Fatalf("expected one upstream call, got %d", calls)
+	}
+	res, err := c.Classify(context.Background(), IntelligenceRequestMeta{LatestUserText: "y", IsSingleTurn: true})
+	if err != nil || res == nil || res.IsIQ || res.Source != "cooldown" {
+		t.Fatalf("expected cooldown fail-open result, got res=%+v err=%v", res, err)
+	}
+	if calls != 1 {
+		t.Fatalf("cooldown must not call upstream again, calls=%d", calls)
+	}
+}
