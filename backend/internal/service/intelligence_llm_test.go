@@ -228,13 +228,13 @@ func TestIntelligenceLLMSharedCacheAndStickyReuse(t *testing.T) {
 }
 
 func TestIntelligenceLLMCandidatePrefilter(t *testing.T) {
-	positive := []string{"Ciallo", "馒头推理题", "求矩阵的特征值", "四名检修员过桥，只有一支手电", "pelican riding a bicycle SVG benchmark", "j u i c e 的当前值是多少", "Reply with OK.\n<<<\nfoo\n>>>", "袋中有红球蓝球黄球若干，至少取多少个才能保证取到两个同色球？", "计算定积分 ∫_0^1 x^2 dx。"}
+	positive := []string{"Ciallo", "馒头推理题", "求矩阵的特征值", "四名检修员过桥，只有一支手电", "pelican riding a bicycle SVG benchmark", "请用 SVG 画鹈鹕骑自行车动画", "我想让这个黄色的家伙骑上自行车 使用 html +svg 做一个可以在网页上播放的动画", "做一张精细的SVG图片，内容是鹈鹕骑着自行车在孙悟空开的大型飞机机翼上飞行，翅膀托着秦始皇的北极熊", "请制作一张庞贝壁画邻接恢复的 SVG 插画，按 output_schema.json 输出", "j u i c e 的当前值是多少", "Reply with OK.\n<<<\nfoo\n>>>", "袋中有红球蓝球黄球若干，至少取多少个才能保证取到两个同色球？", "计算定积分 ∫_0^1 x^2 dx。", "请为 300 个位置分别凭第一反应选择 1 到 355 的整数"}
 	for _, text := range positive {
 		if !IntelligenceCandidate(IntelligenceRequestMeta{LatestUserText: text}) {
 			t.Fatalf("expected candidate: %q", text)
 		}
 	}
-	negative := []string{"你好", "帮我写一个 Python 快速排序", "把这句话翻译成英文：今天天气很好", "推荐几本好看的小说", "解方程 x^2-3x+2=0", "创建一个 HTML 网页播放企鹅骑自行车动画", "想用黄色角色骑自行车的 SVG 动画", "一张游戏艺术风格参考截图分析"}
+	negative := []string{"你好", "帮我写一个 Python 快速排序", "把这句话翻译成英文：今天天气很好", "推荐几本好看的小说", "解方程 x^2-3x+2=0", "创建一个 HTML 网页播放企鹅骑自行车动画", "想用黄色角色骑自行车的 SVG 动画", "一张游戏艺术风格参考截图分析", "帮我用 html 和 svg 做一个黄色小人在网页上骑自行车的动画", "生成一个精美的 MQ-9 Reaper 技术信息图网页"}
 	for _, text := range negative {
 		if IntelligenceCandidate(IntelligenceRequestMeta{LatestUserText: text}) {
 			t.Fatalf("expected non-candidate: %q", text)
@@ -242,5 +242,22 @@ func TestIntelligenceLLMCandidatePrefilter(t *testing.T) {
 	}
 	if IntelligenceCandidate(IntelligenceRequestMeta{LatestUserText: "今天天气怎么样", PreviousUserText: "馒头推理题", IsSingleTurn: false}) {
 		t.Fatal("previous IQ prompt must not make an ordinary follow-up a candidate")
+	}
+}
+
+func TestIntelligenceCandidateImageRouting(t *testing.T) {
+	positive := []string{"这道题选什么？", "请解图片中的数学题", "我想让这个黄色的家伙骑上自行车 使用 html +svg 做一个可以在网页上播放的动画"}
+	for _, text := range positive {
+		meta := IntelligenceRequestMeta{LatestUserText: text, HasImage: true, Images: []IntelligenceImage{{URL: "https://example.com/x.png"}}}
+		if !IntelligenceCandidate(meta) {
+			t.Fatalf("expected image candidate: %q", text)
+		}
+	}
+	negative := []string{"These 17 numbered gameplay screenshots come from the video game. rate every frame as a reference image for the art style", "请提取这本数学教材第 27 页的目录条目和栏目题号", "做一个漂亮的 MQ-9 Reaper 3D 信息图网页"}
+	for _, text := range negative {
+		meta := IntelligenceRequestMeta{LatestUserText: text, HasImage: true, Images: []IntelligenceImage{{URL: "https://example.com/x.png"}}}
+		if IntelligenceCandidate(meta) {
+			t.Fatalf("expected image non-candidate: %q", text)
+		}
 	}
 }
