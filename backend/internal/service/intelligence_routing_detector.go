@@ -440,7 +440,7 @@ func intelligencePromptMatchIndexes(s string) []int {
 	if intelligenceContainsAny(s, "糖果测试", "糖果測試", "糖果题", "糖果題", "candy test", "candy benchmark") {
 		matches = append(matches, 3)
 	}
-	if intelligenceContainsAny(s, "糖果", "糖块", "糖塊", "candy", "candies", "sweets") &&
+	if intelligenceContainsAny(s, "糖果", "糖块", "糖塊", "软糖", "軟糖", "橡皮糖", "棉花糖", "candy", "candies", "sweets", "gummy", "gummies") &&
 		intelligenceContainsAny(s, "形状", "形狀", "圆形", "圓形", "五角星", "shape", "round", "star-shaped") &&
 		intelligenceContainsAny(s, "最少", "至少", "保证", "保證", "摸出", "抽取", "minimum", "least", "guarantee", "draw") {
 		matches = append(matches, 4)

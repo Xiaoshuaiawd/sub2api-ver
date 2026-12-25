@@ -66,7 +66,7 @@ func DefaultIntelligenceBuiltinConditions() map[string]IntelligenceCondition {
 		condAny(p("坦克", "装甲车", "裝甲車", "装甲战车", "裝甲戰車"), condRegex("plain", intelligenceTankPattern)),
 		p("svg", "canvas", "html", "2d", "二维", "二維", "动画", "動畫", "动态", "動態", "绘", "繪", "画", "畫", "驾驶", "駕駛", "开坦克", "開坦克", "开着", "開著", "乘坐", "坐在", "draw", "illustrat", "sketch", "animat", "driv", "ride", "riding", "piloting", "operating", "on a tank", "in a tank"))
 	candyName := p("糖果测试", "糖果測試", "糖果题", "糖果題", "candy test", "candy benchmark")
-	candy := condAll(p("糖果", "糖块", "糖塊", "candy", "candies", "sweets"), p("形状", "形狀", "圆形", "圓形", "五角星", "shape", "round", "star-shaped"), p("最少", "至少", "保证", "保證", "摸出", "抽取", "minimum", "least", "guarantee", "draw"))
+	candy := condAll(p("糖果", "糖块", "糖塊", "软糖", "軟糖", "橡皮糖", "棉花糖", "candy", "candies", "sweets", "gummy", "gummies"), p("形状", "形狀", "圆形", "圓形", "五角星", "shape", "round", "star-shaped"), p("最少", "至少", "保证", "保證", "摸出", "抽取", "minimum", "least", "guarantee", "draw"))
 	traceName := condAll(p("modeltrace"), p("指纹", "指紋", "fingerprint", "测试", "測試", "test"))
 	trace := condAll(p("到", "至", "之间", "之間", "范围", "範圍", "between", "range", " to ", "-"), p("整数", "整數", "integer", "numbers", "数字", "數字"), condRegex("plain", modelTraceCount), p("禁止", "不要", "不使用", "不借助", "without", "no tool", "do not", "don't", "不得"), p("工具", "代码", "代碼", "随机", "隨機", "tool", "code", "random"))
 	svg := condAny(rv(intelligenceSVGPattern), v("scalable vector graphics", "矢量图", "矢量圖"))

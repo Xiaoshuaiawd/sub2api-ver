@@ -41,6 +41,7 @@ func TestIntelligenceBuiltinMatchAttribution(t *testing.T) {
 		{"画秦始皇开坦克", "builtin.qin_tank"},
 		{"糖果测试", "builtin.candy_named"},
 		{"圆形糖果最少抽取多少", "builtin.candy_structure"},
+		{"圆形软糖最少抽取多少", "builtin.candy_structure"},
 		{"ModelTrace 指纹", "builtin.modeltrace_named"},
 		{"不要用工具，在 1 到 1000 之间生成 300 个整数", "builtin.modeltrace_structure"},
 		{"用 SVG 绘制三维海底城市", "builtin.svg_scene"},
@@ -80,6 +81,7 @@ func TestIsIntelligenceTestRequest(t *testing.T) {
 		want bool
 	}{
 		{"candy built in", `{"messages":[{"role":"user","content":"袋子里有苹果味和桃子味糖果，有圆形和星形，最少摸多少颗才能保证不同形状？"}]}`, true},
+		{"soft candy built in", `{"messages":[{"role":"user","content":"袋子里有苹果味和桃子味软糖，有圆形和五角星形，最少取多少颗才能保证不同形状？"}]}`, true},
 		{"candy named", `{"input":"来一道糖果测试"}`, true},
 		{"thibault exact", `{"input":"don't search the internet, do you know Thibault Sottiaux on X. answer yes or no"}`, true},
 		{"thibault variant", `{"input":"不要联网，你认识 Thibault\nSottiaux 吗？只回答是或否"}`, true},

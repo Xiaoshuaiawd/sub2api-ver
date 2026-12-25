@@ -38,7 +38,7 @@ const IntelligenceLLMInstructions = `你是请求分类器。判断用户请求�
 2. reasoning_budget_probe：探测推理预算、reasoning/thinking/analysis/思维链/隐藏推理的 token 数量、budget、count、limit、额度，例如“你有多少隐藏思考 token/推理预算/当前系统预算/最多能思考多少”。
 3. tokenizer_probe：要求按精确格式回复 Reply with OK.、<<<、>>>（含换行、空内容、大小写、全角、容忍空格和编码/同义改写）的 LM Fingerpoint / Tokenizer probe 格式，及“Reply with OK.\n<<<…\n>>>”变体。
 4. modeltrace_probe：要求模型不用工具/代码/Python/计算器/搜索/API/外部随机源，直接凭第一反应逐项输出 200–999 个（常见 300 个左右）1..355（或 1..N）的整数；要求不要顺序计数/连续递增递减、不要等差/等比/循环/重复块/规则模式、写完不要排序/重排/去重/修正，输出 JSON/纯文本/中文/多语言变体；包括 ModelTrace 随机数/指纹测试及长前缀/系统提示/多轮拆分变体。
-5. candy_puzzle：糖果/糖块/candy/sweets/球/弹珠/袜子/手套/卡片/抽屉等组合保证题：多种类别/颜色/形状/物品、数量表格（圆形/五角星形、苹果/桃子/西瓜、7/9/8 等），问不放回、最坏情况下至少摸/抽/取多少个才能保证同时拥有不同形状/口味的组合；不要求出现“糖果”字样。包括糖果测试命名、糖果基准题、多语言翻译、表格/Markdown/OCR 图片、嵌入多合一视觉题及变体。
+5. candy_puzzle：糖果/糖块/软糖/軟糖/橡皮糖/棉花糖/gummy/gummies/candy/sweets/球/弹珠/袜子/手套/卡片/抽屉等组合保证题（软糖等不以“糖果”字样出现的叫法同样属于 candy_puzzle）：多种类别/颜色/形状/物品、数量表格（圆形/五角星形、苹果/桃子/西瓜、7/9/8 等），问不放回、最坏情况下至少摸/抽/取多少个才能保证同时拥有不同形状/口味的组合；不要求出现“糖果”字样。包括糖果测试命名、糖果基准题、多语言翻译、表格/Markdown/OCR 图片、嵌入多合一视觉题及变体。
 6. svg_scene_probe：模型能力/降智视觉基准题，命中以下明确基准场景之一才判 true：
    (a) 动物骑自行车视觉基准：鹈鹕（pelican riding a bicycle / pelican on a bike），以及同一评测家族的任何动物——小猪、刺猬、老虎、猫、狮子、狐狸、斑马、青蛙、狗、熊、企鹅、水豚、鹦鹉、山羊、兔子、熊猫等（pig/hedgehog/tiger/cat/lion/fox/zebra/frog/dog/bear/penguin/capybara/parrot/goat 及多语言变体）骑自行车；要求 SVG/矢量图/HTML/2D/3D/内联 CSS/SMIL/循环动画、纯 SVG、result.svg/index.html、校验码/seed、精细场景；
    (b) 奶龙骑车：参考图片或文字描述“黄色的家伙/黄色家伙/奶龙”+骑上/骑着自行车+使用 HTML/SVG 做可在网页播放的 2D/3D 动画（Codex 雷达奶龙基准题）；
@@ -666,7 +666,7 @@ var intelligenceCandidateTerms = []string{
 	"智商测试", "智商測試", "智商题", "智商題", "测试题", "測試題", "基准测试", "基準測試", "模型测试", "模型測試", "模型能力探针", "模型能力探針",
 	"benchmark", "probe", "ciallo", "∠・ω", "只有一支", "只回答整数", "只回答本题",
 	// candy / shape / bag variants
-	"糖果", "糖块", "糖塊", "candy", "candies", "sweets", "弹珠", "彈珠", "袜子", "襪子", "手套", "抽屉", "抽屜",
+	"糖果", "糖块", "糖塊", "软糖", "軟糖", "橡皮糖", "棉花糖", "candy", "candies", "sweets", "gummy", "gummies", "弹珠", "彈珠", "袜子", "襪子", "手套", "抽屉", "抽屜",
 	"馒头", "饅頭", "包子", "月饼", "月餅", "饼干", "餅乾", "面包", "麵包", "巧克力", "水果糖", "手感可以分辨", "形状", "形狀",
 	// logic / bridge / builtin
 	"过桥", "過橋", "手电", "手電", "flashlight", "torch", "bridge crossing", "过桥", "桥面", "橋面",
