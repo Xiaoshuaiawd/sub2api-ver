@@ -1005,12 +1005,24 @@ type intelligenceResponsesMessage struct {
 	Content []intelligenceResponsesContent `json:"content"`
 }
 
+type intelligenceResponsesFormat struct {
+	Type   string         `json:"type"`
+	Name   string         `json:"name,omitempty"`
+	Strict bool           `json:"strict,omitempty"`
+	Schema map[string]any `json:"schema,omitempty"`
+}
+
+type intelligenceResponsesText struct {
+	Format *intelligenceResponsesFormat `json:"format,omitempty"`
+}
+
 type intelligenceResponsesRequest struct {
 	Model           string                         `json:"model"`
 	Instructions    string                         `json:"instructions"`
 	Input           []intelligenceResponsesMessage `json:"input"`
 	MaxOutputTokens int                            `json:"max_output_tokens,omitempty"`
 	Stream          bool                           `json:"stream"`
+	Text            *intelligenceResponsesText     `json:"text,omitempty"`
 }
 
 func (c *IntelligenceLLMClassifier) classifyRemote(ctx context.Context, cfg IntelligenceLLMConfig, meta IntelligenceRequestMeta) (*IntelligenceLLMResult, error) {
@@ -1059,50 +1071,76 @@ func (c *IntelligenceLLMClassifier) classifyRemote(ctx context.Context, cfg Inte
 		}},
 		MaxOutputTokens: cfg.MaxOutputTokens,
 		Stream:          false,
+		Text: &intelligenceResponsesText{Format: &intelligenceResponsesFormat{
+			Type:   "json_schema",
+			Name:   "intelligence_classification",
+			Strict: true,
+			Schema: map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"iq_test": map[string]any{"type": "boolean"},
+					"type":    map[string]any{"type": "string"},
+					"reason":  map[string]any{"type": "string"},
+				},
+				"required":             []string{"iq_test", "type", "reason"},
+				"additionalProperties": false,
+			},
+		}},
 	}
-	body, err := json.Marshal(payload)
-	if err != nil {
-		return nil, err
-	}
-	httpReq, err := http.NewRequestWithContext(reqCtx, http.MethodPost, cfg.Endpoint, bytes.NewReader(body))
-	if err != nil {
-		return nil, err
-	}
-	httpReq.Header.Set("Content-Type", "application/json")
-	httpReq.Header.Set("Authorization", "Bearer "+cfg.APIKey)
-	resp, err := c.client.Do(httpReq)
-	if err != nil {
-		return nil, fmt.Errorf("intelligence llm request failed: %w", err)
-	}
-	defer resp.Body.Close()
-	respBody, err := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
-	if err != nil {
-		return nil, fmt.Errorf("intelligence llm read response failed: %w", err)
-	}
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		if resp.StatusCode == http.StatusTooManyRequests || resp.StatusCode == http.StatusServiceUnavailable {
-			// The upstream free-key pool is exhausted/disabled until its UTC
-			// reset. Stop hammering it and fail-open until then; the config
-			// change path clears this cooldown.
-			c.setQuotaCooldown()
+	var lastParseErr error
+	for attempt := 0; attempt < 2; attempt++ {
+		body, err := json.Marshal(payload)
+		if err != nil {
+			return nil, err
 		}
-		return nil, fmt.Errorf("intelligence llm HTTP %d: %s", resp.StatusCode, truncateIntelligenceRunes(string(respBody), 300))
+		httpReq, err := http.NewRequestWithContext(reqCtx, http.MethodPost, cfg.Endpoint, bytes.NewReader(body))
+		if err != nil {
+			return nil, err
+		}
+		httpReq.Header.Set("Content-Type", "application/json")
+		httpReq.Header.Set("Authorization", "Bearer "+cfg.APIKey)
+		resp, err := c.client.Do(httpReq)
+		if err != nil {
+			return nil, fmt.Errorf("intelligence llm request failed: %w", err)
+		}
+		respBody, err := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
+		resp.Body.Close()
+		if err != nil {
+			return nil, fmt.Errorf("intelligence llm read response failed: %w", err)
+		}
+		if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+			if resp.StatusCode == http.StatusTooManyRequests || resp.StatusCode == http.StatusServiceUnavailable {
+				// The upstream free-key pool is exhausted/disabled until its UTC
+				// reset. Stop hammering it and fail-open until then; the config
+				// change path clears this cooldown.
+				c.setQuotaCooldown()
+			}
+			return nil, fmt.Errorf("intelligence llm HTTP %d: %s", resp.StatusCode, truncateIntelligenceRunes(string(respBody), 300))
+		}
+		textOut, extractErr := extractIntelligenceResponsesText(respBody)
+		if extractErr == nil {
+			result, parseErr := parseIntelligenceLLMResult(textOut)
+			if parseErr == nil {
+				logger.L().Debug("intelligence.llm_classified",
+					zap.Bool("iq_test", result.IsIQ),
+					zap.String("type", result.Type),
+					zap.Int("images", imageCount),
+					zap.Bool("single_turn", meta.IsSingleTurn),
+				)
+				return result, nil
+			}
+			lastParseErr = parseErr
+		} else {
+			lastParseErr = extractErr
+		}
+		if attempt == 0 {
+			continue
+		}
 	}
-	textOut, err := extractIntelligenceResponsesText(respBody)
-	if err != nil {
-		return nil, err
+	if lastParseErr == nil {
+		lastParseErr = errors.New("intelligence llm invalid response")
 	}
-	result, err := parseIntelligenceLLMResult(textOut)
-	if err != nil {
-		return nil, err
-	}
-	logger.L().Debug("intelligence.llm_classified",
-		zap.Bool("iq_test", result.IsIQ),
-		zap.String("type", result.Type),
-		zap.Int("images", imageCount),
-		zap.Bool("single_turn", meta.IsSingleTurn),
-	)
-	return result, nil
+	return nil, lastParseErr
 }
 
 func composeIntelligenceLLMInput(meta IntelligenceRequestMeta) string {
