@@ -16,6 +16,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/Wei-Shaw/sub2api/internal/observability"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/logger"
 	"github.com/Wei-Shaw/sub2api/internal/util/responseheaders"
 	"github.com/tidwall/gjson"
@@ -1140,6 +1141,11 @@ func (s *GatewayService) handleStreamingResponse(ctx context.Context, resp *http
 			markDisconnected()
 			return
 		}
+		if observability.Active() {
+			for line := range strings.SplitSeq(block, "\n") {
+				gatewayOutputLine(c, line)
+			}
+		}
 		flusher.Flush()
 		lastDataAt = time.Now()
 		resetKeepaliveTimer()
@@ -1161,6 +1167,9 @@ func (s *GatewayService) handleStreamingResponse(ctx context.Context, resp *http
 		if _, werr := io.WriteString(w, "\n\n"); werr != nil {
 			markDisconnected()
 			return
+		}
+		if observability.Active() {
+			gatewayOutputLine(c, string(ev))
 		}
 		flusher.Flush()
 		lastDataAt = time.Now()

@@ -365,6 +365,7 @@ func (s *AntigravityGatewayService) handleAntigravityCompatStreamWithTiming(
 	}
 
 	writer := newAntigravityClientWriter(c.Writer, flusher, prefix)
+	attachGatewayWriterObservation(c, writer)
 	writer.beforeFirstWrite = func() {
 		c.Header("Content-Type", "text/event-stream")
 		c.Header("Cache-Control", "no-cache")

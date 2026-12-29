@@ -1,0 +1,10 @@
+apiVersion: 1
+providers:
+  - name: Sub2API
+    orgId: 1
+    folder: Sub2API
+    type: file
+    disableDeletion: true
+    editable: false
+    options:
+      path: /var/lib/grafana/dashboards

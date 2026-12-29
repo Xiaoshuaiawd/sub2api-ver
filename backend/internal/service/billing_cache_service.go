@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
+	"github.com/Wei-Shaw/sub2api/internal/observability"
 	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/logger"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/timezone"
@@ -278,6 +279,7 @@ func cacheWriteKindName(kind cacheWriteKind) string {
 
 // logCacheWriteDrop 使用节流方式记录丢弃情况，并汇总丢弃数量。
 func (s *BillingCacheService) logCacheWriteDrop(task cacheWriteTask, reason string) {
+	observability.Add("sub2api_cache_write_rejections_total", 1, reason, cacheWriteKindName(task.kind))
 	var (
 		countPtr *uint64
 		lastPtr  *int64

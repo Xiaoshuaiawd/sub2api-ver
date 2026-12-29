@@ -33,6 +33,7 @@ type AppLifecycle struct {
 }
 
 type Application struct {
+	Monitoring    *service.MonitoringService
 	Server        *http.Server
 	PromptAudit   *securityaudit.PromptService
 	PluginManager *service.PluginManager
@@ -68,7 +69,7 @@ func initializeApplication(buildInfo handler.BuildInfo) (*Application, error) {
 		provideCleanupFromLifecycle,
 
 		// Application struct
-		wire.Struct(new(Application), "Server", "PromptAudit", "PluginManager", "Lifecycle", "Cleanup"),
+		wire.Struct(new(Application), "Server", "PromptAudit", "PluginManager", "Lifecycle", "Monitoring", "Cleanup"),
 	)
 	return nil, nil
 }

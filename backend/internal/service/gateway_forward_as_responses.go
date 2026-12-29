@@ -55,7 +55,14 @@ func (s *GatewayService) ForwardAsResponses(
 	account *Account,
 	body []byte,
 	parsed *ParsedRequest,
-) (*ForwardResult, error) {
+) (monitoredResult *ForwardResult, monitoredErr error) {
+	beginGatewayForward(c, account)
+	defer func() {
+		observeGatewayForward(c, account, monitoredErr, monitoredResult != nil, monitoredResult != nil && monitoredResult.ClientDisconnect)
+		if monitoredResult != nil {
+			observeGatewayUsage(c, monitoredResult.Usage.InputTokens, monitoredResult.Usage.OutputTokens, monitoredResult.Usage.CacheReadInputTokens, monitoredResult.Usage.CacheCreationInputTokens)
+		}
+	}()
 	startTime := time.Now()
 	if err := rejectGeminiAccountOnAnthropicChain(account); err != nil {
 		return nil, err
@@ -810,6 +817,7 @@ func (s *GatewayService) handleResponsesStreamingResponse(
 					stream.markClientDisconnected()
 					return
 				}
+				gatewayOutputLine(c, string(restored))
 			}
 		}
 		if len(events) > 0 {

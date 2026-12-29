@@ -33,7 +33,14 @@ func (s *GatewayService) ForwardAsChatCompletions(
 	account *Account,
 	body []byte,
 	parsed *ParsedRequest,
-) (*ForwardResult, error) {
+) (monitoredResult *ForwardResult, monitoredErr error) {
+	beginGatewayForward(c, account)
+	defer func() {
+		observeGatewayForward(c, account, monitoredErr, monitoredResult != nil, monitoredResult != nil && monitoredResult.ClientDisconnect)
+		if monitoredResult != nil {
+			observeGatewayUsage(c, monitoredResult.Usage.InputTokens, monitoredResult.Usage.OutputTokens, monitoredResult.Usage.CacheReadInputTokens, monitoredResult.Usage.CacheCreationInputTokens)
+		}
+	}()
 	startTime := time.Now()
 	if err := rejectGeminiAccountOnAnthropicChain(account); err != nil {
 		return nil, err
@@ -622,6 +629,8 @@ func (s *GatewayService) handleCCStreamingFromAnthropic(
 		out := reverseToolNamesIfPresentString(c, sse)
 		if _, err := fmt.Fprint(c.Writer, out); err != nil {
 			return true // client disconnected
+		} else {
+			gatewayOutputFrame(c, out)
 		}
 		return false
 	}

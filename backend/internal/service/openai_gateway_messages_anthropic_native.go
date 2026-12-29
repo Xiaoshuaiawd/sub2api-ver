@@ -579,6 +579,7 @@ func (s *OpenAIGatewayService) handleNativeAnthropicStreamingResponse(
 					resetKeepaliveTimer()
 					inPartialEvent = false
 				} else {
+					gatewayOutputLine(c, line)
 					inPartialEvent = true
 				}
 			}

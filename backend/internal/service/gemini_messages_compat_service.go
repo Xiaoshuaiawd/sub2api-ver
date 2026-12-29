@@ -1043,7 +1043,7 @@ func (s *GeminiMessagesCompatService) Forward(ctx context.Context, c *gin.Contex
 		streamFinished = streamRes.finished
 	} else {
 		if useUpstreamStream {
-			collected, usageObj, err := collectGeminiSSE(s.cfg, resp.Body, true)
+			collected, usageObj, _, err := collectGeminiSSEObserved(s.cfg, resp.Body, true, func(rawBytes []byte) { observeGeminiSemanticFrame(c, rawBytes) })
 			if err != nil {
 				return nil, s.writeClaudeError(c, http.StatusBadGateway, "upstream_error", "Failed to read upstream stream")
 			}
@@ -1103,7 +1103,16 @@ func isGeminiSignatureRelatedError(respBody []byte) bool {
 	return strings.Contains(msg, "thought_signature") || strings.Contains(msg, "signature")
 }
 
-func (s *GeminiMessagesCompatService) ForwardNative(ctx context.Context, c *gin.Context, account *Account, originalModel string, action string, stream bool, body []byte) (*ForwardResult, error) {
+func (s *GeminiMessagesCompatService) ForwardNative(ctx context.Context, c *gin.Context, account *Account, originalModel string, action string, stream bool, body []byte) (monitoredResult *ForwardResult, monitoredErr error) {
+	beginGatewayForward(c, account)
+	resetGeminiProtocolObservation(c)
+	defer func() {
+		observeGeminiForward(c, account, monitoredResult, monitoredErr)
+		if monitoredResult != nil {
+			observeGatewayUsage(c, monitoredResult.Usage.InputTokens, monitoredResult.Usage.OutputTokens, monitoredResult.Usage.CacheReadInputTokens, monitoredResult.Usage.CacheCreationInputTokens)
+		}
+	}()
+
 	beginUpstreamResponseModelObservation(c)
 	beginGeminiImageOutputObservation(c)
 	startTime := time.Now()
@@ -1592,6 +1601,7 @@ func (s *GeminiMessagesCompatService) ForwardNative(ctx context.Context, c *gin.
 				if observeGrounding != nil {
 					observeGrounding(rawBytes)
 				}
+				observeGeminiSemanticFrame(c, rawBytes)
 				if sig, ok := detectGeminiResponseSignal(rawBytes); ok && sig.Kind > best.Kind {
 					best = sig
 				}
@@ -2196,6 +2206,7 @@ func (s *GeminiMessagesCompatService) handleNonStreamingResponse(c *gin.Context,
 		observer = beginUpstreamResponseModelObservation(c)
 	}
 	observer.ObserveGemini(unwrappedBody)
+	observeGeminiSemanticFrame(c, unwrappedBody)
 	observeGeminiImageOutputs(c, unwrappedBody)
 
 	if renderWithAntigravity {
@@ -2303,7 +2314,7 @@ func (s *GeminiMessagesCompatService) handleStreamingResponse(c *gin.Context, re
 			},
 		},
 	}
-	writeSSE(c.Writer, "message_start", messageStart)
+	writeGatewaySSE(c, "message_start", messageStart)
 	flusher.Flush()
 
 	var firstTokenMs *int
@@ -2363,6 +2374,7 @@ func (s *GeminiMessagesCompatService) handleStreamingResponse(c *gin.Context, re
 			observer = beginUpstreamResponseModelObservation(c)
 		}
 		observer.ObserveGemini(unwrappedBytes)
+		observeGeminiSemanticFrame(c, unwrappedBytes)
 		observeGeminiImageOutputs(c, unwrappedBytes)
 
 		var geminiResp map[string]any
@@ -2435,7 +2447,7 @@ func (s *GeminiMessagesCompatService) handleStreamingResponse(c *gin.Context, re
 				// text block starts, emitting overlapping Anthropic content
 				// blocks that violate the SSE contract.
 				if openToolIndex >= 0 {
-					writeSSE(c.Writer, "content_block_stop", map[string]any{
+					writeGatewaySSE(c, "content_block_stop", map[string]any{
 						"type":  "content_block_stop",
 						"index": openToolIndex,
 					})
@@ -2452,7 +2464,7 @@ func (s *GeminiMessagesCompatService) handleStreamingResponse(c *gin.Context, re
 
 				if openBlockType != "text" {
 					if openBlockIndex >= 0 {
-						writeSSE(c.Writer, "content_block_stop", map[string]any{
+						writeGatewaySSE(c, "content_block_stop", map[string]any{
 							"type":  "content_block_stop",
 							"index": openBlockIndex,
 						})
@@ -2460,7 +2472,7 @@ func (s *GeminiMessagesCompatService) handleStreamingResponse(c *gin.Context, re
 					openBlockType = "text"
 					openBlockIndex = nextBlockIndex
 					nextBlockIndex++
-					writeSSE(c.Writer, "content_block_start", map[string]any{
+					writeGatewaySSE(c, "content_block_start", map[string]any{
 						"type":  "content_block_start",
 						"index": openBlockIndex,
 						"content_block": map[string]any{
@@ -2474,7 +2486,7 @@ func (s *GeminiMessagesCompatService) handleStreamingResponse(c *gin.Context, re
 					ms := int(time.Since(startTime).Milliseconds())
 					firstTokenMs = &ms
 				}
-				writeSSE(c.Writer, "content_block_delta", map[string]any{
+				writeGatewaySSE(c, "content_block_delta", map[string]any{
 					"type":  "content_block_delta",
 					"index": openBlockIndex,
 					"delta": map[string]any{
@@ -2494,7 +2506,7 @@ func (s *GeminiMessagesCompatService) handleStreamingResponse(c *gin.Context, re
 
 				// Close any open text block before tool_use.
 				if openBlockIndex >= 0 {
-					writeSSE(c.Writer, "content_block_stop", map[string]any{
+					writeGatewaySSE(c, "content_block_stop", map[string]any{
 						"type":  "content_block_stop",
 						"index": openBlockIndex,
 					})
@@ -2505,7 +2517,7 @@ func (s *GeminiMessagesCompatService) handleStreamingResponse(c *gin.Context, re
 				// If we receive streamed tool args in pieces, keep a single tool block open and emit deltas.
 				argsJSONText := geminiToolCallArgsJSON(fc["args"])
 				if openToolIndex >= 0 && toolBoundary.startsNewBlock(openToolName, seenToolJSON.seen.String(), argsJSONText, fc) {
-					writeSSE(c.Writer, "content_block_stop", map[string]any{
+					writeGatewaySSE(c, "content_block_stop", map[string]any{
 						"type":  "content_block_stop",
 						"index": openToolIndex,
 					})
@@ -2522,7 +2534,7 @@ func (s *GeminiMessagesCompatService) handleStreamingResponse(c *gin.Context, re
 					nextBlockIndex++
 					sawToolUse = true
 
-					writeSSE(c.Writer, "content_block_start", map[string]any{
+					writeGatewaySSE(c, "content_block_start", map[string]any{
 						"type":  "content_block_start",
 						"index": openToolIndex,
 						"content_block": map[string]any{
@@ -2537,7 +2549,7 @@ func (s *GeminiMessagesCompatService) handleStreamingResponse(c *gin.Context, re
 				delta := seenToolJSON.next(argsJSONText)
 				toolBoundary.observe(fc)
 				if delta != "" {
-					writeSSE(c.Writer, "content_block_delta", map[string]any{
+					writeGatewaySSE(c, "content_block_delta", map[string]any{
 						"type":  "content_block_delta",
 						"index": openToolIndex,
 						"delta": map[string]any{
@@ -2575,13 +2587,13 @@ func (s *GeminiMessagesCompatService) handleStreamingResponse(c *gin.Context, re
 	}
 
 	if openBlockIndex >= 0 {
-		writeSSE(c.Writer, "content_block_stop", map[string]any{
+		writeGatewaySSE(c, "content_block_stop", map[string]any{
 			"type":  "content_block_stop",
 			"index": openBlockIndex,
 		})
 	}
 	if openToolIndex >= 0 {
-		writeSSE(c.Writer, "content_block_stop", map[string]any{
+		writeGatewaySSE(c, "content_block_stop", map[string]any{
 			"type":  "content_block_stop",
 			"index": openToolIndex,
 		})
@@ -2616,7 +2628,7 @@ func (s *GeminiMessagesCompatService) handleStreamingResponse(c *gin.Context, re
 	if usage.CacheReadInputTokens > 0 {
 		usageObj["cache_read_input_tokens"] = usage.CacheReadInputTokens
 	}
-	writeSSE(c.Writer, "message_delta", map[string]any{
+	writeGatewaySSE(c, "message_delta", map[string]any{
 		"type": "message_delta",
 		"delta": map[string]any{
 			"stop_reason":   stopReason,
@@ -2624,7 +2636,7 @@ func (s *GeminiMessagesCompatService) handleStreamingResponse(c *gin.Context, re
 		},
 		"usage": usageObj,
 	})
-	writeSSE(c.Writer, "message_stop", map[string]any{
+	writeGatewaySSE(c, "message_stop", map[string]any{
 		"type": "message_stop",
 	})
 	flusher.Flush()
@@ -2990,6 +3002,7 @@ func (s *GeminiMessagesCompatService) handleNativeNonStreamingResponse(c *gin.Co
 	if observeGrounding != nil {
 		observeGrounding(respBody)
 	}
+	observeGeminiSemanticFrame(c, respBody)
 	observeGeminiImageOutputs(c, respBody)
 	if sig, ok := detectGeminiResponseSignalInBody(respBody); ok {
 		s.markGeminiResponseSignal(c, account, sig, false, upstreamRequestID)
@@ -3093,6 +3106,7 @@ func (s *GeminiMessagesCompatService) handleNativeStreamingResponse(c *gin.Conte
 						observeGrounding(rawBytes)
 					}
 					observer.ObserveGemini(rawBytes)
+					observeGeminiSemanticFrame(c, rawBytes)
 					observeGeminiImageOutputs(c, rawBytes)
 
 					if gjson.GetBytes(rawBytes, "candidates.0.finishReason").String() != "" {
@@ -3106,16 +3120,21 @@ func (s *GeminiMessagesCompatService) handleNativeStreamingResponse(c *gin.Conte
 
 					if isOAuth {
 						// SSE format requires double newline (\n\n) to separate events
-						_, _ = fmt.Fprintf(c.Writer, "data: %s\n\n", rawToWrite)
+						if _, writeErr := fmt.Fprintf(c.Writer, "data: %s\n\n", rawToWrite); writeErr == nil {
+							gatewayOutputLine(c, string(rawToWrite))
+						}
 					} else {
 						// Pass-through for AI Studio responses.
-						_, _ = io.WriteString(c.Writer, line)
+						if _, writeErr := io.WriteString(c.Writer, line); writeErr == nil {
+							gatewayOutputLine(c, line)
+						}
 					}
 					flusher.Flush()
 				}
 			} else {
 				if !sawDataEvent {
 					fallback.AddLine(trimmed)
+					observeGeminiSemanticFrame(c, []byte(trimmed))
 				}
 				_, _ = io.WriteString(c.Writer, line)
 				flusher.Flush()
@@ -4754,4 +4773,15 @@ func extractGeminiImageInputSize(body []byte) string {
 		}
 	}
 	return ""
+}
+
+func writeGatewaySSE(c *gin.Context, event string, data any) {
+	var headerErr error
+	if event != "" {
+		_, headerErr = fmt.Fprintf(c.Writer, "event: %s\n", event)
+	}
+	b, _ := json.Marshal(data)
+	if _, err := fmt.Fprintf(c.Writer, "data: %s\n\n", string(b)); err == nil && headerErr == nil {
+		gatewayOutputLine(c, string(b))
+	}
 }

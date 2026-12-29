@@ -1,0 +1,569 @@
+{
+  "uid": "sub2api-channels",
+  "title": "03 Sub2API 渠道与成本",
+  "schemaVersion": 40,
+  "version": 1,
+  "timezone": "browser",
+  "refresh": "30s",
+  "tags": [
+    "sub2api"
+  ],
+  "time": {
+    "from": "now-1h",
+    "to": "now"
+  },
+  "templating": {
+    "list": [
+      {
+        "name": "cluster",
+        "label": "Cluster",
+        "type": "query",
+        "datasource": {
+          "uid": "sub2api-prometheus",
+          "type": "prometheus"
+        },
+        "query": "label_values(up, cluster)",
+        "refresh": 1,
+        "includeAll": true,
+        "allValue": ".*",
+        "current": {
+          "text": "All",
+          "value": "$__all"
+        }
+      },
+      {
+        "name": "instance",
+        "type": "query",
+        "datasource": {
+          "uid": "sub2api-prometheus",
+          "type": "prometheus"
+        },
+        "query": "label_values(up{cluster=~\"$cluster\"}, instance)",
+        "refresh": 1,
+        "includeAll": true,
+        "allValue": ".*",
+        "current": {
+          "text": "All",
+          "value": "$__all"
+        }
+      }
+    ]
+  },
+  "panels": [
+    {
+      "id": 1,
+      "type": "text",
+      "title": "口径与覆盖边界",
+      "gridPos": {
+        "x": 0,
+        "y": 0,
+        "w": 24,
+        "h": 3
+      },
+      "options": {
+        "mode": "markdown",
+        "content": "http_success 仅表示 HTTP attempt 完成，不证明语义输出成功。收费是进程内监控趋势，不是账本；上游费用仅为已提交用量的估算，排除未观察到的重试费用，不是发票或精确利润。connection_wait包含DNS/TCP/TLS，不可相加；连接复用时无拨号阶段样本。\n\n缺失显示 N/A；无流量不补为 100% 成功。 协议转发结果含WS轮次和去重兼容转发；HTTP attempts另记真实HTTP重试。tokens是观察用量，非已扣费用量。"
+      }
+    },
+    {
+      "id": 2,
+      "type": "timeseries",
+      "title": "上游尝试结果 /s",
+      "description": "上游尝试结果 /s；原始序列缺失时保留 No data。",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "sub2api-prometheus"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 3,
+        "w": 12,
+        "h": 8
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum by(platform,outcome) (rate(sub2api_upstream_attempts_total{cluster=~\"$cluster\",instance=~\"$instance\"}[$__rate_interval]))",
+          "legendFormat": "{{instance}} {{platform}} {{outcome}} {{state}} {{result}}"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "reqps",
+          "noValue": "N/A"
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom"
+        },
+        "tooltip": {
+          "mode": "multi"
+        }
+      }
+    },
+    {
+      "id": 3,
+      "type": "timeseries",
+      "title": "上游响应头 p95",
+      "description": "上游响应头 p95；原始序列缺失时保留 No data。",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "sub2api-prometheus"
+      },
+      "gridPos": {
+        "x": 12,
+        "y": 3,
+        "w": 12,
+        "h": 8
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "histogram_quantile(0.95, sum by(le) (rate(sub2api_upstream_ttfb_seconds_bucket{cluster=~\"$cluster\",instance=~\"$instance\"}[$__rate_interval])))",
+          "legendFormat": "{{instance}} {{platform}} {{outcome}} {{state}} {{result}}"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s",
+          "noValue": "N/A"
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom"
+        },
+        "tooltip": {
+          "mode": "multi"
+        }
+      }
+    },
+    {
+      "id": 4,
+      "type": "timeseries",
+      "title": "尝试耗时 p95",
+      "description": "尝试耗时 p95；原始序列缺失时保留 No data。",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "sub2api-prometheus"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 11,
+        "w": 12,
+        "h": 8
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "histogram_quantile(0.95, sum by(le) (rate(sub2api_upstream_attempt_duration_seconds_bucket{cluster=~\"$cluster\",instance=~\"$instance\"}[$__rate_interval])))",
+          "legendFormat": "{{instance}} {{platform}} {{outcome}} {{state}} {{result}}"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s",
+          "noValue": "N/A"
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom"
+        },
+        "tooltip": {
+          "mode": "multi"
+        }
+      }
+    },
+    {
+      "id": 5,
+      "type": "timeseries",
+      "title": "文本上游转发 / 有效请求（窗口近似）",
+      "description": "语义 Forward 尝试包含 HTTP 与 WebSocket，排除正常参数拒绝和取消；后台探测与 HTTP 内部连接重试不进入分子。窗口在途变化会影响比值。",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "sub2api-prometheus"
+      },
+      "gridPos": {
+        "x": 12,
+        "y": 11,
+        "w": 12,
+        "h": 8
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sub2api:gateway_attempt_amplification:rate5m{cluster=~\"$cluster\"}",
+          "legendFormat": "{{instance}} {{platform}} {{outcome}} {{state}} {{result}}"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "noValue": "N/A"
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom"
+        },
+        "tooltip": {
+          "mode": "multi"
+        }
+      }
+    },
+    {
+      "id": 6,
+      "type": "timeseries",
+      "title": "账号状态（新鲜 owner 快照）",
+      "description": "账号状态（新鲜 owner 快照）；原始序列缺失时保留 No data。",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "sub2api-prometheus"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 19,
+        "w": 12,
+        "h": 8
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "max by(platform,state) (sub2api_accounts_state{cluster=~\"$cluster\"} and on(instance,cluster) (time()-sub2api_cluster_snapshot_last_success_timestamp_seconds{cluster=~\"$cluster\",component=\"accounts\"}<120))",
+          "legendFormat": "{{instance}} {{platform}} {{outcome}} {{state}} {{result}}"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "noValue": "N/A"
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom"
+        },
+        "tooltip": {
+          "mode": "multi"
+        }
+      }
+    },
+    {
+      "id": 7,
+      "type": "timeseries",
+      "title": "已提交收费趋势 USD/s",
+      "description": "已提交收费趋势 USD/s；原始序列缺失时保留 No data。",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "sub2api-prometheus"
+      },
+      "gridPos": {
+        "x": 12,
+        "y": 19,
+        "w": 12,
+        "h": 8
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum by(funding_source) (rate(sub2api_billing_charged_usd_total{cluster=~\"$cluster\",instance=~\"$instance\"}[$__rate_interval]))",
+          "legendFormat": "{{instance}} {{platform}} {{outcome}} {{state}} {{result}}"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "currencyUSD",
+          "noValue": "N/A"
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom"
+        },
+        "tooltip": {
+          "mode": "multi"
+        }
+      }
+    },
+    {
+      "id": 8,
+      "type": "timeseries",
+      "title": "协议转发最终结果 /s",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "sub2api-prometheus"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 27,
+        "w": 12,
+        "h": 8
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum by(platform,outcome)(rate(sub2api_upstream_forward_results_total{cluster=~\"$cluster\",instance=~\"$instance\"}[$__rate_interval]))",
+          "legendFormat": "{{platform}} {{channel_id}} {{outcome}} {{direction}}"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "reqps",
+          "noValue": "N/A"
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom"
+        },
+        "tooltip": {
+          "mode": "multi"
+        }
+      }
+    },
+    {
+      "id": 9,
+      "type": "timeseries",
+      "title": "渠道转发结果 /s（allowlist）",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "sub2api-prometheus"
+      },
+      "gridPos": {
+        "x": 12,
+        "y": 27,
+        "w": 12,
+        "h": 8
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum by(channel_id,outcome)(rate(sub2api_upstream_channel_forward_results_total{cluster=~\"$cluster\",instance=~\"$instance\"}[$__rate_interval]))",
+          "legendFormat": "{{platform}} {{channel_id}} {{outcome}} {{direction}}"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "reqps",
+          "noValue": "N/A"
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom"
+        },
+        "tooltip": {
+          "mode": "multi"
+        }
+      }
+    },
+    {
+      "id": 10,
+      "type": "timeseries",
+      "title": "观察到的 tokens /s",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "sub2api-prometheus"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 35,
+        "w": 12,
+        "h": 8
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum by(direction)(rate(sub2api_gateway_tokens_total{cluster=~\"$cluster\",instance=~\"$instance\"}[$__rate_interval]))",
+          "legendFormat": "{{platform}} {{channel_id}} {{outcome}} {{direction}}"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "ops",
+          "noValue": "N/A"
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom"
+        },
+        "tooltip": {
+          "mode": "multi"
+        }
+      }
+    },
+    {
+      "id": 11,
+      "type": "timeseries",
+      "title": "渠道语义失败率（无流量 N/A）",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "sub2api-prometheus"
+      },
+      "gridPos": {
+        "x": 12,
+        "y": 35,
+        "w": 12,
+        "h": 8
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sub2api:channel_forward_error_ratio:rate5m{cluster=~\"$cluster\"}",
+          "legendFormat": "{{cluster}} {{channel_id}}"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percentunit",
+          "noValue": "N/A"
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom"
+        },
+        "tooltip": {
+          "mode": "multi"
+        }
+      }
+    },
+    {
+      "id": 12,
+      "type": "timeseries",
+      "title": "上游费用估算趋势 USD/s",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "sub2api-prometheus"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 43,
+        "w": 12,
+        "h": 8
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum by(platform)(rate(sub2api_billing_estimated_upstream_usd_total{cluster=~\"$cluster\",instance=~\"$instance\"}[$__rate_interval]))",
+          "legendFormat": "{{platform}} {{phase}} {{scope}} {{outcome}} {{reason}} {{group_id}}"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "currencyUSD",
+          "noValue": "N/A"
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom"
+        },
+        "tooltip": {
+          "mode": "multi"
+        }
+      }
+    },
+    {
+      "id": 13,
+      "type": "timeseries",
+      "title": "上游费用估算未知 /s",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "sub2api-prometheus"
+      },
+      "gridPos": {
+        "x": 12,
+        "y": 43,
+        "w": 12,
+        "h": 8
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum by(reason)(rate(sub2api_billing_cost_unknown_total{cluster=~\"$cluster\",instance=~\"$instance\"}[$__rate_interval]))",
+          "legendFormat": "{{platform}} {{phase}} {{scope}} {{outcome}} {{reason}} {{group_id}}"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "ops",
+          "noValue": "N/A"
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom"
+        },
+        "tooltip": {
+          "mode": "multi"
+        }
+      }
+    },
+    {
+      "id": 14,
+      "type": "timeseries",
+      "title": "HTTP阶段 p95（不可相加）",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "sub2api-prometheus"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 51,
+        "w": 12,
+        "h": 8
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "histogram_quantile(0.95,sum by(phase,le)(rate(sub2api_upstream_http_phase_duration_seconds_bucket{cluster=~\"$cluster\",instance=~\"$instance\"}[$__rate_interval])))",
+          "legendFormat": "{{platform}} {{phase}} {{scope}} {{outcome}} {{reason}} {{group_id}}"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s",
+          "noValue": "N/A"
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom"
+        },
+        "tooltip": {
+          "mode": "multi"
+        }
+      }
+    }
+  ]
+}

@@ -32,7 +32,14 @@ func (s *OpenAIGatewayService) ForwardAsAnthropic(
 	body []byte,
 	promptCacheKey string,
 	defaultMappedModel string,
-) (*OpenAIForwardResult, error) {
+) (monitoredResult *OpenAIForwardResult, monitoredErr error) {
+	beginGatewayForward(c, account)
+	defer func() {
+		observeGatewayForward(c, account, monitoredErr, monitoredResult != nil && monitoredResult.SucceededForScheduling(), monitoredResult != nil && monitoredResult.ClientDisconnect)
+		if monitoredResult != nil {
+			observeGatewayUsage(c, monitoredResult.Usage.InputTokens, monitoredResult.Usage.OutputTokens, monitoredResult.Usage.CacheReadInputTokens, monitoredResult.Usage.CacheCreationInputTokens)
+		}
+	}()
 	if diagnosticRequestedReasoningEffortFromContext(ctx) == nil {
 		ctx = WithRawRequestedReasoningEffort(ctx, body)
 	}
@@ -1364,6 +1371,8 @@ func (s *OpenAIGatewayService) handleAnthropicStreamingResponse(
 						zap.String("request_id", requestID),
 					)
 					break
+				} else {
+					gatewayOutputFrame(c, sse)
 				}
 			}
 		}
@@ -1395,6 +1404,8 @@ func (s *OpenAIGatewayService) handleAnthropicStreamingResponse(
 						zap.String("request_id", requestID),
 					)
 					break
+				} else {
+					gatewayOutputFrame(c, sse)
 				}
 			}
 			if !clientDisconnected {

@@ -1,0 +1,3 @@
+# Enable --profile host first; Linux host metrics only.
+# - targets: ["node-exporter:9100"]
+#   labels: {cluster: production}

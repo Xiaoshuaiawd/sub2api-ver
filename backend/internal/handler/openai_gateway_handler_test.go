@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
+	"github.com/Wei-Shaw/sub2api/internal/observability"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/ctxkey"
 	pkghttputil "github.com/Wei-Shaw/sub2api/internal/pkg/httputil"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/pagination"
@@ -2758,6 +2759,11 @@ func TestOpenAIResponsesWebSocket_NativeLaterTurnUsageLimitDoesNotReplayFirstMes
 func runOpenAIResponsesWebSocketUsageLimitCase(t *testing.T, mode string, followups []string, handshakeLimit bool) {
 	t.Helper()
 	gin.SetMode(gin.TestMode)
+	observeFailover := len(followups) == 0 && !handshakeLimit
+	if observeFailover {
+		require.NoError(t, observability.Initialize(observability.Config{Enabled: true}, "test", ""))
+		defer observability.Initialize(observability.Config{}, "", "")
+	}
 
 	firstHitCh := make(chan []byte, len(followups)+1)
 	secondHitCh := make(chan []byte, 1)
@@ -2823,6 +2829,9 @@ func runOpenAIResponsesWebSocketUsageLimitCase(t *testing.T, mode string, follow
 		}
 
 		writeCtx, cancelWrite := context.WithTimeout(r.Context(), 3*time.Second)
+		if observeFailover {
+			_ = conn.Write(writeCtx, coderws.MessageText, []byte(`{"type":"response.output_text.delta","delta":"hello","response_id":"resp_ws_failover_ok"}`))
+		}
 		_ = conn.Write(writeCtx, coderws.MessageText, []byte(`{"type":"response.completed","response":{"id":"resp_ws_failover_ok","model":"gpt-5.1","usage":{"input_tokens":1,"output_tokens":1}}}`))
 		cancelWrite()
 		_ = conn.Close(coderws.StatusNormalClosure, "done")
@@ -2984,6 +2993,13 @@ func runOpenAIResponsesWebSocketUsageLimitCase(t *testing.T, mode string, follow
 		require.ErrorContains(t, err, "rate limit")
 	} else {
 		require.NoError(t, err)
+		if observeFailover {
+			require.Equal(t, "response.output_text.delta", gjson.GetBytes(event, "type").String())
+			readCtx, cancelRead = context.WithTimeout(context.Background(), 5*time.Second)
+			_, event, err = clientConn.Read(readCtx)
+			cancelRead()
+			require.NoError(t, err)
+		}
 		require.Equal(t, "response.completed", gjson.GetBytes(event, "type").String())
 		require.Equal(t, "resp_ws_failover_ok", gjson.GetBytes(event, "response.id").String())
 	}
@@ -3011,6 +3027,23 @@ func runOpenAIResponsesWebSocketUsageLimitCase(t *testing.T, mode string, follow
 		}
 	}
 	require.Equal(t, []int64{int64(9902)}, accountRepo.rateLimitedIDs)
+	if !observeFailover {
+		return
+	}
+	observability.SnapshotGateway()
+	metricResponse := httptest.NewRecorder()
+	observability.Handler().ServeHTTP(metricResponse, httptest.NewRequest("GET", "/metrics", nil))
+	metrics := metricResponse.Body.String()
+	for _, want := range []string{
+		`sub2api_gateway_requests_started_total{endpoint="responses",platform="openai",transport="websocket"} 1`,
+		`sub2api_gateway_requests_total{endpoint="responses",outcome="success",platform="openai",transport="websocket"} 1`,
+		`sub2api_gateway_inflight{endpoint="responses",platform="openai",transport="websocket"} 0`,
+		`sub2api_gateway_ttft_seconds_count{endpoint="responses",model_class="text",platform="openai"} 1`,
+	} {
+		require.Contains(t, metrics, want)
+	}
+	require.NotContains(t, metrics, `sub2api_gateway_requests_total{endpoint="responses",outcome="upstream_error"`)
+
 }
 
 func TestOpenAIResponsesWebSocket_FirstOutputTimeoutWithoutDownstreamReusesClientForOneFailover(t *testing.T) {

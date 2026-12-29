@@ -87,6 +87,7 @@ func (h *OpenAIGatewayHandler) ResponsesInputTokens(c *gin.Context) {
 	if compositePoolAttemptPolicyApplies(c, apiKey) {
 		channelMapping = service.ChannelMappingResult{MappedModel: reqModel}
 	}
+	service.ObserveGatewayChannel(c, channelMapping.ChannelID)
 	routingModel := reqModel
 	forwardBody := body
 	if channelMapping.Mapped {
@@ -264,6 +265,7 @@ func (h *OpenAIGatewayHandler) CountTokens(c *gin.Context) {
 	if compositePoolAttemptPolicyApplies(c, apiKey) {
 		channelMapping = service.ChannelMappingResult{MappedModel: reqModel}
 	}
+	service.ObserveGatewayChannel(c, channelMapping.ChannelID)
 	mappedBodyForMessages := newOpenAIModelMappedBodyCache(body, h.gatewayService.ReplaceModelInBody)
 
 	subscription, _ := middleware2.GetSubscriptionFromContext(c)

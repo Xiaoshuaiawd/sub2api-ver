@@ -1,0 +1,4 @@
+- targets: ["http://sub2api:9091/readyz"]
+  labels:
+    cluster: production
+    probe_scope: internal

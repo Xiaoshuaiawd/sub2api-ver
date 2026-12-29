@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"errors"
+	"github.com/Wei-Shaw/sub2api/internal/observability"
 	"sync/atomic"
 	"time"
 
@@ -126,6 +127,7 @@ func (s *UserPlatformQuotaUsageFlusher) flushOneBatch(parentCtx context.Context)
 	keys, err := s.cache.PopDirtyUserPlatformQuotaKeys(ctx, s.batchSize)
 	if err != nil {
 		s.metrics.FlushErrorTotal.Add(1)
+		observability.Add("sub2api_quota_flush_batches_total", 1, "failed")
 		logger.LegacyPrintf("quota_flusher", "[QuotaFlusher] PopDirty error: %v", err)
 		return false
 	}
@@ -138,6 +140,7 @@ func (s *UserPlatformQuotaUsageFlusher) flushOneBatch(parentCtx context.Context)
 	entries, err := s.cache.BatchGetUserPlatformQuotaCache(ctx, keys)
 	if err != nil {
 		s.metrics.FlushErrorTotal.Add(1)
+		observability.Add("sub2api_quota_flush_batches_total", 1, "failed")
 		s.readdOrCountLost(ctx, keys, "BatchGet")
 		logger.LegacyPrintf("quota_flusher", "[QuotaFlusher] BatchGet error: %v", err)
 		return false
@@ -199,10 +202,12 @@ func (s *UserPlatformQuotaUsageFlusher) flushOneBatch(parentCtx context.Context)
 			// (Redis 仍是 enforcement 权威;DB 仅展示)。
 			s.metrics.FlushFKViolationTotal.Add(1)
 			s.metrics.FlushErrorTotal.Add(1)
+			observability.Add("sub2api_quota_flush_batches_total", 1, "failed")
 			logger.LegacyPrintf("quota_flusher", "[QuotaFlusher] FK violation (dropped %d snaps): %v", len(snaps), writeErr)
 		} else {
 			// 其他错误：回填脏集，保留下次重试
 			s.metrics.FlushErrorTotal.Add(1)
+			observability.Add("sub2api_quota_flush_batches_total", 1, "failed")
 			s.readdOrCountLost(ctx, keys, "BatchSnapshotUsage")
 			logger.LegacyPrintf("quota_flusher", "[QuotaFlusher] BatchSnapshotUsage error: %v", writeErr)
 		}
@@ -211,6 +216,7 @@ func (s *UserPlatformQuotaUsageFlusher) flushOneBatch(parentCtx context.Context)
 
 	// 6. 成功
 	s.metrics.FlushSuccessTotal.Add(1)
+	observability.Add("sub2api_quota_flush_batches_total", 1, "success")
 	s.metrics.FlushBatchSizeTotal.Add(int64(len(snaps)))
 
 	// 若 Pop 数量不满一批，脏集已空，停止

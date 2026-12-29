@@ -15,6 +15,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/Wei-Shaw/sub2api/internal/observability"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/apicompat"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/logger"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/xai"
@@ -137,7 +138,12 @@ func (s *OpenAIGatewayService) handleStreamingResponseWithReasoning(ctx context.
 			}
 		}()
 	}
+	semanticObservationEnabled := observability.Active()
+	semanticPending := false
 	writePendingString := func(value string) (int, error) {
+		if gatewaySemanticOutputWhenEnabled(semanticObservationEnabled, value) {
+			semanticPending = true
+		}
 		if firstOutputStage != nil && !firstOutputStage.closed {
 			return firstOutputStage.WriteString(value)
 		}
@@ -160,6 +166,10 @@ func (s *OpenAIGatewayService) handleStreamingResponseWithReasoning(ctx context.
 			}
 		}
 		flusher.Flush()
+		if semanticPending {
+			gatewayOutput(c)
+			semanticPending = false
+		}
 		return nil
 	}
 

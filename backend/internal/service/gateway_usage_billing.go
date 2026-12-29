@@ -4,10 +4,12 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"math"
 	"strings"
 	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
+	"github.com/Wei-Shaw/sub2api/internal/observability"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/ctxkey"
 	pkghttputil "github.com/Wei-Shaw/sub2api/internal/pkg/httputil"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/logger"
@@ -461,6 +463,12 @@ func applyUsageBilling(ctx context.Context, requestID string, usageLog *UsageLog
 	if p == nil || deps == nil {
 		return false, nil
 	}
+	var observeResult string
+	if observability.Active() {
+		started := time.Now()
+		observeResult = "failed"
+		defer func() { observeUsageSettlement(p, observeResult, time.Since(started)) }()
+	}
 
 	cmd := buildUsageBillingCommand(requestID, usageLog, p)
 	if cmd != nil {
@@ -473,6 +481,7 @@ func applyUsageBilling(ctx context.Context, requestID string, usageLog *UsageLog
 		// The legacy path is only a fallback for standard billing. Simple mode
 		// must retain request-id deduplication and never bill other balances.
 		postUsageBilling(ctx, p, deps)
+		observeResult = "legacy_unverified"
 		return true, nil
 	}
 
@@ -505,6 +514,7 @@ func applyUsageBilling(ctx context.Context, requestID string, usageLog *UsageLog
 	}
 	if cmd.HybridGroupID > 0 {
 		if result != nil && result.Applied && p.IsSubscriptionBill && result.BillingType == BillingTypeBalance {
+			observability.Add("sub2api_billing_hybrid_fallbacks_total", 1, "quota_unavailable")
 			logger.LegacyPrintf("service.gateway", "ALERT: hybrid subscription quota lost at settlement; wallet charged after subscription preflight user=%d group=%d request=%s",
 				cmd.UserID, cmd.HybridGroupID, cmd.RequestID)
 		}
@@ -512,6 +522,9 @@ func applyUsageBilling(ctx context.Context, requestID string, usageLog *UsageLog
 	}
 
 	if result == nil || !result.Applied {
+		if result != nil {
+			observeResult = "replayed"
+		}
 		deps.deferredService.ScheduleLastUsedUpdate(p.Account.ID)
 		return false, nil
 	}
@@ -526,8 +539,45 @@ func applyUsageBilling(ctx context.Context, requestID string, usageLog *UsageLog
 		}
 	}
 
+	observeResult = "committed"
+	if observability.Active() && !p.SimpleModeKeyRateLimitOnly {
+		observeEstimatedUpstreamCost(p, usageLog)
+	}
 	finalizePostUsageBilling(billingCtx, p, deps, result)
 	return true, nil
+}
+
+func observeEstimatedUpstreamCost(p *postUsageBillingParams, usageLog *UsageLog) {
+	if p.Cost == nil || p.Account == nil {
+		observability.Add("sub2api_billing_cost_unknown_total", 1, "missing_cost")
+		return
+	}
+	cost := p.Cost.TotalCost * p.AccountRateMultiplier
+	if usageLog != nil && usageLog.AccountStatsCost != nil {
+		cost = *usageLog.AccountStatsCost
+	}
+	if cost < 0 || math.IsNaN(cost) || math.IsInf(cost, 0) {
+		observability.Add("sub2api_billing_cost_unknown_total", 1, "invalid_cost")
+		return
+	}
+	observability.Add("sub2api_billing_estimated_upstream_usd_total", cost, p.Account.Platform)
+}
+
+func observeUsageSettlement(p *postUsageBillingParams, result string, elapsed time.Duration) {
+	if p == nil || result == "" {
+		return
+	}
+	funding := "balance"
+	if p.SimpleModeKeyRateLimitOnly {
+		funding = "key_window"
+	} else if p.IsSubscriptionBill {
+		funding = "subscription"
+	}
+	observability.Add("sub2api_billing_settlements_total", 1, funding, result)
+	observability.Observe("sub2api_billing_settlement_duration_seconds", elapsed.Seconds())
+	if result == "committed" && funding != "key_window" && p.Cost != nil {
+		observability.Add("sub2api_billing_charged_usd_total", QuantizeUsageBillingAmount(p.Cost.ActualCost), funding)
+	}
 }
 
 // applyCommittedBillingSource updates the request's accounting view before

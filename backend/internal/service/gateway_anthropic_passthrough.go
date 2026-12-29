@@ -451,7 +451,9 @@ func (s *GatewayService) handleStreamingResponseAnthropicAPIKeyPassthrough(
 		if _, err := io.WriteString(w, "\n"); err != nil {
 			clientDisconnected = true
 			logger.LegacyPrintf("service.gateway", "[Anthropic passthrough] Client disconnected during streaming, continue draining upstream for usage: account=%d", account.ID)
+			return
 		}
+		gatewayOutputLine(c, rawLine)
 	}
 
 	scanner := bufio.NewScanner(resp.Body)

@@ -1,0 +1,3 @@
+- targets: ["sub2api:9091"]
+  labels:
+    cluster: production

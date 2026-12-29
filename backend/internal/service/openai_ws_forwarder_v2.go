@@ -480,6 +480,7 @@ func (s *OpenAIGatewayService) forwardOpenAIWSV2(
 		frame = append(frame, '\n', '\n')
 		_, wErr := c.Writer.Write(frame)
 		if wErr == nil {
+			gatewayOutputLine(c, string(message))
 			wroteDownstream = true
 			pendingFlushEvents++
 			flushStreamWriter(forceFlush)
