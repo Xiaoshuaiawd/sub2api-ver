@@ -223,6 +223,14 @@ describe('StripePaymentView', () => {
     expect(vi.getTimerCount()).toBe(0)
   })
 
+  it('does not start Stripe payment for an order held after payment', async () => {
+    getOrder.mockResolvedValue({ data: orderFactory({ status: 'PAID', daily_limit_held: true }) })
+    const wrapper = mountView()
+    await flushPromises()
+    expect(wrapper.text()).toContain('payment.status.dailyLimitHeld')
+    expect(paymentStore.fetchConfig).not.toHaveBeenCalled()
+  })
+
   it.each([false, true])('handles a completed poll with page unmounted=%s', async (unmounted) => {
     vi.useFakeTimers()
     routeState.query.method = 'wechat_pay'

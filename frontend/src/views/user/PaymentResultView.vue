@@ -15,6 +15,9 @@
               <path stroke-linecap="round" stroke-linejoin="round" d="M5 13l4 4L19 7" />
             </svg>
           </div>
+          <div v-else-if="isHeld" class="mx-auto flex h-20 w-20 items-center justify-center rounded-full bg-yellow-100 dark:bg-yellow-900/30">
+            <span class="text-3xl font-semibold text-yellow-700 dark:text-yellow-400">!</span>
+          </div>
           <div v-else-if="isPending"
             class="mx-auto flex h-20 w-20 items-center justify-center rounded-full bg-yellow-100 dark:bg-yellow-900/30">
             <div class="h-10 w-10 animate-spin rounded-full border-4 border-yellow-500 border-t-transparent"></div>
@@ -28,7 +31,10 @@
           <h2 class="mt-4 text-2xl font-bold text-gray-900 dark:text-white">
             {{ statusTitle }}
           </h2>
-          <p v-if="isPending" class="mt-2 text-sm text-gray-500 dark:text-gray-400">
+          <p v-if="isHeld" class="mt-2 text-sm text-gray-500 dark:text-gray-400">
+            {{ t('payment.result.dailyLimitHeldHint') }}
+          </p>
+          <p v-else-if="isPending" class="mt-2 text-sm text-gray-500 dark:text-gray-400">
             {{ t('payment.result.processingHint') }}
           </p>
         </div>
@@ -55,11 +61,11 @@
               <span class="text-gray-500 dark:text-gray-400">{{ t('payment.orders.payAmount') }}</span>
               <span class="font-bold text-primary-600 dark:text-primary-400">{{ formatGatewayAmount(order.pay_amount) }}</span>
             </div>
-            <div v-if="hasAmountFields(order) && orderBonusAmount(order) > 0" class="flex justify-between">
+            <div v-if="!isHeld && hasAmountFields(order) && orderBonusAmount(order) > 0" class="flex justify-between">
               <span class="text-gray-500 dark:text-gray-400">{{ t('payment.orders.bonusAmount') }}</span>
               <span class="font-medium text-amber-600 dark:text-amber-400">+${{ orderBonusAmount(order).toFixed(2) }}</span>
             </div>
-            <div v-if="hasAmountFields(order) && (order.amount !== order.pay_amount || orderBonusAmount(order) > 0)" class="flex justify-between">
+            <div v-if="!isHeld && hasAmountFields(order) && (order.amount !== order.pay_amount || orderBonusAmount(order) > 0)" class="flex justify-between">
               <span class="text-gray-500 dark:text-gray-400">{{ t('payment.orders.creditedAmount') }}</span>
               <span class="font-medium text-gray-900 dark:text-white">{{ order.order_type === 'balance' ? '$' + order.amount.toFixed(2) : formatGatewayAmount(order.amount) }}</span>
             </div>
@@ -69,7 +75,7 @@
             </div>
             <div class="flex justify-between">
               <span class="text-gray-500 dark:text-gray-400">{{ t('payment.orders.status') }}</span>
-              <OrderStatusBadge :status="displayOrderStatus(order.status)" />
+              <OrderStatusBadge :status="displayOrderStatus(order.status)" :daily-limit-held="isHeld" />
             </div>
           </div>
         </div>
@@ -177,8 +183,9 @@ const localeCode = computed(() => {
   return undefined
 })
 
+const isHeld = computed(() => order.value?.daily_limit_held === true)
 const isSuccess = computed(() => {
-  return isSuccessStatus(order.value?.status)
+  return !isHeld.value && isSuccessStatus(order.value?.status)
 })
 
 const isPending = computed(() => {
@@ -186,6 +193,7 @@ const isPending = computed(() => {
 })
 
 const statusTitle = computed(() => {
+  if (isHeld.value) return t('payment.status.dailyLimitHeld')
   if (isSuccess.value) {
     return t('payment.result.success')
   }

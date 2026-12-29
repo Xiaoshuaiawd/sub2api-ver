@@ -262,15 +262,15 @@ func (a *Airwallex) VerifyNotification(_ context.Context, rawBody string, header
 func (a *Airwallex) Refund(ctx context.Context, req payment.RefundRequest) (*payment.RefundResponse, error) {
 	intentID := strings.TrimSpace(req.TradeNo)
 	if intentID == "" {
-		return nil, fmt.Errorf("airwallex refund missing payment intent id")
+		return nil, fmt.Errorf("%w: airwallex refund missing payment intent id", payment.ErrRefundRejected)
 	}
 	amount, err := decimal.NewFromString(req.Amount)
 	if err != nil || amount.LessThanOrEqual(decimal.Zero) {
-		return nil, fmt.Errorf("airwallex refund: invalid amount %s", req.Amount)
+		return nil, fmt.Errorf("%w: airwallex refund: invalid amount %s", payment.ErrRefundRejected, req.Amount)
 	}
 	token, err := a.accessToken(ctx)
 	if err != nil {
-		return nil, fmt.Errorf("airwallex auth: %w", err)
+		return nil, fmt.Errorf("%w: airwallex auth: %w", payment.ErrRefundRejected, err)
 	}
 
 	payload := airwallexCreateRefundRequest{

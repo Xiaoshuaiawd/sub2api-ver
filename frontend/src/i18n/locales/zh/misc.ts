@@ -345,6 +345,7 @@ export default {
     status: {
       pending: '待支付',
       paid: '已支付',
+      dailyLimitHeld: '已付款，暂缓入账',
       recharging: '充值中',
       completed: '已完成',
       expired: '已过期',
@@ -410,6 +411,7 @@ export default {
       subscriptionSuccess: '订阅成功',
       processing: '支付处理中',
       processingHint: '支付结果仍在确认中，页面会自动刷新。',
+      dailyLimitHeldHint: '今日充值额度已用完，订单等待管理员处理。请勿重复付款。',
       failed: '支付失败',
       backToRecharge: '返回充值',
       viewOrders: '查看订单',
@@ -584,6 +586,7 @@ export default {
       orderCancelled: '订单已取消',
       retry: '重试',
       retrySuccess: '重试成功',
+      dailyLimitHeldHint: '该订单已付款。重试时会重新检查今日可用额度。',
       approveRefund: '批准退款',
       retryRefund: '重试退款',
       refundRequestInfo: '退款申请信息',

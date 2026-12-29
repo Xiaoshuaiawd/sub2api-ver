@@ -27,6 +27,12 @@
         </button>
       </div>
 
+      <div v-else-if="held" class="space-y-3 text-center">
+        <p class="font-semibold text-amber-700 dark:text-amber-400">{{ t('payment.status.dailyLimitHeld') }}</p>
+        <p class="text-sm text-gray-500 dark:text-slate-400">{{ t('payment.result.dailyLimitHeldHint') }}</p>
+        <button class="btn btn-primary" @click="closeWindow">{{ t('common.close') }}</button>
+      </div>
+
       <!-- Success -->
       <div v-else-if="success" class="space-y-3 py-4 text-center">
         <div class="text-5xl text-green-600 dark:text-green-400">✓</div>
@@ -81,6 +87,7 @@ const methodColor = computed(() => METHOD_COLORS[method] || DEFAULT_METHOD_COLOR
 
 const error = ref('')
 const success = ref(false)
+const held = ref(false)
 const hint = ref(t('payment.stripePopup.redirecting'))
 
 let pollTimer: ReturnType<typeof setInterval> | null = null
@@ -187,6 +194,10 @@ function startPolling() {
       const status = data?.data?.status
       if (status === 'COMPLETED' || status === 'PAID') {
         if (pollTimer) { clearInterval(pollTimer); pollTimer = null }
+        if (data.data.daily_limit_held) {
+          held.value = true
+          return
+        }
         success.value = true
         setTimeout(closeWindow, 2000)
       }

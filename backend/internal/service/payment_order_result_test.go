@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"net/url"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -641,4 +642,43 @@ func TestLateRechargeDoesNotDisplaceLiveReservation(t *testing.T) {
 	require.Equal(t, 1, redeem.createCalls)
 	require.Equal(t, OrderStatusCompleted, client.PaymentOrder.GetX(ctx, live.ID).Status)
 	require.Equal(t, OrderStatusPaid, client.PaymentOrder.GetX(ctx, late.ID).Status)
+}
+func TestCrossDayRechargeRetriesCountOnReleaseDay(t *testing.T) {
+	ctx := context.Background()
+	client := newPaymentConfigServiceTestClient(t)
+	order := createCompletedRefundableOrderForTest(t, ctx, client, "cross-day")
+	wallet := &mockUserRepo{getByIDUser: &User{ID: order.UserID}}
+	var credited float64
+	wallet.updateBalanceFn = func(ctx context.Context, userID int64, amount float64) error {
+		credited += amount
+		return nil
+	}
+	svc := &PaymentService{entClient: client, userRepo: wallet, configService: NewPaymentConfigService(client, &paymentConfigSettingRepoStub{values: map[string]string{SettingDailyRechargeLimit: "100"}}, nil)}
+	svc.redeemService = NewRedeemService(&paymentFulfillmentRedeemRepo{}, wallet, nil, &paymentFulfillmentRedeemCacheStub{}, nil, client, nil, nil)
+	user := &User{ID: order.UserID, Email: order.UserEmail, Username: order.UserName}
+	req := CreateOrderRequest{UserID: user.ID, PaymentType: payment.TypeStripe, OrderType: payment.OrderTypeBalance}
+	var held []int64
+	for i := 0; i < 2; i++ {
+		late, err := svc.createOrderInTx(ctx, req, user, nil, &PaymentConfig{}, 60, 60, 0, 60, 0, nil)
+		require.NoError(t, err)
+		late = client.PaymentOrder.UpdateOneID(late.ID).SetStatus(OrderStatusExpired).SaveX(ctx)
+		require.NoError(t, svc.toPaid(ctx, late, "late-"+strconv.Itoa(i), 60, payment.TypeStripe))
+		require.Equal(t, dailyLimitPaymentHold, psStringValue(client.PaymentOrder.GetX(ctx, late.ID).FailedReason))
+		require.Error(t, svc.executeFulfillment(ctx, late.ID))
+		require.Zero(t, credited)
+		// Both orders were paid the preceding day and are now being retried.
+		client.PaymentOrder.UpdateOneID(late.ID).SetPaidAt(time.Now().Add(-24 * time.Hour)).ExecX(ctx)
+		held = append(held, late.ID)
+	}
+	client.PaymentOrder.UpdateOneID(order.ID).SetPaidAt(time.Now().Add(-24 * time.Hour)).ExecX(ctx)
+	require.NoError(t, svc.RetryFulfillment(ctx, held[0]))
+	require.Equal(t, 60.0, credited)
+	released := client.PaymentOrder.GetX(ctx, held[0])
+	require.NotNil(t, released.DailyLimitReleasedAt)
+	require.True(t, released.PaidAt.Before(*released.DailyLimitReleasedAt))
+	require.Equal(t, "DAILY_LIMIT_EXCEEDED", infraerrors.Reason(svc.RetryFulfillment(ctx, held[1])))
+	require.Equal(t, 60.0, credited)
+	require.Equal(t, OrderStatusPaid, client.PaymentOrder.GetX(ctx, held[1]).Status)
+	_, err := svc.createOrderInTx(ctx, req, user, nil, &PaymentConfig{DailyLimit: 100}, 41, 41, 0, 41, 0, nil)
+	require.Equal(t, "DAILY_LIMIT_EXCEEDED", infraerrors.Reason(err))
 }

@@ -92,6 +92,8 @@ const (
 	FieldExpiresAt = "expires_at"
 	// FieldPaidAt holds the string denoting the paid_at field in the database.
 	FieldPaidAt = "paid_at"
+	// FieldDailyLimitReleasedAt holds the string denoting the daily_limit_released_at field in the database.
+	FieldDailyLimitReleasedAt = "daily_limit_released_at"
 	// FieldCompletedAt holds the string denoting the completed_at field in the database.
 	FieldCompletedAt = "completed_at"
 	// FieldFailedAt holds the string denoting the failed_at field in the database.
@@ -163,6 +165,7 @@ var Columns = []string{
 	FieldRefundRequestedBy,
 	FieldExpiresAt,
 	FieldPaidAt,
+	FieldDailyLimitReleasedAt,
 	FieldCompletedAt,
 	FieldFailedAt,
 	FieldFailedReason,
@@ -431,6 +434,11 @@ func ByExpiresAt(opts ...sql.OrderTermOption) OrderOption {
 // ByPaidAt orders the results by the paid_at field.
 func ByPaidAt(opts ...sql.OrderTermOption) OrderOption {
 	return sql.OrderByField(FieldPaidAt, opts...).ToFunc()
+}
+
+// ByDailyLimitReleasedAt orders the results by the daily_limit_released_at field.
+func ByDailyLimitReleasedAt(opts ...sql.OrderTermOption) OrderOption {
+	return sql.OrderByField(FieldDailyLimitReleasedAt, opts...).ToFunc()
 }
 
 // ByCompletedAt orders the results by the completed_at field.

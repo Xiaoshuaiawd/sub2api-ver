@@ -34,6 +34,7 @@ type UsageBillingCommand struct {
 	ServiceTier         string
 	ReasoningEffort     string
 	BillingType         int8
+	RateMultiplier      float64
 	InputTokens         int
 	OutputTokens        int
 	CacheCreationTokens int
@@ -53,13 +54,15 @@ type UsageBillingCommand struct {
 	AccountQuotaHasWeeklyLimit bool
 	// HybridGroupID > 0 enables subscription-first settlement with whole-request
 	// balance fallback. HybridCostUSD is the source-independent candidate charge.
-	HybridGroupID             int64
-	HybridCostUSD             float64
-	HybridSplitPricing        bool
-	HybridSubscriptionCostUSD float64
-	HybridBalanceCostUSD      float64
-	HybridAPIKeyQuota         bool
-	HybridAPIKeyRateLimit     bool
+	HybridGroupID                    int64
+	HybridCostUSD                    float64
+	HybridSplitPricing               bool
+	HybridSubscriptionRateMultiplier float64
+	HybridBalanceRateMultiplier      float64
+	HybridSubscriptionCostUSD        float64
+	HybridBalanceCostUSD             float64
+	HybridAPIKeyQuota                bool
+	HybridAPIKeyRateLimit            bool
 }
 
 func (c *UsageBillingCommand) Normalize() {

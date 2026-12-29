@@ -4,6 +4,7 @@ package payment
 
 import (
 	"context"
+	"errors"
 	"time"
 )
 
@@ -199,6 +200,10 @@ type RefundQueryRequest struct {
 	// RequestedAt 为退款进入 pending 的时间；零值表示未知。
 	RequestedAt time.Time
 }
+
+// ErrRefundRejected means the provider definitively rejected the request or
+// validation stopped it before submission. Other errors may follow acceptance.
+var ErrRefundRejected = errors.New("refund rejected")
 
 // RefundResponse is returned after a refund request.
 type RefundResponse struct {

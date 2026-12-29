@@ -214,10 +214,9 @@ func (r *userPlatformQuotaRepository) IncrementUsageWithReset(ctx context.Contex
 	})
 }
 
-// A hybrid request can switch funding at settlement. Lock and increment the
-// authoritative counters in the same transaction as the wallet debit, so
-// concurrent fallbacks cannot spend the same remaining allowance.
-func chargeHybridPlatformQuota(ctx context.Context, tx *sql.Tx, userID int64, platform string, amount float64) error {
+// All wallet charges share the same locked platform counters, including
+// fallbacks from a subscription and batches of ordinary balance charges.
+func chargeUsageBillingPlatformQuota(ctx context.Context, tx *sql.Tx, userID int64, platform string, amount float64) error {
 	var q UserPlatformQuotaRecord
 	err := tx.QueryRowContext(ctx, `
         SELECT daily_limit_usd, weekly_limit_usd, monthly_limit_usd,

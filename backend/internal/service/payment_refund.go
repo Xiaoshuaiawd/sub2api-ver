@@ -22,6 +22,7 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/payment/provider"
 	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/servertiming"
+	"github.com/shopspring/decimal"
 )
 
 // --- Refund Flow ---
@@ -230,11 +231,14 @@ func (s *PaymentService) PrepareRefund(ctx context.Context, oid int64, amt float
 	if !inst.RefundEnabled {
 		return nil, nil, infraerrors.Forbidden("REFUND_DISABLED", "refund is not enabled for this provider")
 	}
-	if math.IsNaN(amt) || math.IsInf(amt, 0) {
+	if math.IsNaN(amt) || math.IsInf(amt, 0) || amt < 0 {
 		return nil, nil, infraerrors.BadRequest("INVALID_AMOUNT", "invalid refund amount")
 	}
-	if amt <= 0 {
+	if amt == 0 {
 		amt = o.Amount
+	}
+	if amt != decimal.NewFromFloat(amt).Round(2).InexactFloat64() {
+		return nil, nil, infraerrors.BadRequest("INVALID_AMOUNT", "refund amount must have at most two decimal places")
 	}
 	if o.OrderType == payment.OrderTypeSubscription && amt != o.Amount {
 		return nil, nil, infraerrors.BadRequest("PARTIAL_SUBSCRIPTION_REFUND", "subscription orders require a full refund")
@@ -243,10 +247,16 @@ func (s *PaymentService) PrepareRefund(ctx context.Context, oid int64, amt float
 		return nil, nil, infraerrors.BadRequest("MISSING_TRADE_NO", "refund requires a payment trade number")
 	}
 	orderCurrency := PaymentOrderCurrency(o)
-	if paymentAmountExceedsByMoreThanTolerance(amt, o.Amount, orderCurrency) {
+	if amt > o.Amount {
 		return nil, nil, infraerrors.BadRequest("REFUND_AMOUNT_EXCEEDED", "refund amount exceeds recharge")
 	}
 	ga := calculateGatewayRefundAmount(o.Amount, o.PayAmount, amt, orderCurrency)
+	if ga <= 0 {
+		return nil, nil, infraerrors.BadRequest("INVALID_AMOUNT", "refund amount is below the payment currency minimum")
+	}
+	if amt < o.Amount && ga >= calculateGatewayRefundAmount(o.Amount, o.PayAmount, o.Amount, orderCurrency) {
+		return nil, nil, infraerrors.BadRequest("INVALID_AMOUNT", "partial refund rounds to the full payment amount")
+	}
 	rr := strings.TrimSpace(reason)
 	if rr == "" && o.RefundRequestReason != nil {
 		rr = *o.RefundRequestReason
@@ -405,14 +415,19 @@ func (s *PaymentService) gwRefund(ctx context.Context, p *RefundPlan) (*payment.
 		Reason:  p.Reason,
 	})
 	finishProviderCall()
-	if err != nil {
-		if resp != nil && strings.TrimSpace(resp.Status) == payment.ProviderStatusPending {
-			return resp, nil
+	if resp != nil && strings.TrimSpace(resp.Status) == payment.ProviderStatusFailed {
+		if err != nil {
+			return nil, err
 		}
+		return nil, validateRefundProviderResponse(resp)
+	}
+	if errors.Is(err, payment.ErrRefundRejected) {
 		return nil, err
 	}
-	if err := validateRefundProviderResponse(resp); err != nil {
-		return nil, err
+	// A timeout, broken connection or malformed response can follow a successful
+	// submission. Keep the deduction and any known provider reference for lookup.
+	if err != nil || validateRefundProviderResponse(resp) != nil {
+		return &payment.RefundResponse{Status: payment.ProviderStatusPending, RefundID: refundResponseID(resp)}, nil
 	}
 	return resp, nil
 }
@@ -468,11 +483,21 @@ func (s *PaymentService) QueryAndFinalizeRefund(ctx context.Context, oid int64) 
 		return nil, infraerrors.BadRequest("REFUND_QUERY_UNSUPPORTED", "this payment provider does not support refund status query; please verify manually")
 	}
 
-	pendingDetail, err := s.latestRefundPendingDetail(ctx, oid)
+	pendingDetail, err := latestRefundPendingDetail(ctx, s.entClient, oid)
 	if err != nil {
 		return nil, err
 	}
+	// Read the amount after the audit. Once the order is claimed, the audit ID
+	// is checked again under its row lock before changing any funds.
+	o, err = s.entClient.PaymentOrder.Get(ctx, oid)
+	if err != nil {
+		return nil, err
+	}
+	if o.Status != OrderStatusRefundPending || (pendingDetail.RefundAmount > 0 && pendingDetail.RefundAmount != o.RefundAmount) {
+		return nil, infraerrors.Conflict("CONFLICT", "refund attempt changed")
+	}
 	plan := s.refundFinalizePlan(o)
+	plan.pendingAuditID = &pendingDetail.auditID
 	finishProviderCall := servertiming.ObserveDependency(ctx, "payment")
 	resp, err := queryProvider.QueryRefund(ctx, payment.RefundQueryRequest{
 		TradeNo:     o.PaymentTradeNo,
@@ -499,7 +524,10 @@ func (s *PaymentService) QueryAndFinalizeRefund(ctx context.Context, oid int64) 
 		}
 	}
 	if err := validateRefundProviderResponse(resp); err != nil {
-		return s.finalizeRefundFailed(ctx, plan, err)
+		if resp != nil && strings.TrimSpace(resp.Status) == payment.ProviderStatusFailed {
+			return s.finalizeRefundFailed(ctx, plan, err)
+		}
+		return nil, fmt.Errorf("query refund: %w", err)
 	}
 	switch strings.TrimSpace(resp.Status) {
 	case payment.ProviderStatusSuccess, payment.ProviderStatusRefunded:
@@ -508,7 +536,7 @@ func (s *PaymentService) QueryAndFinalizeRefund(ctx context.Context, oid int64) 
 		s.writeAuditLog(ctx, oid, "REFUND_QUERY_PENDING", "admin", map[string]any{"refundID": resp.RefundID})
 		return &RefundResult{Success: false, Warning: "gateway refund is still pending confirmation"}, nil
 	default:
-		return s.finalizeRefundFailed(ctx, plan, fmt.Errorf("payment refund returned unknown status: %s", strings.TrimSpace(resp.Status)))
+		return nil, fmt.Errorf("payment refund returned unknown status: %s", strings.TrimSpace(resp.Status))
 	}
 }
 
@@ -535,6 +563,9 @@ func (s *PaymentService) finalizePendingRefundSuccess(ctx context.Context, p *Re
 		return nil, infraerrors.Conflict("CONFLICT", "order status changed")
 	}
 
+	if err := verifyPendingRefundAttempt(txCtx, tx, p); err != nil {
+		return nil, err
+	}
 	if err := s.applyRefundFinalDeduction(txCtx, p); err != nil {
 		return nil, err
 	}
@@ -552,6 +583,22 @@ func (s *PaymentService) finalizePendingRefundSuccess(ctx context.Context, p *Re
 		s.invalidateRefundBalanceCache(ctx, p.Order.UserID)
 	}
 	return result, nil
+}
+
+// A failed attempt can be retried while an earlier remote query is in flight.
+// A status-only claim would let the old response settle the new attempt.
+func verifyPendingRefundAttempt(ctx context.Context, tx *dbent.Tx, p *RefundPlan) error {
+	if p.pendingAuditID == nil {
+		return nil
+	}
+	detail, err := latestRefundPendingDetail(ctx, tx.Client(), p.OrderID)
+	if err != nil {
+		return err
+	}
+	if detail.auditID == *p.pendingAuditID {
+		return nil
+	}
+	return infraerrors.Conflict("CONFLICT", "refund attempt changed")
 }
 
 func (s *PaymentService) refundFinalizePlan(o *dbent.PaymentOrder) *RefundPlan {
@@ -651,6 +698,9 @@ func (s *PaymentService) finalizeRefundFailedTx(ctx context.Context, p *RefundPl
 		return nil, infraerrors.Conflict("CONFLICT", "order status changed")
 	}
 
+	if err := verifyPendingRefundAttempt(txCtx, tx, p); err != nil {
+		return nil, err
+	}
 	if p.deductionHeld && rollbackErr == nil {
 		if err := s.returnHeldRefundDeduction(txCtx, p); err != nil {
 			return err, nil
@@ -730,6 +780,7 @@ type refundPendingAuditDetail struct {
 	SubscriptionUndo    *refundSubscriptionChange `json:"subscriptionUndo,omitempty"`
 	// requestedAt 取自审计记录的创建时间，不参与序列化。
 	requestedAt time.Time
+	auditID     int64
 }
 
 func (d refundPendingAuditDetail) applyTo(p *RefundPlan) {
@@ -746,9 +797,9 @@ func (d refundPendingAuditDetail) applyTo(p *RefundPlan) {
 
 // latestRefundPendingDetail 读取最近一次 REFUND_PENDING 审计。没有记录视为旧订单（扣减已在
 // pending 时归还）；读取或解析失败必须返回错误：误判为旧记录会让保留的扣减被重复扣减或不再归还。
-func (s *PaymentService) latestRefundPendingDetail(ctx context.Context, oid int64) (refundPendingAuditDetail, error) {
+func latestRefundPendingDetail(ctx context.Context, client *dbent.Client, oid int64) (refundPendingAuditDetail, error) {
 	detail := refundPendingAuditDetail{DeductionRollbackOK: true}
-	logEntry, err := s.entClient.PaymentAuditLog.Query().
+	logEntry, err := client.PaymentAuditLog.Query().
 		Where(paymentauditlog.OrderIDEQ(strconv.FormatInt(oid, 10)), paymentauditlog.ActionEQ("REFUND_PENDING")).
 		Order(paymentauditlog.ByCreatedAt(sql.OrderDesc()), paymentauditlog.ByID(sql.OrderDesc())).
 		First(ctx)
@@ -763,6 +814,7 @@ func (s *PaymentService) latestRefundPendingDetail(ctx context.Context, oid int6
 	}
 	detail.RefundID = strings.TrimSpace(detail.RefundID)
 	detail.requestedAt = logEntry.CreatedAt
+	detail.auditID = logEntry.ID
 	return detail, nil
 }
 

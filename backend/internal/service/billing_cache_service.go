@@ -808,6 +808,15 @@ func (s *BillingCacheService) IncrementUserPlatformQuotaUsage(userID int64, plat
 	}
 }
 
+func (s *BillingCacheService) invalidateUserPlatformQuotaUsage(ctx context.Context, userID int64, platform string) {
+	if s.cache == nil {
+		return
+	}
+	if err := s.cache.DeleteUserPlatformQuotaCache(ctx, userID, platform); err != nil {
+		logger.LegacyPrintf("service.billing_cache", "Warning: invalidate settled platform quota cache failed user=%d platform=%s: %v", userID, platform, err)
+	}
+}
+
 // ============================================
 // 统一检查方法
 // ============================================

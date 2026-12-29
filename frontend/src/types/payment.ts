@@ -106,6 +106,7 @@ export interface PaymentOrder {
   payment_type: string
   out_trade_no: string
   status: OrderStatus
+  daily_limit_held?: boolean
   order_type: OrderType
   created_at: string
   expires_at: string

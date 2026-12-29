@@ -30531,6 +30531,7 @@ type PaymentOrderMutation struct {
 	refund_requested_by               *string
 	expires_at                        *time.Time
 	paid_at                           *time.Time
+	daily_limit_released_at           *time.Time
 	completed_at                      *time.Time
 	failed_at                         *time.Time
 	failed_reason                     *string
@@ -32571,6 +32572,55 @@ func (m *PaymentOrderMutation) ResetPaidAt() {
 	delete(m.clearedFields, paymentorder.FieldPaidAt)
 }
 
+// SetDailyLimitReleasedAt sets the "daily_limit_released_at" field.
+func (m *PaymentOrderMutation) SetDailyLimitReleasedAt(t time.Time) {
+	m.daily_limit_released_at = &t
+}
+
+// DailyLimitReleasedAt returns the value of the "daily_limit_released_at" field in the mutation.
+func (m *PaymentOrderMutation) DailyLimitReleasedAt() (r time.Time, exists bool) {
+	v := m.daily_limit_released_at
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldDailyLimitReleasedAt returns the old "daily_limit_released_at" field's value of the PaymentOrder entity.
+// If the PaymentOrder object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *PaymentOrderMutation) OldDailyLimitReleasedAt(ctx context.Context) (v *time.Time, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldDailyLimitReleasedAt is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldDailyLimitReleasedAt requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldDailyLimitReleasedAt: %w", err)
+	}
+	return oldValue.DailyLimitReleasedAt, nil
+}
+
+// ClearDailyLimitReleasedAt clears the value of the "daily_limit_released_at" field.
+func (m *PaymentOrderMutation) ClearDailyLimitReleasedAt() {
+	m.daily_limit_released_at = nil
+	m.clearedFields[paymentorder.FieldDailyLimitReleasedAt] = struct{}{}
+}
+
+// DailyLimitReleasedAtCleared returns if the "daily_limit_released_at" field was cleared in this mutation.
+func (m *PaymentOrderMutation) DailyLimitReleasedAtCleared() bool {
+	_, ok := m.clearedFields[paymentorder.FieldDailyLimitReleasedAt]
+	return ok
+}
+
+// ResetDailyLimitReleasedAt resets all changes to the "daily_limit_released_at" field.
+func (m *PaymentOrderMutation) ResetDailyLimitReleasedAt() {
+	m.daily_limit_released_at = nil
+	delete(m.clearedFields, paymentorder.FieldDailyLimitReleasedAt)
+}
+
 // SetCompletedAt sets the "completed_at" field.
 func (m *PaymentOrderMutation) SetCompletedAt(t time.Time) {
 	m.completed_at = &t
@@ -32972,7 +33022,7 @@ func (m *PaymentOrderMutation) Type() string {
 // order to get all numeric fields that were incremented/decremented, call
 // AddedFields().
 func (m *PaymentOrderMutation) Fields() []string {
-	fields := make([]string, 0, 47)
+	fields := make([]string, 0, 48)
 	if m.user != nil {
 		fields = append(fields, paymentorder.FieldUserID)
 	}
@@ -33090,6 +33140,9 @@ func (m *PaymentOrderMutation) Fields() []string {
 	if m.paid_at != nil {
 		fields = append(fields, paymentorder.FieldPaidAt)
 	}
+	if m.daily_limit_released_at != nil {
+		fields = append(fields, paymentorder.FieldDailyLimitReleasedAt)
+	}
 	if m.completed_at != nil {
 		fields = append(fields, paymentorder.FieldCompletedAt)
 	}
@@ -33200,6 +33253,8 @@ func (m *PaymentOrderMutation) Field(name string) (ent.Value, bool) {
 		return m.ExpiresAt()
 	case paymentorder.FieldPaidAt:
 		return m.PaidAt()
+	case paymentorder.FieldDailyLimitReleasedAt:
+		return m.DailyLimitReleasedAt()
 	case paymentorder.FieldCompletedAt:
 		return m.CompletedAt()
 	case paymentorder.FieldFailedAt:
@@ -33303,6 +33358,8 @@ func (m *PaymentOrderMutation) OldField(ctx context.Context, name string) (ent.V
 		return m.OldExpiresAt(ctx)
 	case paymentorder.FieldPaidAt:
 		return m.OldPaidAt(ctx)
+	case paymentorder.FieldDailyLimitReleasedAt:
+		return m.OldDailyLimitReleasedAt(ctx)
 	case paymentorder.FieldCompletedAt:
 		return m.OldCompletedAt(ctx)
 	case paymentorder.FieldFailedAt:
@@ -33601,6 +33658,13 @@ func (m *PaymentOrderMutation) SetField(name string, value ent.Value) error {
 		}
 		m.SetPaidAt(v)
 		return nil
+	case paymentorder.FieldDailyLimitReleasedAt:
+		v, ok := value.(time.Time)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetDailyLimitReleasedAt(v)
+		return nil
 	case paymentorder.FieldCompletedAt:
 		v, ok := value.(time.Time)
 		if !ok {
@@ -33894,6 +33958,9 @@ func (m *PaymentOrderMutation) ClearedFields() []string {
 	if m.FieldCleared(paymentorder.FieldPaidAt) {
 		fields = append(fields, paymentorder.FieldPaidAt)
 	}
+	if m.FieldCleared(paymentorder.FieldDailyLimitReleasedAt) {
+		fields = append(fields, paymentorder.FieldDailyLimitReleasedAt)
+	}
 	if m.FieldCleared(paymentorder.FieldCompletedAt) {
 		fields = append(fields, paymentorder.FieldCompletedAt)
 	}
@@ -33979,6 +34046,9 @@ func (m *PaymentOrderMutation) ClearField(name string) error {
 		return nil
 	case paymentorder.FieldPaidAt:
 		m.ClearPaidAt()
+		return nil
+	case paymentorder.FieldDailyLimitReleasedAt:
+		m.ClearDailyLimitReleasedAt()
 		return nil
 	case paymentorder.FieldCompletedAt:
 		m.ClearCompletedAt()
@@ -34116,6 +34186,9 @@ func (m *PaymentOrderMutation) ResetField(name string) error {
 		return nil
 	case paymentorder.FieldPaidAt:
 		m.ResetPaidAt()
+		return nil
+	case paymentorder.FieldDailyLimitReleasedAt:
+		m.ResetDailyLimitReleasedAt()
 		return nil
 	case paymentorder.FieldCompletedAt:
 		m.ResetCompletedAt()

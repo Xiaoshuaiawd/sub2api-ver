@@ -518,7 +518,7 @@ func (e *EasyPay) Refund(ctx context.Context, req payment.RefundRequest) (*payme
 	}
 	attempts := e.refundAttempts(req)
 	if len(attempts) == 0 {
-		return nil, fmt.Errorf("easypay refund missing order identifier")
+		return nil, fmt.Errorf("%w: easypay refund missing order identifier", payment.ErrRefundRejected)
 	}
 	var firstErr error
 	for i, attempt := range attempts {
@@ -530,7 +530,7 @@ func (e *EasyPay) Refund(ctx context.Context, req payment.RefundRequest) (*payme
 			if firstErr == nil {
 				firstErr = err
 			}
-			if i+1 < len(attempts) && isEasyPayRefundOrderNotFound(err) {
+			if i+1 < len(attempts) && errors.Is(err, payment.ErrRefundRejected) && isEasyPayRefundOrderNotFound(err) {
 				continue
 			}
 			return nil, err
@@ -608,11 +608,14 @@ func parseEasyPayRefundResponse(status int, body []byte, successCode int) error 
 		return fmt.Errorf("easypay refund non-JSON response (HTTP %d): %s", status, summary)
 	}
 	if !easyPayResponseCodeIsSuccess(resp.Code, successCode) {
+		if _, err := strconv.Atoi(strings.TrimSpace(fmt.Sprint(resp.Code))); err != nil {
+			return fmt.Errorf("easypay refund invalid response code (HTTP %d): %s", status, summary)
+		}
 		msg := strings.TrimSpace(resp.Msg)
 		if msg == "" {
 			msg = summary
 		}
-		return fmt.Errorf("easypay refund failed (HTTP %d): %s", status, msg)
+		return fmt.Errorf("%w: easypay refund failed (HTTP %d): %s", payment.ErrRefundRejected, status, msg)
 	}
 	return nil
 }

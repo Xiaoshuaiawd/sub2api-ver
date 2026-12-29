@@ -22,7 +22,12 @@
         </div>
 
         <!-- 微信二维码展示 -->
-        <template v-if="wechatQrUrl">
+        <div v-if="order?.daily_limit_held" class="card space-y-3 p-6 text-center">
+          <p class="text-lg font-semibold text-amber-700 dark:text-amber-400">{{ t('payment.status.dailyLimitHeld') }}</p>
+          <p class="text-sm text-gray-500 dark:text-gray-400">{{ t('payment.result.dailyLimitHeldHint') }}</p>
+          <button class="btn btn-primary" @click="router.push('/orders')">{{ t('payment.result.viewOrders') }}</button>
+        </div>
+        <template v-else-if="wechatQrUrl">
           <div class="card p-6">
             <div class="flex flex-col items-center space-y-4">
               <p class="text-lg font-semibold text-gray-900 dark:text-white">{{ t('payment.qr.scanWxpay') }}</p>
@@ -159,6 +164,7 @@ onMounted(async () => {
       currency.value = normalizePaymentCurrency(res.data.currency)
     }
 
+    if (res.data.daily_limit_held) return
     await paymentStore.fetchConfig()
     const publishableKey = paymentStore.config?.stripe_publishable_key
     if (!publishableKey) { initError.value = t('payment.stripeNotConfigured'); return }
@@ -287,11 +293,13 @@ function startPolling() {
   if (!orderId || disposed) return
   pollTimer = setInterval(async () => {
     const o = await paymentStore.pollOrderStatus(orderId)
-    if (!o) return
+    if (!o || disposed || !pollTimer) return
     if (o.status === 'COMPLETED' || o.status === 'PAID') {
       if (pollTimer) { clearInterval(pollTimer); pollTimer = null }
-      stripeSuccess.value = true
+      order.value = o
       wechatQrUrl.value = ''
+      if (o.daily_limit_held) return
+      stripeSuccess.value = true
       scheduleClose()
     }
   }, 3000)

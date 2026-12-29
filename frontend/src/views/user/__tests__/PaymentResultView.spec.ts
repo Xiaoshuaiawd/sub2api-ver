@@ -259,6 +259,24 @@ describe('PaymentResultView', () => {
     expect(window.localStorage.getItem(PAYMENT_RECOVERY_STORAGE_KEY)).toBeNull()
   })
 
+  it('distinguishes a held payment from a completed credit and refreshes on release', async () => {
+    vi.useFakeTimers()
+    routeState.query = { resume_token: 'held' }
+    resolveOrderPublicByResumeToken
+      .mockResolvedValueOnce({ data: { ...orderFactory('PAID'), amount: 100, daily_limit_held: true } })
+      .mockResolvedValueOnce({ data: { ...orderFactory('COMPLETED'), amount: 100 } })
+    const wrapper = mount(PaymentResultView, { global: { stubs: { OrderStatusBadge: true } } })
+    await flushPromises()
+    expect(wrapper.text()).toContain('payment.status.dailyLimitHeld')
+    expect(wrapper.text()).toContain('payment.result.dailyLimitHeldHint')
+    expect(wrapper.text()).not.toContain('payment.result.success')
+    expect(wrapper.text()).not.toContain('payment.orders.creditedAmount')
+    expect(refreshUser).not.toHaveBeenCalled()
+    await vi.advanceTimersByTimeAsync(2000)
+    expect(wrapper.text()).toContain('payment.orders.creditedAmount')
+    expect(refreshUser).toHaveBeenCalledTimes(1)
+  })
+
   it('continues through PAID and RECHARGING before refreshing the fulfilled balance once', async () => {
     vi.useFakeTimers()
     routeState.query = { resume_token: 'paid' }

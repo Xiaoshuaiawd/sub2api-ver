@@ -18,6 +18,7 @@ import type { BasePaginationResponse } from '@/types'
 export interface PublicOrderVerifyResult {
   out_trade_no: string
   status: string
+  daily_limit_held?: boolean
   paid: boolean
   created_at: string
   expires_at: string

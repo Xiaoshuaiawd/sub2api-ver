@@ -32,8 +32,27 @@ func (f *fakeIncrCache) IncrUserPlatformQuotaUsageCache(ctx context.Context, use
 	return nil
 }
 
-// IncrementUserPlatformQuotaUsage 已改为同步直写,不再走 worker。
-// 测试验证:同步调用立即调到 cache.IncrUserPlatformQuotaUsageCache。
+func TestPostUsageBillingInvalidatesAlreadySettledPlatformQuota(t *testing.T) {
+	limit := 1.0
+	cache := &fakeFullCache{entry: &UserPlatformQuotaCacheEntry{
+		SchemaVersion: UserPlatformQuotaCacheSchemaV1, DailyLimitUSD: &limit, DailyUsageUSD: 0.75,
+	}}
+	cfg := &config.Config{}
+	cfg.Database.UserPlatformQuotaFlusherEnabled = true
+	quotaRepo := &fakeQuotaRepo{}
+	billingCache := &BillingCacheService{cache: cache, cfg: cfg, cacheWriteChan: make(chan cacheWriteTask, 1)}
+	finalizePostUsageBilling(context.Background(), &postUsageBillingParams{
+		User: &User{ID: 1}, Account: &Account{ID: 1}, Platform: PlatformOpenAI, Cost: &CostBreakdown{ActualCost: 0.75},
+	}, &billingDeps{
+		cfg: cfg, billingCacheService: billingCache,
+		userPlatformQuotaRepo: quotaRepo, deferredService: &DeferredService{},
+	}, &UsageBillingApplyResult{PlatformQuotaSettled: true})
+	if cache.getDeleteCalls() != 1 || cache.getEntry() != nil {
+		t.Fatal("settled platform quota must be reloaded from the database")
+	}
+}
+
+// IncrementUserPlatformQuotaUsage must write through to the cache synchronously.
 func TestIncrementUserPlatformQuotaUsage_SyncCallsCache(t *testing.T) {
 	fake := &fakeIncrCache{}
 	cfg := &config.Config{}

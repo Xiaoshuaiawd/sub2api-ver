@@ -481,6 +481,20 @@ func (_c *PaymentOrderCreate) SetNillablePaidAt(v *time.Time) *PaymentOrderCreat
 	return _c
 }
 
+// SetDailyLimitReleasedAt sets the "daily_limit_released_at" field.
+func (_c *PaymentOrderCreate) SetDailyLimitReleasedAt(v time.Time) *PaymentOrderCreate {
+	_c.mutation.SetDailyLimitReleasedAt(v)
+	return _c
+}
+
+// SetNillableDailyLimitReleasedAt sets the "daily_limit_released_at" field if the given value is not nil.
+func (_c *PaymentOrderCreate) SetNillableDailyLimitReleasedAt(v *time.Time) *PaymentOrderCreate {
+	if v != nil {
+		_c.SetDailyLimitReleasedAt(*v)
+	}
+	return _c
+}
+
 // SetCompletedAt sets the "completed_at" field.
 func (_c *PaymentOrderCreate) SetCompletedAt(v time.Time) *PaymentOrderCreate {
 	_c.mutation.SetCompletedAt(v)
@@ -989,6 +1003,10 @@ func (_c *PaymentOrderCreate) createSpec() (*PaymentOrder, *sqlgraph.CreateSpec)
 	if value, ok := _c.mutation.PaidAt(); ok {
 		_spec.SetField(paymentorder.FieldPaidAt, field.TypeTime, value)
 		_node.PaidAt = &value
+	}
+	if value, ok := _c.mutation.DailyLimitReleasedAt(); ok {
+		_spec.SetField(paymentorder.FieldDailyLimitReleasedAt, field.TypeTime, value)
+		_node.DailyLimitReleasedAt = &value
 	}
 	if value, ok := _c.mutation.CompletedAt(); ok {
 		_spec.SetField(paymentorder.FieldCompletedAt, field.TypeTime, value)
@@ -1748,6 +1766,24 @@ func (u *PaymentOrderUpsert) UpdatePaidAt() *PaymentOrderUpsert {
 // ClearPaidAt clears the value of the "paid_at" field.
 func (u *PaymentOrderUpsert) ClearPaidAt() *PaymentOrderUpsert {
 	u.SetNull(paymentorder.FieldPaidAt)
+	return u
+}
+
+// SetDailyLimitReleasedAt sets the "daily_limit_released_at" field.
+func (u *PaymentOrderUpsert) SetDailyLimitReleasedAt(v time.Time) *PaymentOrderUpsert {
+	u.Set(paymentorder.FieldDailyLimitReleasedAt, v)
+	return u
+}
+
+// UpdateDailyLimitReleasedAt sets the "daily_limit_released_at" field to the value that was provided on create.
+func (u *PaymentOrderUpsert) UpdateDailyLimitReleasedAt() *PaymentOrderUpsert {
+	u.SetExcluded(paymentorder.FieldDailyLimitReleasedAt)
+	return u
+}
+
+// ClearDailyLimitReleasedAt clears the value of the "daily_limit_released_at" field.
+func (u *PaymentOrderUpsert) ClearDailyLimitReleasedAt() *PaymentOrderUpsert {
+	u.SetNull(paymentorder.FieldDailyLimitReleasedAt)
 	return u
 }
 
@@ -2671,6 +2707,27 @@ func (u *PaymentOrderUpsertOne) UpdatePaidAt() *PaymentOrderUpsertOne {
 func (u *PaymentOrderUpsertOne) ClearPaidAt() *PaymentOrderUpsertOne {
 	return u.Update(func(s *PaymentOrderUpsert) {
 		s.ClearPaidAt()
+	})
+}
+
+// SetDailyLimitReleasedAt sets the "daily_limit_released_at" field.
+func (u *PaymentOrderUpsertOne) SetDailyLimitReleasedAt(v time.Time) *PaymentOrderUpsertOne {
+	return u.Update(func(s *PaymentOrderUpsert) {
+		s.SetDailyLimitReleasedAt(v)
+	})
+}
+
+// UpdateDailyLimitReleasedAt sets the "daily_limit_released_at" field to the value that was provided on create.
+func (u *PaymentOrderUpsertOne) UpdateDailyLimitReleasedAt() *PaymentOrderUpsertOne {
+	return u.Update(func(s *PaymentOrderUpsert) {
+		s.UpdateDailyLimitReleasedAt()
+	})
+}
+
+// ClearDailyLimitReleasedAt clears the value of the "daily_limit_released_at" field.
+func (u *PaymentOrderUpsertOne) ClearDailyLimitReleasedAt() *PaymentOrderUpsertOne {
+	return u.Update(func(s *PaymentOrderUpsert) {
+		s.ClearDailyLimitReleasedAt()
 	})
 }
 
@@ -3778,6 +3835,27 @@ func (u *PaymentOrderUpsertBulk) UpdatePaidAt() *PaymentOrderUpsertBulk {
 func (u *PaymentOrderUpsertBulk) ClearPaidAt() *PaymentOrderUpsertBulk {
 	return u.Update(func(s *PaymentOrderUpsert) {
 		s.ClearPaidAt()
+	})
+}
+
+// SetDailyLimitReleasedAt sets the "daily_limit_released_at" field.
+func (u *PaymentOrderUpsertBulk) SetDailyLimitReleasedAt(v time.Time) *PaymentOrderUpsertBulk {
+	return u.Update(func(s *PaymentOrderUpsert) {
+		s.SetDailyLimitReleasedAt(v)
+	})
+}
+
+// UpdateDailyLimitReleasedAt sets the "daily_limit_released_at" field to the value that was provided on create.
+func (u *PaymentOrderUpsertBulk) UpdateDailyLimitReleasedAt() *PaymentOrderUpsertBulk {
+	return u.Update(func(s *PaymentOrderUpsert) {
+		s.UpdateDailyLimitReleasedAt()
+	})
+}
+
+// ClearDailyLimitReleasedAt clears the value of the "daily_limit_released_at" field.
+func (u *PaymentOrderUpsertBulk) ClearDailyLimitReleasedAt() *PaymentOrderUpsertBulk {
+	return u.Update(func(s *PaymentOrderUpsert) {
+		s.ClearDailyLimitReleasedAt()
 	})
 }
 

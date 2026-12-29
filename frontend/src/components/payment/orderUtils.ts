@@ -3,6 +3,8 @@
  * Used by AdminOrderDetail, AdminOrderTable, AdminRefundDialog, AdminOrdersView, etc.
  */
 
+import type { PaymentOrder } from '@/types/payment'
+
 const STATUS_BADGE_MAP: Record<string, string> = {
   PENDING: 'badge-warning',
   PAID: 'badge-info',
@@ -23,6 +25,10 @@ const REFUNDABLE_STATUSES = ['COMPLETED', 'PARTIALLY_REFUNDED', 'REFUND_REQUESTE
 
 export function statusBadgeClass(status: string): string {
   return STATUS_BADGE_MAP[status] || 'badge-secondary'
+}
+
+export function canRetryFulfillment(order: PaymentOrder): boolean {
+  return order.status === 'FAILED' || (order.status === 'PAID' && order.daily_limit_held === true)
 }
 
 export function canRefund(status: string): boolean {

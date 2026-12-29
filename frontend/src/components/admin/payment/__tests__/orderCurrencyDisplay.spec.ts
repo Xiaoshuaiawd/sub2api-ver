@@ -73,6 +73,19 @@ describe('admin order currency display', () => {
     expect(text).toContain('$25.00')
   })
 
+  it('shows the hold and lets an administrator retry fulfillment', async () => {
+    const order = orderFactory({ status: 'PAID', daily_limit_held: true, refund_amount: 0 })
+    const wrapper = mount(AdminOrderDetail, {
+      props: { show: true, order },
+      global: { stubs: { BaseDialog: BaseDialogStub } },
+    })
+    expect(wrapper.text()).toContain('payment.status.dailyLimitHeld')
+    const retry = wrapper.findAll('button').find(button => button.text() === 'payment.admin.retry')
+    expect(retry).toBeDefined()
+    await retry?.trigger('click')
+    expect(wrapper.emitted('retry')).toEqual([[order]])
+  })
+
   it('uses order currency for pay_amount and USD for refundable balance amounts', () => {
     const wrapper = mount(AdminRefundDialog, {
       props: {

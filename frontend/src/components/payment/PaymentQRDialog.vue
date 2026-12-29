@@ -1,7 +1,8 @@
 <template>
   <BaseDialog :show="show" :title="dialogTitle" width="narrow" @close="handleClose">
+    <p v-if="held" class="text-center text-sm text-gray-600 dark:text-gray-300">{{ t('payment.result.dailyLimitHeldHint') }}</p>
     <!-- QR Code + Polling State -->
-    <div v-if="!success" class="flex flex-col items-center space-y-4">
+    <div v-else-if="!success" class="flex flex-col items-center space-y-4">
       <!-- QR Code mode -->
       <template v-if="qrUrl">
         <div class="rounded-2xl bg-white p-4 shadow-sm dark:bg-dark-800">
@@ -56,10 +57,10 @@
     </div>
     <template #footer>
       <div class="flex justify-end gap-3">
-        <button v-if="!success && !expired" class="btn btn-secondary" :disabled="cancelling" @click="handleCancel">
+        <button v-if="!held && !success && !expired" class="btn btn-secondary" :disabled="cancelling" @click="handleCancel">
           {{ cancelling ? t('common.processing') : t('payment.qr.cancelOrder') }}
         </button>
-        <button v-if="success" class="btn btn-primary" @click="handleDone">
+        <button v-if="success || held" class="btn btn-primary" @click="handleDone">
           {{ t('common.confirm') }}
         </button>
         <button v-if="expired" class="btn btn-primary" @click="handleClose">
@@ -111,6 +112,7 @@ const remainingSeconds = ref(0)
 const expired = ref(false)
 const cancelling = ref(false)
 const success = ref(false)
+const held = ref(false)
 const paidOrder = ref<PaymentOrder | null>(null)
 const creditedAmountSymbol = currencySymbol('USD')
 
@@ -126,6 +128,7 @@ const isAlipay = computed(() => isBuiltInAlipayMethod(props.paymentType))
 const isWxpay = computed(() => isBuiltInWxpayMethod(props.paymentType))
 
 const dialogTitle = computed(() => {
+  if (held.value) return t('payment.status.dailyLimitHeld')
   if (success.value) return t('payment.result.success')
   if (!qrUrl.value) return t('payment.qr.payInNewWindow')
   if (isAlipay.value) return t('payment.qr.scanAlipay')
@@ -200,7 +203,10 @@ async function pollStatus() {
   let order = await paymentStore.pollOrderStatus(props.orderId)
   if (!order) return
   order = await tryRecoverPendingOrder(order)
-  if (order.status === 'COMPLETED' || order.status === 'PAID') {
+  if (order.daily_limit_held) {
+    cleanup()
+    held.value = true
+  } else if (order.status === 'COMPLETED' || order.status === 'PAID') {
     cleanup()
     paidOrder.value = order
     success.value = true
@@ -280,6 +286,7 @@ function cleanup() {
 function init() {
   // Reset state
   success.value = false
+  held.value = false
   paidOrder.value = null
   expired.value = false
   cancelling.value = false

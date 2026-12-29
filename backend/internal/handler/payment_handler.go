@@ -512,6 +512,7 @@ type PublicOrderResult struct {
 	PaymentType         string     `json:"payment_type"`
 	OrderType           string     `json:"order_type"`
 	Status              string     `json:"status"`
+	DailyLimitHeld      bool       `json:"daily_limit_held,omitempty"`
 	CreatedAt           time.Time  `json:"created_at"`
 	ExpiresAt           time.Time  `json:"expires_at"`
 	PaidAt              *time.Time `json:"paid_at,omitempty"`
@@ -527,13 +528,14 @@ type PublicOrderResult struct {
 // PublicOrderVerifyResult is returned by the legacy anonymous out_trade_no
 // lookup. Keep this intentionally minimal because out_trade_no is not secret.
 type PublicOrderVerifyResult struct {
-	OutTradeNo  string     `json:"out_trade_no"`
-	Status      string     `json:"status"`
-	Paid        bool       `json:"paid"`
-	CreatedAt   time.Time  `json:"created_at"`
-	ExpiresAt   time.Time  `json:"expires_at"`
-	PaidAt      *time.Time `json:"paid_at,omitempty"`
-	CompletedAt *time.Time `json:"completed_at,omitempty"`
+	OutTradeNo     string     `json:"out_trade_no"`
+	Status         string     `json:"status"`
+	DailyLimitHeld bool       `json:"daily_limit_held,omitempty"`
+	Paid           bool       `json:"paid"`
+	CreatedAt      time.Time  `json:"created_at"`
+	ExpiresAt      time.Time  `json:"expires_at"`
+	PaidAt         *time.Time `json:"paid_at,omitempty"`
+	CompletedAt    *time.Time `json:"completed_at,omitempty"`
 }
 
 func buildPublicOrderResult(order *dbent.PaymentOrder) PublicOrderResult {
@@ -548,6 +550,7 @@ func buildPublicOrderResult(order *dbent.PaymentOrder) PublicOrderResult {
 		PaymentType:         order.PaymentType,
 		OrderType:           order.OrderType,
 		Status:              order.Status,
+		DailyLimitHeld:      service.IsDailyLimitPaymentHeld(order),
 		CreatedAt:           order.CreatedAt,
 		ExpiresAt:           order.ExpiresAt,
 		PaidAt:              order.PaidAt,
@@ -563,13 +566,14 @@ func buildPublicOrderResult(order *dbent.PaymentOrder) PublicOrderResult {
 
 func buildPublicOrderVerifyResult(order *dbent.PaymentOrder) PublicOrderVerifyResult {
 	return PublicOrderVerifyResult{
-		OutTradeNo:  order.OutTradeNo,
-		Status:      order.Status,
-		Paid:        publicOrderStatusPaid(order.Status),
-		CreatedAt:   order.CreatedAt,
-		ExpiresAt:   order.ExpiresAt,
-		PaidAt:      order.PaidAt,
-		CompletedAt: order.CompletedAt,
+		OutTradeNo:     order.OutTradeNo,
+		Status:         order.Status,
+		DailyLimitHeld: service.IsDailyLimitPaymentHeld(order),
+		Paid:           publicOrderStatusPaid(order.Status),
+		CreatedAt:      order.CreatedAt,
+		ExpiresAt:      order.ExpiresAt,
+		PaidAt:         order.PaidAt,
+		CompletedAt:    order.CompletedAt,
 	}
 }
 
@@ -658,6 +662,7 @@ type PaymentOrderResult struct {
 	PaymentType         string     `json:"payment_type"`
 	OutTradeNo          string     `json:"out_trade_no"`
 	Status              string     `json:"status"`
+	DailyLimitHeld      bool       `json:"daily_limit_held,omitempty"`
 	OrderType           string     `json:"order_type"`
 	CreatedAt           time.Time  `json:"created_at"`
 	ExpiresAt           time.Time  `json:"expires_at"`
@@ -697,6 +702,7 @@ func sanitizePaymentOrderForResponse(order *dbent.PaymentOrder) *PaymentOrderRes
 		PaymentType:         order.PaymentType,
 		OutTradeNo:          order.OutTradeNo,
 		Status:              order.Status,
+		DailyLimitHeld:      service.IsDailyLimitPaymentHeld(order),
 		OrderType:           order.OrderType,
 		CreatedAt:           order.CreatedAt,
 		ExpiresAt:           order.ExpiresAt,

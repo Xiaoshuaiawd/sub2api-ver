@@ -419,6 +419,7 @@ func TestCalculateGatewayRefundAmountUsesCurrencyPrecision(t *testing.T) {
 	require.InDelta(t, 6.173, calculateGatewayRefundAmount(100, 12.345, 50, "KWD"), 1e-12)
 	require.InDelta(t, 12.345, calculateGatewayRefundAmount(100, 12.345, 100, "KWD"), 1e-12)
 	require.InDelta(t, 52, calculateGatewayRefundAmount(100, 103, 50, "JPY"), 1e-12)
+	require.Equal(t, 99.99, calculateGatewayRefundAmount(100, 100, 99.99, "CNY"))
 }
 
 func TestFormatGatewayRefundAmountUsesOrderCurrency(t *testing.T) {
@@ -512,7 +513,7 @@ func TestFinishRefundPendingMarksOrderPendingAndHoldsDeduction(t *testing.T) {
 		Count(ctx)
 	require.NoError(t, err)
 	require.Equal(t, 1, pendingAudits)
-	detail, err := svc.latestRefundPendingDetail(ctx, order.ID)
+	detail, err := latestRefundPendingDetail(ctx, svc.entClient, order.ID)
 	require.NoError(t, err)
 	require.True(t, detail.DeductionHeld)
 	require.Equal(t, payment.DeductionTypeBalance, detail.DeductionType)

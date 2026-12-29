@@ -202,7 +202,7 @@ func (s *PaymentService) createOrderInTx(ctx context.Context, req CreateOrderReq
 		return nil, err
 	}
 	dailyAmount := dailyOrderAmount(req.OrderType, limitAmount, payAmount)
-	if err := s.checkDailyLimit(ctx, tx, req.UserID, 0, dailyAmount, cfg.DailyLimit); err != nil {
+	if err := s.checkDailyLimit(ctx, tx, req.UserID, 0, dailyAmount, cfg.DailyLimit, time.Now()); err != nil {
 		return nil, err
 	}
 	tm := cfg.OrderTimeoutMin
@@ -394,18 +394,20 @@ func dailyOrderAmount(orderType string, amount, payAmount float64) float64 {
 	return amount
 }
 
-func (s *PaymentService) checkDailyLimit(ctx context.Context, tx *dbent.Tx, userID, excludeOrderID int64, amount, limit float64) error {
+func (s *PaymentService) checkDailyLimit(ctx context.Context, tx *dbent.Tx, userID, excludeOrderID int64, amount, limit float64, now time.Time) error {
 	if limit <= 0 {
 		return nil
 	}
-	now := time.Now()
 	orders, err := tx.PaymentOrder.Query().Where(
 		paymentorder.UserIDEQ(userID),
 		paymentorder.IDNEQ(excludeOrderID),
 		paymentorder.PaymentTypeNEQ(payment.TypeWallet),
 		paymentorder.Or(
 			paymentorder.And(
-				paymentorder.PaidAtGTE(psStartOfDayUTC(now)),
+				paymentorder.Or(
+					paymentorder.DailyLimitReleasedAtGTE(psStartOfDayUTC(now)),
+					paymentorder.And(paymentorder.DailyLimitReleasedAtIsNil(), paymentorder.PaidAtGTE(psStartOfDayUTC(now))),
+				),
 				paymentorder.Or(paymentorder.FailedReasonIsNil(), paymentorder.FailedReasonNEQ(dailyLimitPaymentHold)),
 			),
 			paymentorder.And(paymentorder.StatusEQ(OrderStatusPending), paymentorder.ExpiresAtGT(now)),

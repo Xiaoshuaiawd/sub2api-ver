@@ -458,15 +458,15 @@ func (w *Wxpay) VerifyNotification(ctx context.Context, rawBody string, headers 
 func (w *Wxpay) Refund(ctx context.Context, req payment.RefundRequest) (*payment.RefundResponse, error) {
 	c, err := w.ensureClient()
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("%w: %w", payment.ErrRefundRejected, err)
 	}
 	rf, err := payment.YuanToFen(req.Amount)
 	if err != nil {
-		return nil, fmt.Errorf("wxpay refund amount: %w", err)
+		return nil, fmt.Errorf("%w: wxpay refund amount: %w", payment.ErrRefundRejected, err)
 	}
 	tf, err := w.queryOrderTotalFen(ctx, c, req.OrderID)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("%w: %w", payment.ErrRefundRejected, err)
 	}
 	rs := refunddomestic.RefundsApiService{Client: c}
 	cur := wxpayCurrency
@@ -478,7 +478,10 @@ func (w *Wxpay) Refund(ctx context.Context, req payment.RefundRequest) (*payment
 		Amount:      &refunddomestic.AmountReq{Refund: core.Int64(rf), Total: core.Int64(tf), Currency: &cur},
 	})
 	if err != nil {
-		return nil, fmt.Errorf("wxpay refund: %w", err)
+		return &payment.RefundResponse{RefundID: outRefundNo, Status: payment.ProviderStatusPending}, fmt.Errorf("wxpay refund: %w", err)
+	}
+	if res == nil {
+		return &payment.RefundResponse{RefundID: outRefundNo, Status: payment.ProviderStatusPending}, fmt.Errorf("wxpay refund: empty response")
 	}
 	st := payment.ProviderStatusPending
 	if res.Status != nil && *res.Status == refunddomestic.STATUS_SUCCESS {

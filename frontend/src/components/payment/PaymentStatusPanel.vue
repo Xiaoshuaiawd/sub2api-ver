@@ -2,8 +2,14 @@
   <div class="space-y-4">
     <!-- ═══ Terminal States: show result, user clicks to return ═══ -->
 
+    <div v-if="outcome === 'held'" class="card space-y-4 p-6 text-center">
+      <p class="text-lg font-semibold text-amber-700 dark:text-amber-400">{{ t('payment.status.dailyLimitHeld') }}</p>
+      <p class="text-sm text-gray-500 dark:text-gray-400">{{ t('payment.result.dailyLimitHeldHint') }}</p>
+      <button class="btn btn-primary" @click="handleDone">{{ t('common.confirm') }}</button>
+    </div>
+
     <!-- Success -->
-    <template v-if="outcome === 'success'">
+    <template v-else-if="outcome === 'success'">
       <div class="card p-6">
         <div class="flex flex-col items-center space-y-4 py-4">
           <div class="flex h-16 w-16 items-center justify-center rounded-full bg-green-100 dark:bg-green-900/30">
@@ -257,7 +263,7 @@ const props = defineProps<{
   mobileAlipayDeepLink?: boolean
 }>()
 
-type PaymentOutcome = 'success' | 'cancelled' | 'expired'
+type PaymentOutcome = 'success' | 'cancelled' | 'expired' | 'held'
 
 const emit = defineEmits<{ done: []; success: []; settled: [outcome: PaymentOutcome] }>()
 
@@ -431,7 +437,10 @@ async function pollStatus() {
     if (outcome.value) return
     order = await tryRecoverPendingOrder(order)
     if (outcome.value) return
-    if (isSuccessStatus(order.status)) {
+    if (order.daily_limit_held) {
+      cleanup()
+      setOutcome('held')
+    } else if (isSuccessStatus(order.status)) {
       cleanup()
       paidOrder.value = order
       setOutcome('success')

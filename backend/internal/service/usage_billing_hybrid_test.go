@@ -28,6 +28,16 @@ func TestHybridBillingFingerprintDoesNotDependOnFundingSource(t *testing.T) {
 	require.Equal(t, 0.6, subscriptionCandidate.HybridCostUSD)
 }
 
+func TestBuildUsageBillingCommandCarriesWalletPlatform(t *testing.T) {
+	p := &postUsageBillingParams{
+		Platform: PlatformOpenAI, Cost: &CostBreakdown{TotalCost: 1, ActualCost: 0.75},
+		User: &User{ID: 20}, APIKey: &APIKey{ID: 10}, Account: &Account{ID: 30},
+	}
+	require.Equal(t, PlatformOpenAI, buildUsageBillingCommand("wallet", nil, p).QuotaPlatform)
+	p.IsSubscriptionBill, p.Subscription = true, &UserSubscription{ID: 71}
+	require.Empty(t, buildUsageBillingCommand("subscription", nil, p).QuotaPlatform)
+}
+
 func TestBuildUsageBillingCommandCarriesHybridCandidate(t *testing.T) {
 	groupID, subID := int64(40), int64(71)
 	group := &Group{ID: groupID, SubscriptionType: SubscriptionTypeSubscriptionBalance}

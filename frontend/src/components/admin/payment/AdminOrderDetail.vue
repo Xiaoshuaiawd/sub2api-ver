@@ -14,7 +14,7 @@
         <div>
           <p class="text-xs text-gray-500 dark:text-gray-400">{{ t('payment.orders.status') }}</p>
           <span :class="['badge', statusBadgeClass(order.status)]">
-            {{ t('payment.status.' + order.status.toLowerCase(), order.status) }}
+            {{ order.daily_limit_held ? t('payment.status.dailyLimitHeld') : t('payment.status.' + order.status.toLowerCase(), order.status) }}
           </span>
         </div>
         <div>
@@ -99,7 +99,7 @@
           {{ t('payment.orders.cancel') }}
         </button>
         <button
-          v-if="order.status === 'FAILED'"
+          v-if="canRetryFulfillment(order)"
           @click="emit('retry', order)"
           class="btn btn-sm btn-secondary"
         >
@@ -122,7 +122,7 @@ import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
 import BaseDialog from '@/components/common/BaseDialog.vue'
 import type { PaymentOrder } from '@/types/payment'
-import { statusBadgeClass, canRefund as canRefundStatus, formatOrderDateTime } from '@/components/payment/orderUtils'
+import { canRetryFulfillment, statusBadgeClass, canRefund as canRefundStatus, formatOrderDateTime } from '@/components/payment/orderUtils'
 import { currencySymbol } from '@/components/payment/currency'
 
 const { t } = useI18n()

@@ -141,6 +141,7 @@ type AdminPaymentOrderResult struct {
 	ProviderInstanceID  *string    `json:"provider_instance_id,omitempty"`
 	ProviderKey         *string    `json:"provider_key,omitempty"`
 	Status              string     `json:"status"`
+	DailyLimitHeld      bool       `json:"daily_limit_held,omitempty"`
 	RefundAmount        float64    `json:"refund_amount"`
 	RefundReason        *string    `json:"refund_reason,omitempty"`
 	RefundAt            *time.Time `json:"refund_at,omitempty"`
@@ -199,6 +200,7 @@ func sanitizeAdminPaymentOrderForResponse(order *dbent.PaymentOrder) *AdminPayme
 		ProviderInstanceID:  order.ProviderInstanceID,
 		ProviderKey:         order.ProviderKey,
 		Status:              order.Status,
+		DailyLimitHeld:      service.IsDailyLimitPaymentHeld(order),
 		RefundAmount:        order.RefundAmount,
 		RefundReason:        order.RefundReason,
 		RefundAt:            order.RefundAt,

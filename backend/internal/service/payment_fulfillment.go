@@ -169,15 +169,6 @@ func paymentAmountDiffExceedsTolerance(actual, expected float64, currency string
 		GreaterThan(paymentAmountToleranceDecimalForCurrency(currency))
 }
 
-func paymentAmountExceedsByMoreThanTolerance(amount, limit float64, currency string) bool {
-	if math.IsNaN(amount) || math.IsInf(amount, 0) || math.IsNaN(limit) || math.IsInf(limit, 0) {
-		return true
-	}
-	return decimal.NewFromFloat(amount).
-		Sub(decimal.NewFromFloat(limit)).
-		GreaterThan(paymentAmountToleranceDecimalForCurrency(currency))
-}
-
 func isValidProviderAmount(amount float64) bool {
 	return amount > 0 && !math.IsNaN(amount) && !math.IsInf(amount, 0)
 }
@@ -203,6 +194,10 @@ func expectedNotificationProviderKey(registry *payment.Registry, orderPaymentTyp
 
 const dailyLimitPaymentHold = "daily payment limit exceeded, awaiting review"
 
+func IsDailyLimitPaymentHeld(o *dbent.PaymentOrder) bool {
+	return o != nil && o.Status == OrderStatusPaid && psStringValue(o.FailedReason) == dailyLimitPaymentHold
+}
+
 func (s *PaymentService) paymentDailyLimit(ctx context.Context) (float64, error) {
 	if s.configService == nil || s.configService.settingRepo == nil {
 		return 0, nil
@@ -226,12 +221,14 @@ func (s *PaymentService) toPaid(ctx context.Context, o *dbent.PaymentOrder, trad
 	}
 	defer func() { _ = tx.Rollback() }()
 	held := false
+	now := time.Now()
 	if limit > 0 && o.PaymentType != payment.TypeWallet {
 		if err := lockOrderLimits(ctx, tx, o.UserID); err != nil {
 			return err
 		}
+		now = time.Now()
 		amount := dailyOrderAmount(o.OrderType, o.Amount, paid)
-		if err := s.checkDailyLimit(ctx, tx, o.UserID, o.ID, amount, limit); err != nil {
+		if err := s.checkDailyLimit(ctx, tx, o.UserID, o.ID, amount, limit, now); err != nil {
 			if infraerrors.Reason(err) != "DAILY_LIMIT_EXCEEDED" {
 				return err
 			}
@@ -240,7 +237,6 @@ func (s *PaymentService) toPaid(ctx context.Context, o *dbent.PaymentOrder, trad
 	}
 	// Preserve a verified payment even when a late callback exceeds today's
 	// limit. The order can be reviewed and retried after capacity is available.
-	now := time.Now()
 	update := tx.PaymentOrder.Update().Where(
 		paymentorder.IDEQ(o.ID),
 		paymentorder.Or(
@@ -295,7 +291,7 @@ func (s *PaymentService) alreadyProcessed(ctx context.Context, o *dbent.PaymentO
 	if err != nil {
 		return fmt.Errorf("reload order after payment confirmation: %w", err)
 	}
-	if cur.Status == OrderStatusPaid && psStringValue(cur.FailedReason) == dailyLimitPaymentHold {
+	if IsDailyLimitPaymentHeld(cur) {
 		return nil
 	}
 	switch cur.Status {
@@ -389,7 +385,8 @@ func (s *PaymentService) acquirePaymentFulfillmentLease(ctx context.Context, o *
 		Where(
 			paymentorder.IDEQ(o.ID),
 			paymentorder.Or(
-				paymentorder.StatusEQ(OrderStatusPaid),
+				paymentorder.And(paymentorder.StatusEQ(OrderStatusPaid),
+					paymentorder.Or(paymentorder.FailedReasonIsNil(), paymentorder.FailedReasonNEQ(dailyLimitPaymentHold))),
 				paymentorder.And(paymentorder.StatusEQ(OrderStatusFailed), paymentorder.PaidAtNotNil()),
 				paymentorder.And(
 					paymentorder.StatusEQ(OrderStatusRecharging),
@@ -1161,7 +1158,7 @@ func (s *PaymentService) RetryFulfillment(ctx context.Context, oid int64) error 
 	if !isSupportedPaymentOrderType(o.OrderType) {
 		return infraerrors.BadRequest("INVALID_ORDER_TYPE", "unsupported order type")
 	}
-	if o.Status == OrderStatusPaid && psStringValue(o.FailedReason) == dailyLimitPaymentHold {
+	if IsDailyLimitPaymentHeld(o) {
 		limit, err := s.paymentDailyLimit(ctx)
 		if err != nil {
 			return err
@@ -1174,11 +1171,14 @@ func (s *PaymentService) RetryFulfillment(ctx context.Context, oid int64) error 
 		if err := lockOrderLimits(ctx, tx, o.UserID); err != nil {
 			return err
 		}
+		now := time.Now()
 		amount := dailyOrderAmount(o.OrderType, o.Amount, o.PayAmount)
-		if err := s.checkDailyLimit(ctx, tx, o.UserID, o.ID, amount, limit); err != nil {
+		if err := s.checkDailyLimit(ctx, tx, o.UserID, o.ID, amount, limit, now); err != nil {
 			return err
 		}
-		released, err := tx.PaymentOrder.Update().Where(paymentorder.IDEQ(o.ID), paymentorder.StatusEQ(OrderStatusPaid), paymentorder.FailedReasonEQ(dailyLimitPaymentHold)).ClearFailedReason().Save(ctx)
+		released, err := tx.PaymentOrder.Update().
+			Where(paymentorder.IDEQ(o.ID), paymentorder.StatusEQ(OrderStatusPaid), paymentorder.FailedReasonEQ(dailyLimitPaymentHold)).
+			SetDailyLimitReleasedAt(now).ClearFailedReason().Save(ctx)
 		if err != nil {
 			return err
 		}

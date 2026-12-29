@@ -60,7 +60,10 @@ func (r *usageBillingRepository) Apply(ctx context.Context, cmd *service.UsageBi
 	}
 
 	result := &service.UsageBillingApplyResult{Applied: true}
-	if err := r.applyUsageBillingEffects(ctx, tx, cmd, result); err != nil {
+	// Funding selection changes the effective costs. A rolled-back attempt must
+	// leave the caller's subscription candidate available to the next retry.
+	settled := *cmd
+	if err := r.applyUsageBillingEffects(ctx, tx, &settled, result); err != nil {
 		return nil, err
 	}
 
@@ -71,6 +74,9 @@ func (r *usageBillingRepository) Apply(ctx context.Context, cmd *service.UsageBi
 		`, result.BillingType, result.SubscriptionID, cmd.RequestID, cmd.APIKeyID); err != nil {
 			return nil, err
 		}
+	}
+	if err := recordSettledShortfalls(ctx, tx, settled.UserID, []*service.UsageBillingCommand{&settled}, nil); err != nil {
+		return nil, err
 	}
 	if err := tx.Commit(); err != nil {
 		return nil, err
@@ -219,12 +225,6 @@ func (r *usageBillingRepository) applyUsageBillingEffects(ctx context.Context, t
 				return err
 			}
 			result.NewBalance = &newBalance
-			if cmd.QuotaPlatform != "" {
-				if err := chargeHybridPlatformQuota(ctx, tx, cmd.UserID, cmd.QuotaPlatform, cmd.BalanceCost); err != nil {
-					return err
-				}
-				result.PlatformQuotaSettled = true
-			}
 		} else {
 			newBalance, sufficient, err := deductUsageBillingBalance(ctx, tx, cmd.UserID, cmd.BalanceCost)
 			if err != nil {
@@ -232,6 +232,12 @@ func (r *usageBillingRepository) applyUsageBillingEffects(ctx context.Context, t
 			}
 			result.NewBalance = &newBalance
 			result.BalanceOverdrafted = !sufficient
+		}
+		if cmd.QuotaPlatform != "" {
+			if err := chargeUsageBillingPlatformQuota(ctx, tx, cmd.UserID, cmd.QuotaPlatform, cmd.BalanceCost); err != nil {
+				return err
+			}
+			result.PlatformQuotaSettled = true
 		}
 	}
 
@@ -459,6 +465,10 @@ func setHybridFundingCost(cmd *service.UsageBillingCommand, subscription bool) {
 		cmd.BalanceCost, cmd.SubscriptionCost = 0, amount
 	}
 	if cmd.HybridSplitPricing {
+		cmd.RateMultiplier = cmd.HybridBalanceRateMultiplier
+		if subscription {
+			cmd.RateMultiplier = cmd.HybridSubscriptionRateMultiplier
+		}
 		cmd.APIKeyQuotaCost = 0
 		cmd.APIKeyRateLimitCost = 0
 		if cmd.HybridAPIKeyQuota {
@@ -481,6 +491,7 @@ func incrementUsageBillingSubscription(ctx context.Context, tx *sql.Tx, subscrip
 		FROM groups g
 		WHERE us.id = $2
 			AND us.deleted_at IS NULL
+			AND us.status = 'active' AND us.starts_at <= NOW() AND us.expires_at > NOW()
 			AND g.id = CASE WHEN $3 = 0 THEN us.group_id ELSE $3 END
 			AND ($3 = 0 OR us.group_id = $3 OR us.group_ids @> jsonb_build_array($3))
 			AND COALESCE((us.group_expires_at ->> ($3::bigint)::text)::timestamptz, 'infinity'::timestamptz) > NOW()
@@ -500,16 +511,30 @@ func incrementUsageBillingSubscription(ctx context.Context, tx *sql.Tx, subscrip
 	if affected > 0 {
 		return nil
 	}
+	var status string
+	var invalidTime bool
 	var planID sql.NullInt64
 	var exhaustedWindow int
 	if err := tx.QueryRowContext(ctx, `
-		SELECT plan_id, CASE
+		SELECT status, (starts_at > NOW() OR expires_at <= NOW()), plan_id, CASE
 		  WHEN daily_limit_usd IS NOT NULL AND daily_usage_usd + $2 > daily_limit_usd THEN 1
 		  WHEN weekly_limit_usd IS NOT NULL AND weekly_usage_usd + $2 > weekly_limit_usd THEN 2
 		  WHEN monthly_limit_usd IS NOT NULL AND monthly_usage_usd + $2 > monthly_limit_usd THEN 3
 		  ELSE 0 END
 		FROM user_subscriptions WHERE id = $1 AND deleted_at IS NULL
-	`, subscriptionID, costUSD).Scan(&planID, &exhaustedWindow); err == nil && planID.Valid {
+	`, subscriptionID, costUSD).Scan(&status, &invalidTime, &planID, &exhaustedWindow); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return service.ErrSubscriptionNotFound
+		}
+		return err
+	}
+	if status == service.SubscriptionStatusSuspended {
+		return service.ErrSubscriptionSuspended
+	}
+	if invalidTime || status == service.SubscriptionStatusExpired {
+		return service.ErrSubscriptionExpired
+	}
+	if planID.Valid {
 		switch exhaustedWindow {
 		case 1:
 			return service.ErrDailyLimitExceeded

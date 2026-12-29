@@ -4,7 +4,9 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"maps"
 	"math"
+	"slices"
 	"sort"
 	"strings"
 
@@ -38,7 +40,7 @@ type usageBillingRequestKey struct {
 //   - 逐条命令的扣费后余额、是否透支、Key 额度是否在该条耗尽、账号额度状态，
 //     由合并语句返回的累加后值按命令顺序推算。
 //
-// 行锁按 user_subscriptions → users → api_keys → accounts 的顺序获取，表内按主键升序，
+// 行锁按 user_subscriptions → users → user_platform_quotas → api_keys → accounts 的顺序获取，表内按主键升序，
 // 与 Apply 的加锁顺序一致。
 //
 // 命令校验失败（混合用户、重复请求键、缺 request_id、非有限金额）时直接返回 error。
@@ -83,6 +85,9 @@ func (r *usageBillingRepository) ApplyBatch(ctx context.Context, cmds []*service
 	if err := applyUsageBillingBatchBalance(ctx, tx, userID, cmds, applied, outcomes); err != nil {
 		return nil, err
 	}
+	if err := applyUsageBillingBatchPlatformQuotas(ctx, tx, userID, cmds, applied, outcomes); err != nil {
+		return nil, err
+	}
 	if err := applyUsageBillingBatchAPIKeys(ctx, tx, cmds, applied, outcomes); err != nil {
 		return nil, err
 	}
@@ -90,11 +95,73 @@ func (r *usageBillingRepository) ApplyBatch(ctx context.Context, cmds []*service
 		return nil, err
 	}
 
+	if err := recordSettledShortfalls(ctx, tx, userID, cmds, applied); err != nil {
+		return nil, err
+	}
 	if err := tx.Commit(); err != nil {
 		return nil, err
 	}
 	tx = nil
 	return outcomes, nil
+}
+
+// Record only committed retries. The original quote can have a different
+// fingerprint, and the best-effort log writer can run after the debit.
+func recordSettledShortfalls(ctx context.Context, tx *sql.Tx, userID int64, cmds []*service.UsageBillingCommand, applied []bool) error {
+	var requests []string
+	var keys, subscriptions, types []int64
+	var costs, rates []float64
+	for i, cmd := range cmds {
+		if applied != nil && !applied[i] {
+			continue
+		}
+		cost, billingType, subscription := cmd.BalanceCost, service.BillingTypeBalance, int64(0)
+		if cmd.SubscriptionID != nil && cmd.SubscriptionCost > 0 {
+			cost, billingType, subscription = cmd.SubscriptionCost, service.BillingTypeSubscription, *cmd.SubscriptionID
+		}
+		if !(cost > 0) {
+			continue
+		}
+		requests = append(requests, cmd.RequestID)
+		keys = append(keys, cmd.APIKeyID)
+		costs = append(costs, cost)
+		types = append(types, int64(billingType))
+		subscriptions = append(subscriptions, subscription)
+		rates = append(rates, cmd.RateMultiplier)
+	}
+	if len(requests) == 0 {
+		return nil
+	}
+	result, err := tx.ExecContext(ctx, `
+  UPDATE usage_billing_shortfalls s
+  SET settled_cost = c.cost, settled_billing_type = c.billing_type,
+      settled_subscription_id = NULLIF(c.subscription_id, 0),
+      settled_rate_multiplier = NULLIF(c.rate, 0)
+  FROM unnest($2::text[], $3::bigint[], $4::numeric[], $5::smallint[], $6::bigint[], $7::numeric[])
+       AS c(request_id, api_key_id, cost, billing_type, subscription_id, rate)
+  WHERE s.user_id = $1 AND s.request_id = c.request_id AND s.api_key_id = c.api_key_id
+ `, userID, pq.Array(requests), pq.Array(keys), pq.Array(costs), pq.Array(types), pq.Array(subscriptions), pq.Array(rates))
+	if err != nil {
+		return err
+	}
+	n, err := result.RowsAffected()
+	if err != nil || n == 0 {
+		return err
+	}
+	// Use a fresh snapshot: a log writer holding the receipt lock may have
+	// inserted the zero-cost row while the UPDATE above was waiting.
+	_, err = tx.ExecContext(ctx, `
+  UPDATE usage_logs l
+  SET actual_cost = s.settled_cost, billing_type = s.settled_billing_type,
+      subscription_id = s.settled_subscription_id,
+      rate_multiplier = COALESCE(s.settled_rate_multiplier, l.rate_multiplier)
+  FROM usage_billing_shortfalls s
+  JOIN unnest($2::text[], $3::bigint[]) AS c(request_id, api_key_id)
+    ON s.request_id = c.request_id AND s.api_key_id = c.api_key_id
+  WHERE s.user_id = $1 AND l.user_id = s.user_id AND l.request_id = s.request_id
+    AND l.api_key_id = s.api_key_id AND l.actual_cost = 0
+ `, userID, pq.Array(requests), pq.Array(keys))
+	return err
 }
 
 // validateUsageBillingBatch 规范化命令并校验：非空、request_id 非空、同一用户、(request_id, api_key_id) 互不相同。
@@ -408,6 +475,32 @@ func applyUsageBillingBatchBalance(ctx context.Context, tx *sql.Tx, userID int64
 		balance := running.InexactFloat64()
 		outcomes[i].Result.NewBalance = &balance
 		outcomes[i].Result.BalanceOverdrafted = !sufficient
+	}
+	return nil
+}
+
+func applyUsageBillingBatchPlatformQuotas(ctx context.Context, tx *sql.Tx, userID int64, cmds []*service.UsageBillingCommand, applied []bool, outcomes []service.UsageBillingBatchOutcome) error {
+	groups := make(map[string]*usageBillingAmountGroup)
+	for i, cmd := range cmds {
+		if !applied[i] || cmd.BalanceCost <= 0 || cmd.QuotaPlatform == "" {
+			continue
+		}
+		group := groups[cmd.QuotaPlatform]
+		if group == nil {
+			group = &usageBillingAmountGroup{}
+			groups[cmd.QuotaPlatform] = group
+		}
+		group.sum = group.sum.Add(usageBillingAmount(cmd.BalanceCost))
+		group.indexes = append(group.indexes, i)
+	}
+	for _, platform := range slices.Sorted(maps.Keys(groups)) {
+		group := groups[platform]
+		if err := chargeUsageBillingPlatformQuota(ctx, tx, userID, platform, group.sum.InexactFloat64()); err != nil {
+			return err
+		}
+		for _, i := range group.indexes {
+			outcomes[i].Result.PlatformQuotaSettled = true
+		}
 	}
 	return nil
 }

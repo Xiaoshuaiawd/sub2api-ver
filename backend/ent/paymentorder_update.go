@@ -770,6 +770,26 @@ func (_u *PaymentOrderUpdate) ClearPaidAt() *PaymentOrderUpdate {
 	return _u
 }
 
+// SetDailyLimitReleasedAt sets the "daily_limit_released_at" field.
+func (_u *PaymentOrderUpdate) SetDailyLimitReleasedAt(v time.Time) *PaymentOrderUpdate {
+	_u.mutation.SetDailyLimitReleasedAt(v)
+	return _u
+}
+
+// SetNillableDailyLimitReleasedAt sets the "daily_limit_released_at" field if the given value is not nil.
+func (_u *PaymentOrderUpdate) SetNillableDailyLimitReleasedAt(v *time.Time) *PaymentOrderUpdate {
+	if v != nil {
+		_u.SetDailyLimitReleasedAt(*v)
+	}
+	return _u
+}
+
+// ClearDailyLimitReleasedAt clears the value of the "daily_limit_released_at" field.
+func (_u *PaymentOrderUpdate) ClearDailyLimitReleasedAt() *PaymentOrderUpdate {
+	_u.mutation.ClearDailyLimitReleasedAt()
+	return _u
+}
+
 // SetCompletedAt sets the "completed_at" field.
 func (_u *PaymentOrderUpdate) SetCompletedAt(v time.Time) *PaymentOrderUpdate {
 	_u.mutation.SetCompletedAt(v)
@@ -1240,6 +1260,12 @@ func (_u *PaymentOrderUpdate) sqlSave(ctx context.Context) (_node int, err error
 	}
 	if _u.mutation.PaidAtCleared() {
 		_spec.ClearField(paymentorder.FieldPaidAt, field.TypeTime)
+	}
+	if value, ok := _u.mutation.DailyLimitReleasedAt(); ok {
+		_spec.SetField(paymentorder.FieldDailyLimitReleasedAt, field.TypeTime, value)
+	}
+	if _u.mutation.DailyLimitReleasedAtCleared() {
+		_spec.ClearField(paymentorder.FieldDailyLimitReleasedAt, field.TypeTime)
 	}
 	if value, ok := _u.mutation.CompletedAt(); ok {
 		_spec.SetField(paymentorder.FieldCompletedAt, field.TypeTime, value)
@@ -2063,6 +2089,26 @@ func (_u *PaymentOrderUpdateOne) ClearPaidAt() *PaymentOrderUpdateOne {
 	return _u
 }
 
+// SetDailyLimitReleasedAt sets the "daily_limit_released_at" field.
+func (_u *PaymentOrderUpdateOne) SetDailyLimitReleasedAt(v time.Time) *PaymentOrderUpdateOne {
+	_u.mutation.SetDailyLimitReleasedAt(v)
+	return _u
+}
+
+// SetNillableDailyLimitReleasedAt sets the "daily_limit_released_at" field if the given value is not nil.
+func (_u *PaymentOrderUpdateOne) SetNillableDailyLimitReleasedAt(v *time.Time) *PaymentOrderUpdateOne {
+	if v != nil {
+		_u.SetDailyLimitReleasedAt(*v)
+	}
+	return _u
+}
+
+// ClearDailyLimitReleasedAt clears the value of the "daily_limit_released_at" field.
+func (_u *PaymentOrderUpdateOne) ClearDailyLimitReleasedAt() *PaymentOrderUpdateOne {
+	_u.mutation.ClearDailyLimitReleasedAt()
+	return _u
+}
+
 // SetCompletedAt sets the "completed_at" field.
 func (_u *PaymentOrderUpdateOne) SetCompletedAt(v time.Time) *PaymentOrderUpdateOne {
 	_u.mutation.SetCompletedAt(v)
@@ -2563,6 +2609,12 @@ func (_u *PaymentOrderUpdateOne) sqlSave(ctx context.Context) (_node *PaymentOrd
 	}
 	if _u.mutation.PaidAtCleared() {
 		_spec.ClearField(paymentorder.FieldPaidAt, field.TypeTime)
+	}
+	if value, ok := _u.mutation.DailyLimitReleasedAt(); ok {
+		_spec.SetField(paymentorder.FieldDailyLimitReleasedAt, field.TypeTime, value)
+	}
+	if _u.mutation.DailyLimitReleasedAtCleared() {
+		_spec.ClearField(paymentorder.FieldDailyLimitReleasedAt, field.TypeTime)
 	}
 	if value, ok := _u.mutation.CompletedAt(); ok {
 		_spec.SetField(paymentorder.FieldCompletedAt, field.TypeTime, value)

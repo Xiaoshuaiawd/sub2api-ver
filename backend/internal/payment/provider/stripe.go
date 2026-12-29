@@ -222,7 +222,7 @@ func (s *Stripe) Refund(ctx context.Context, req payment.RefundRequest) (*paymen
 
 	amountInMinorUnit, err := payment.AmountToMinorUnit(req.Amount, s.currency())
 	if err != nil {
-		return nil, fmt.Errorf("stripe refund: %w", err)
+		return nil, fmt.Errorf("%w: stripe refund: %w", payment.ErrRefundRejected, err)
 	}
 
 	params := &stripe.RefundCreateParams{
@@ -238,10 +238,10 @@ func (s *Stripe) Refund(ctx context.Context, req payment.RefundRequest) (*paymen
 		return nil, fmt.Errorf("stripe refund: %w", err)
 	}
 
-	refundStatus := payment.ProviderStatusPending
-	if r.Status == stripe.RefundStatusSucceeded {
-		refundStatus = payment.ProviderStatusSuccess
+	if r == nil || r.ID == "" {
+		return nil, fmt.Errorf("stripe refund: missing refund id")
 	}
+	refundStatus := stripeRefundProviderStatus(r.Status)
 
 	return &payment.RefundResponse{
 		RefundID: r.ID,
@@ -249,36 +249,21 @@ func (s *Stripe) Refund(ctx context.Context, req payment.RefundRequest) (*paymen
 	}, nil
 }
 
-// QueryRefund retrieves a Stripe refund by refund ID when available, otherwise
-// falls back to the latest refund for the PaymentIntent.
+// A PaymentIntent may have multiple refunds. Without a refund ID the latest
+// one cannot establish the outcome of this particular request.
 func (s *Stripe) QueryRefund(ctx context.Context, req payment.RefundQueryRequest) (*payment.RefundResponse, error) {
-	s.ensureInit()
-
-	var r *stripe.Refund
-	var err error
-	if refundID := strings.TrimSpace(req.RefundID); refundID != "" {
-		r, err = s.sc.V1Refunds.Retrieve(ctx, refundID, nil)
-		if err != nil {
-			return nil, fmt.Errorf("stripe query refund: %w", err)
-		}
-	} else {
-		tradeNo := strings.TrimSpace(req.TradeNo)
-		if tradeNo == "" {
-			return nil, fmt.Errorf("stripe query refund: missing payment intent id")
-		}
-		params := &stripe.RefundListParams{PaymentIntent: stripe.String(tradeNo)}
-		params.Limit = stripe.Int64(1)
-		list := s.sc.V1Refunds.List(ctx, params)
-		if list.Err() != nil {
-			return nil, fmt.Errorf("stripe query refund: %w", list.Err())
-		}
-		refunds := list.Data()
-		if len(refunds) == 0 {
-			return nil, fmt.Errorf("stripe query refund: no refund found")
-		}
-		r = refunds[0]
+	refundID := strings.TrimSpace(req.RefundID)
+	if refundID == "" {
+		return nil, fmt.Errorf("stripe query refund: missing refund id, please verify manually")
 	}
-
+	s.ensureInit()
+	r, err := s.sc.V1Refunds.Retrieve(ctx, refundID, nil)
+	if err != nil {
+		return nil, fmt.Errorf("stripe query refund: %w", err)
+	}
+	if r == nil || r.ID != refundID || (r.PaymentIntent != nil && r.PaymentIntent.ID != req.TradeNo) {
+		return nil, fmt.Errorf("stripe query refund: refund identity mismatch")
+	}
 	return &payment.RefundResponse{RefundID: r.ID, Status: stripeRefundProviderStatus(r.Status)}, nil
 }
 

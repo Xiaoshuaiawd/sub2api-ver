@@ -14,6 +14,7 @@ import type { OrderStatus } from '@/types/payment'
 
 const props = defineProps<{
   status: OrderStatus
+  dailyLimitHeld?: boolean
 }>()
 
 const { t } = useI18n()
@@ -35,11 +36,13 @@ const statusMap: Record<OrderStatus, { key: string; class: string }> = {
 }
 
 const statusLabel = computed(() => {
+  if (props.dailyLimitHeld) return t('payment.status.dailyLimitHeld')
   const entry = statusMap[props.status]
   return entry ? t(entry.key) : props.status
 })
 
 const statusClass = computed(() => {
+  if (props.dailyLimitHeld) return statusMap.PENDING.class
   const entry = statusMap[props.status]
   return entry?.class ?? 'bg-gray-100 text-gray-800 dark:bg-gray-900/30 dark:text-gray-400'
 })

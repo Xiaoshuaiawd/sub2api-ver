@@ -149,6 +149,9 @@ func (PaymentOrder) Fields() []ent.Field {
 			Optional().
 			Nillable().
 			SchemaType(map[string]string{dialect.Postgres: "timestamptz"}),
+		// A held payment consumes the daily limit on its release date.
+		field.Time("daily_limit_released_at").Optional().Nillable().
+			SchemaType(map[string]string{dialect.Postgres: "timestamptz"}),
 		field.Time("completed_at").
 			Optional().
 			Nillable().

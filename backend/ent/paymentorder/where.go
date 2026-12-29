@@ -240,6 +240,11 @@ func PaidAt(v time.Time) predicate.PaymentOrder {
 	return predicate.PaymentOrder(sql.FieldEQ(FieldPaidAt, v))
 }
 
+// DailyLimitReleasedAt applies equality check predicate on the "daily_limit_released_at" field. It's identical to DailyLimitReleasedAtEQ.
+func DailyLimitReleasedAt(v time.Time) predicate.PaymentOrder {
+	return predicate.PaymentOrder(sql.FieldEQ(FieldDailyLimitReleasedAt, v))
+}
+
 // CompletedAt applies equality check predicate on the "completed_at" field. It's identical to CompletedAtEQ.
 func CompletedAt(v time.Time) predicate.PaymentOrder {
 	return predicate.PaymentOrder(sql.FieldEQ(FieldCompletedAt, v))
@@ -2328,6 +2333,56 @@ func PaidAtIsNil() predicate.PaymentOrder {
 // PaidAtNotNil applies the NotNil predicate on the "paid_at" field.
 func PaidAtNotNil() predicate.PaymentOrder {
 	return predicate.PaymentOrder(sql.FieldNotNull(FieldPaidAt))
+}
+
+// DailyLimitReleasedAtEQ applies the EQ predicate on the "daily_limit_released_at" field.
+func DailyLimitReleasedAtEQ(v time.Time) predicate.PaymentOrder {
+	return predicate.PaymentOrder(sql.FieldEQ(FieldDailyLimitReleasedAt, v))
+}
+
+// DailyLimitReleasedAtNEQ applies the NEQ predicate on the "daily_limit_released_at" field.
+func DailyLimitReleasedAtNEQ(v time.Time) predicate.PaymentOrder {
+	return predicate.PaymentOrder(sql.FieldNEQ(FieldDailyLimitReleasedAt, v))
+}
+
+// DailyLimitReleasedAtIn applies the In predicate on the "daily_limit_released_at" field.
+func DailyLimitReleasedAtIn(vs ...time.Time) predicate.PaymentOrder {
+	return predicate.PaymentOrder(sql.FieldIn(FieldDailyLimitReleasedAt, vs...))
+}
+
+// DailyLimitReleasedAtNotIn applies the NotIn predicate on the "daily_limit_released_at" field.
+func DailyLimitReleasedAtNotIn(vs ...time.Time) predicate.PaymentOrder {
+	return predicate.PaymentOrder(sql.FieldNotIn(FieldDailyLimitReleasedAt, vs...))
+}
+
+// DailyLimitReleasedAtGT applies the GT predicate on the "daily_limit_released_at" field.
+func DailyLimitReleasedAtGT(v time.Time) predicate.PaymentOrder {
+	return predicate.PaymentOrder(sql.FieldGT(FieldDailyLimitReleasedAt, v))
+}
+
+// DailyLimitReleasedAtGTE applies the GTE predicate on the "daily_limit_released_at" field.
+func DailyLimitReleasedAtGTE(v time.Time) predicate.PaymentOrder {
+	return predicate.PaymentOrder(sql.FieldGTE(FieldDailyLimitReleasedAt, v))
+}
+
+// DailyLimitReleasedAtLT applies the LT predicate on the "daily_limit_released_at" field.
+func DailyLimitReleasedAtLT(v time.Time) predicate.PaymentOrder {
+	return predicate.PaymentOrder(sql.FieldLT(FieldDailyLimitReleasedAt, v))
+}
+
+// DailyLimitReleasedAtLTE applies the LTE predicate on the "daily_limit_released_at" field.
+func DailyLimitReleasedAtLTE(v time.Time) predicate.PaymentOrder {
+	return predicate.PaymentOrder(sql.FieldLTE(FieldDailyLimitReleasedAt, v))
+}
+
+// DailyLimitReleasedAtIsNil applies the IsNil predicate on the "daily_limit_released_at" field.
+func DailyLimitReleasedAtIsNil() predicate.PaymentOrder {
+	return predicate.PaymentOrder(sql.FieldIsNull(FieldDailyLimitReleasedAt))
+}
+
+// DailyLimitReleasedAtNotNil applies the NotNil predicate on the "daily_limit_released_at" field.
+func DailyLimitReleasedAtNotNil() predicate.PaymentOrder {
+	return predicate.PaymentOrder(sql.FieldNotNull(FieldDailyLimitReleasedAt))
 }
 
 // CompletedAtEQ applies the EQ predicate on the "completed_at" field.

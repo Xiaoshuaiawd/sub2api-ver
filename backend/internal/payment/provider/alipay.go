@@ -345,7 +345,7 @@ func (a *Alipay) VerifyNotification(ctx context.Context, rawBody string, _ map[s
 func (a *Alipay) Refund(ctx context.Context, req payment.RefundRequest) (*payment.RefundResponse, error) {
 	client, err := a.getClient()
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("%w: %w", payment.ErrRefundRejected, err)
 	}
 
 	outRequestNo := fmt.Sprintf("%s%s%s", req.OrderID, alipayRefundRequestSep, alipayRefundRequestNoSuffix(req.Amount))
@@ -356,12 +356,15 @@ func (a *Alipay) Refund(ctx context.Context, req payment.RefundRequest) (*paymen
 		OutRequestNo: outRequestNo,
 	})
 	if err != nil {
-		return nil, fmt.Errorf("alipay TradeRefund: %w", err)
+		return &payment.RefundResponse{RefundID: outRequestNo, Status: payment.ProviderStatusPending}, fmt.Errorf("alipay TradeRefund: %w", err)
 	}
 	if result == nil {
-		return nil, fmt.Errorf("alipay TradeRefund: empty response")
+		return &payment.RefundResponse{RefundID: outRequestNo, Status: payment.ProviderStatusPending}, fmt.Errorf("alipay TradeRefund: empty response")
 	}
 
+	if result.Code != "" && result.IsFailure() {
+		return &payment.RefundResponse{RefundID: outRequestNo, Status: payment.ProviderStatusPending}, fmt.Errorf("alipay TradeRefund: %w", result.Error)
+	}
 	refundStatus := payment.ProviderStatusPending
 	if result.FundChange == alipayFundChangeYes {
 		refundStatus = payment.ProviderStatusSuccess

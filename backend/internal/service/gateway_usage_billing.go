@@ -387,6 +387,7 @@ func buildUsageBillingCommand(requestID string, usageLog *UsageLog, p *postUsage
 		cmd.SubscriptionGroupID = *p.APIKey.GroupID
 	}
 	if usageLog != nil {
+		cmd.RateMultiplier = usageLog.RateMultiplier
 		cmd.Model = usageLog.Model
 		cmd.BillingType = usageLog.BillingType
 		cmd.InputTokens = usageLog.InputTokens
@@ -414,10 +415,11 @@ func buildUsageBillingCommand(requestID string, usageLog *UsageLog, p *postUsage
 	}
 	if p.APIKey.Group != nil && p.APIKey.Group.AllowsBalanceFallback() {
 		cmd.HybridGroupID = p.APIKey.Group.ID
-		cmd.QuotaPlatform = p.Platform
 		cmd.HybridCostUSD = p.Cost.ActualCost
 		if p.HybridSplitPricing {
 			cmd.HybridSplitPricing = true
+			cmd.HybridSubscriptionRateMultiplier = p.HybridSubscriptionRateMultiplier
+			cmd.HybridBalanceRateMultiplier = p.HybridBalanceRateMultiplier
 			cmd.HybridSubscriptionCostUSD = p.HybridSubscriptionActualCost
 			cmd.HybridBalanceCostUSD = p.HybridBalanceActualCost
 			cmd.HybridAPIKeyQuota = p.APIKey.Quota > 0 && p.APIKeyService != nil
@@ -436,6 +438,9 @@ func buildUsageBillingCommand(requestID string, usageLog *UsageLog, p *postUsage
 		cmd.BalanceCost = p.Cost.ActualCost
 	}
 
+	if cmd.BalanceCost > 0 || cmd.HybridGroupID > 0 {
+		cmd.QuotaPlatform = p.Platform
+	}
 	if p.shouldDeductAPIKeyQuota() {
 		cmd.APIKeyQuotaCost = p.Cost.ActualCost
 	}
@@ -484,7 +489,7 @@ func applyUsageBilling(ctx context.Context, requestID string, usageLog *UsageLog
 	if err != nil {
 		if errors.Is(err, ErrInsufficientBalance) || errors.Is(err, ErrDailyLimitExceeded) ||
 			errors.Is(err, ErrWeeklyLimitExceeded) || errors.Is(err, ErrMonthlyLimitExceeded) ||
-			errors.Is(err, ErrSubscriptionNotFound) || errors.Is(err, ErrSubscriptionSuspended) ||
+			errors.Is(err, ErrSubscriptionNotFound) || errors.Is(err, ErrSubscriptionExpired) || errors.Is(err, ErrSubscriptionSuspended) ||
 			errors.Is(err, ErrUserPlatformDailyQuotaExhausted) || errors.Is(err, ErrUserPlatformWeeklyQuotaExhausted) ||
 			errors.Is(err, ErrUserPlatformMonthlyQuotaExhausted) || (cmd.BalanceFallbackError != nil && errors.Is(err, cmd.BalanceFallbackError)) {
 			if recorder, ok := repo.(UsageBillingUnsettledRecorder); ok {
@@ -607,15 +612,18 @@ func finalizePostUsageBilling(ctx context.Context, p *postUsageBillingParams, de
 
 	deps.deferredService.ScheduleLastUsedUpdate(p.Account.ID)
 
-	// Redis is updated before returning so subsequent preflight checks observe the
-	// charge. Without the batch flusher, persist inline with the usage task (in a
-	// worker or its synchronous overflow caller), without spawning detached work.
-	// Synchronous overflow remains backpressure, not a global DB concurrency cap.
 	if !p.IsSubscriptionBill && p.Platform != "" && p.Cost.ActualCost > 0 && p.User != nil && deps.userPlatformQuotaRepo != nil && deps.billingCacheService != nil {
-		if deps.billingCacheService.HasUserPlatformQuotaLimit(ctx, p.User.ID, p.Platform) {
-			deps.billingCacheService.IncrementUserPlatformQuotaUsage(p.User.ID, p.Platform, p.Cost.ActualCost)
-			if (result == nil || !result.PlatformQuotaSettled) && (deps.cfg == nil || !deps.cfg.Database.UserPlatformQuotaFlusherEnabled) {
-				persistPostUsagePlatformQuota(ctx, deps.userPlatformQuotaRepo, p.User.ID, p.Platform, p.Cost.ActualCost)
+		cache := deps.billingCacheService
+		if cache.HasUserPlatformQuotaLimit(ctx, p.User.ID, p.Platform) {
+			if result != nil && result.PlatformQuotaSettled {
+				// A cache miss can reload the committed value before post-billing runs.
+				// Invalidate the snapshot so it cannot count the same charge twice.
+				cache.invalidateUserPlatformQuotaUsage(ctx, p.User.ID, p.Platform)
+			} else {
+				cache.IncrementUserPlatformQuotaUsage(p.User.ID, p.Platform, p.Cost.ActualCost)
+				if deps.cfg == nil || !deps.cfg.Database.UserPlatformQuotaFlusherEnabled {
+					persistPostUsagePlatformQuota(ctx, deps.userPlatformQuotaRepo, p.User.ID, p.Platform, p.Cost.ActualCost)
+				}
 			}
 		}
 	}

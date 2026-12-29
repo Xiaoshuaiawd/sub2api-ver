@@ -145,7 +145,7 @@ async function pollStatus() {
     if (!pollTimer) return
     if (order.status === 'COMPLETED' || order.status === 'PAID') {
       cleanup()
-      router.push({ path: '/payment/result', query: { order_id: String(orderId.value), status: 'success' } })
+      router.push({ path: '/payment/result', query: { order_id: String(orderId.value), status: order.daily_limit_held ? 'paid' : 'success' } })
     } else if (order.status === 'EXPIRED' || order.status === 'CANCELLED' || order.status === 'FAILED') {
       cleanup()
       expired.value = true

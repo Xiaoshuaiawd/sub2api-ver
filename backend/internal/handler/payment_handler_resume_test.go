@@ -75,6 +75,17 @@ func TestApplyWeChatPaymentResumeClaimsRejectsPaymentTypeMismatch(t *testing.T) 
 	}
 }
 
+func TestPaymentOrderHoldIsPublicWithoutFailureDetails(t *testing.T) {
+	reason := "daily payment limit exceeded, awaiting review"
+	order := &dbent.PaymentOrder{Status: service.OrderStatusPaid, FailedReason: &reason}
+	require.True(t, buildPublicOrderVerifyResult(order).DailyLimitHeld)
+	require.True(t, buildPublicOrderVerifyResult(order).Paid)
+	require.True(t, buildPublicOrderResult(order).DailyLimitHeld)
+	require.True(t, sanitizePaymentOrderForResponse(order).DailyLimitHeld)
+	order.Status = service.OrderStatusCompleted
+	require.False(t, buildPublicOrderResult(order).DailyLimitHeld)
+}
+
 func TestPublicOrderVerifyKeepsPaidDuringFulfillment(t *testing.T) {
 	paidAt := time.Now().UTC()
 	for _, status := range []string{service.OrderStatusPaid, service.OrderStatusRecharging, service.OrderStatusCompleted} {

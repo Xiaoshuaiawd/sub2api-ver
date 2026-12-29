@@ -73,6 +73,26 @@ describe('PaymentStatusPanel', () => {
     vi.useRealTimers()
   })
 
+  it('stops payment actions and reports a hold without emitting success', async () => {
+    pollOrderStatus.mockResolvedValue({ ...orderFactory('PAID'), daily_limit_held: true })
+    const wrapper = mount(PaymentStatusPanel, {
+      props: {
+        orderId: 42,
+        qrCode: 'https://pay.example.com/qr/42',
+        expiresAt: '2099-01-01T12:30:00Z',
+        paymentType: 'alipay',
+        orderType: 'balance',
+      },
+      global: { stubs: { Icon: true } },
+    })
+    await vi.advanceTimersByTimeAsync(3000)
+    expect(wrapper.text()).toContain('payment.status.dailyLimitHeld')
+    expect(wrapper.text()).not.toContain('payment.qr.cancelOrder')
+    expect(wrapper.emitted('settled')).toEqual([['held']])
+    expect(wrapper.emitted('success')).toBeUndefined()
+    wrapper.unmount()
+  })
+
   it('treats RECHARGING as a successful terminal state', async () => {
     pollOrderStatus.mockResolvedValue(orderFactory('RECHARGING'))
 

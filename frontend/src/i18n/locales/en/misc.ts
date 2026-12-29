@@ -321,6 +321,7 @@ export default {
     status: {
       pending: 'Pending',
       paid: 'Paid',
+      dailyLimitHeld: 'Paid, awaiting credit',
       recharging: 'Recharging',
       completed: 'Completed',
       expired: 'Expired',
@@ -386,6 +387,7 @@ export default {
       subscriptionSuccess: 'Subscription Successful',
       processing: 'Payment Processing',
       processingHint: 'Payment confirmation is still pending. This page will refresh automatically.',
+      dailyLimitHeldHint: 'The daily limit has been reached. An administrator will review your order. Please do not pay again.',
       failed: 'Payment Failed',
       backToRecharge: 'Back to Recharge',
       viewOrders: 'View Orders',
@@ -560,6 +562,7 @@ export default {
       orderCancelled: 'Order Cancelled',
       retry: 'Retry',
       retrySuccess: 'Retry successful',
+      dailyLimitHeldHint: 'Payment received. Retrying checks today’s remaining limit before fulfillment.',
       approveRefund: 'Approve Refund',
       retryRefund: 'Retry Refund',
       refundRequestInfo: 'Refund Request Info',
