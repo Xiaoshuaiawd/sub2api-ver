@@ -4,7 +4,9 @@ providers:
     orgId: 1
     folder: Sub2API
     type: file
-    disableDeletion: true
+    # Remove retired dashboard files from this provider during upgrades.
+    disableDeletion: false
     editable: false
+    updateIntervalSeconds: 30
     options:
       path: /var/lib/grafana/dashboards

@@ -101,7 +101,7 @@ Counter按实际事件lazy创建；cold start无series和存在但为0不同。�
 
 ## 仍需单独验证/未覆盖
 
-Exporter原生family需在锁定镜像与真实PG18/Redis8实例做输出diff；无数据面板保留N/A。未自动采集pg_stat_statements/SQL正文、全量逐账号Histogram、上游成本账单、严格持久化请求到结算对账。可选日志与trace未部署。9张看板有明确边界，配置通过不等于覆盖完整或容量达标。
+Exporter原生family需在锁定镜像与真实PG18/Redis8实例做输出diff；无数据面板保留N/A。未自动采集pg_stat_statements/SQL正文、全量逐账号Histogram、上游成本账单、严格持久化请求到结算对账。可选日志与trace未部署。看板按业务级、应用级、系统级组织，指标覆盖以实际采集结果为准。
 
 ## 后台/插件/缓存新增catalog
 

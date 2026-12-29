@@ -2,6 +2,8 @@
 
 This directory contains files for deploying Sub2API on Linux servers and Apple-silicon Macs.
 
+For the `feature/sanhu` source build, existing deployment upgrades, and Grafana setup, see [部署手册（中文）](DEPLOY_SANHU_CN.md).
+
 ## Deployment Methods
 
 | Method | Best For | Setup Wizard |
