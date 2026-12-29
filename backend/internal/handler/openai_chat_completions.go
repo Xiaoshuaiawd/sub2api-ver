@@ -320,15 +320,6 @@ func (h *OpenAIGatewayHandler) ChatCompletions(c *gin.Context) {
 		service.SetOpsLatencyMs(c, service.OpsRoutingLatencyMsKey, time.Since(routingStart).Milliseconds())
 		forwardStart := time.Now()
 
-		forwardBody := poolPolicyBody
-		if channelMapping.Mapped {
-			forwardBody = h.gatewayService.ReplaceModelInBody(poolPolicyBody, channelMapping.MappedModel)
-		}
-		// 池请求按选中平台的渠道映射从 poolPolicyBody 派生本次 attempt 的 body：
-		// 公开模型 → 选中平台渠道映射 → 账号 model_mapping（forward 服务内应用）。
-		if isPoolAttempt {
-			forwardBody = openAIModelMappedBody(poolPolicyBody, attemptPolicy.Mapping.Mapped, attemptPolicy.Mapping.MappedModel, h.gatewayService.ReplaceModelInBody)
-		}
 		writerSizeBeforeForward := service.OpenAICompactKeepaliveAdjustedWrittenSize(c)
 		result, err := func() (*service.OpenAIForwardResult, error) {
 			defer func() {
@@ -343,7 +334,13 @@ func (h *OpenAIGatewayHandler) ChatCompletions(c *gin.Context) {
 				forwardCtx = attemptPolicy.AttemptCtx
 			}
 			forwardCtx = compositePoolReasoningEffortContext(forwardCtx, c, apiKey, account, body, false)
-			return h.gatewayService.ForwardAsChatCompletions(forwardCtx, c, account, forwardBody, promptCacheKey, "")
+			modelOverride := ""
+			if isPoolAttempt && attemptPolicy.Mapping.Mapped {
+				modelOverride = attemptPolicy.Mapping.MappedModel
+			} else if !isPoolAttempt && channelMapping.Mapped {
+				modelOverride = channelMapping.MappedModel
+			}
+			return h.gatewayService.ForwardAsChatCompletions(forwardCtx, c, account, poolPolicyBody, promptCacheKey, modelOverride)
 		}()
 		var cyberBlockBodyChat []byte
 		if service.GetOpsCyberPolicy(c) != nil {

@@ -43,6 +43,45 @@ type visibilityGroupRepo struct {
 	groups []Group
 }
 
+type hybridBindingSubRepo struct {
+	UserSubscriptionRepository
+	subscribed map[int64]bool
+	err        error
+}
+
+func (r *hybridBindingSubRepo) GetActiveByUserIDAndGroupID(_ context.Context, _, groupID int64) (*UserSubscription, error) {
+	if r.err != nil {
+		return nil, r.err
+	}
+	if r.subscribed[groupID] {
+		return &UserSubscription{GroupID: groupID}, nil
+	}
+	return nil, ErrSubscriptionNotFound
+}
+
+func TestHybridGroupBindingUsesSubscriptionOrBalanceEntitlement(t *testing.T) {
+	user := &User{ID: 1, AllowedGroups: []int64{20}}
+	svc := &APIKeyService{userSubRepo: &hybridBindingSubRepo{subscribed: map[int64]bool{30: true}}}
+	for _, tt := range []struct {
+		name         string
+		group        Group
+		wantBindable bool
+	}{
+		{"public hybrid without subscription", Group{ID: 10, SubscriptionType: SubscriptionTypeSubscriptionBalance}, true},
+		{"granted exclusive hybrid without subscription", Group{ID: 20, IsExclusive: true, SubscriptionType: SubscriptionTypeSubscriptionBalance}, true},
+		{"exclusive hybrid without grant", Group{ID: 21, IsExclusive: true, SubscriptionType: SubscriptionTypeSubscriptionBalance}, false},
+		{"exclusive hybrid with subscription", Group{ID: 30, IsExclusive: true, SubscriptionType: SubscriptionTypeSubscriptionBalance}, true},
+		{"strict subscription without subscription", Group{ID: 40, SubscriptionType: SubscriptionTypeSubscription}, false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			require.Equal(t, tt.wantBindable, svc.canUserBindGroup(context.Background(), user, &tt.group))
+		})
+	}
+	svc.userSubRepo = &hybridBindingSubRepo{err: errors.New("database unavailable")}
+	require.False(t, svc.canUserBindGroup(context.Background(), user, &Group{ID: 10, SubscriptionType: SubscriptionTypeSubscriptionBalance}),
+		"subscription repository failures must not silently grant wallet access")
+}
+
 func (r *visibilityGroupRepo) ListActive(context.Context) ([]Group, error) { return r.groups, nil }
 
 func TestGetUserGroupVisibilityIncludesActiveSubscriptions(t *testing.T) {
@@ -70,6 +109,27 @@ func TestGetUserGroupVisibilityIncludesActiveSubscriptions(t *testing.T) {
 			require.Contains(t, visible, available[0].ID, "a subscribed group that can be bound must be visible")
 		})
 	}
+}
+
+func TestGetAvailableGroupsIncludesEverySharedPlanGroup(t *testing.T) {
+	now := time.Now()
+	svc := &APIKeyService{
+		userRepo: &visibilityUserRepo{user: &User{ID: 1}},
+		userSubRepo: &visibilitySubRepo{subscriptions: []UserSubscription{{
+			UserID: 1, GroupID: 42, GroupIDs: []int64{42, 43}, Status: SubscriptionStatusActive, ExpiresAt: now.Add(time.Hour),
+		}}},
+		groupRepo: &visibilityGroupRepo{groups: []Group{
+			{ID: 42, IsExclusive: true, SubscriptionType: SubscriptionTypeSubscription},
+			{ID: 43, IsExclusive: true, SubscriptionType: SubscriptionTypeSubscription},
+		}},
+	}
+	available, err := svc.GetAvailableGroups(context.Background(), 1)
+	require.NoError(t, err)
+	require.Len(t, available, 2)
+	visible, _, err := svc.GetUserGroupVisibility(context.Background(), 1)
+	require.NoError(t, err)
+	require.Contains(t, visible, int64(42))
+	require.Contains(t, visible, int64(43))
 }
 
 func TestGetUserGroupVisibilityEmptyAndErrors(t *testing.T) {

@@ -308,8 +308,19 @@ func (s *OpenAIGatewayService) RecordUsage(ctx context.Context, input *OpenAIRec
 	if s.cfg != nil {
 		multiplier = s.cfg.Default.RateMultiplier
 	}
+	walletBaseMultiplier := multiplier
+	subscriptionBaseMultiplier := multiplier
+	selectedSubscription := subscription != nil && apiKey.Group != nil && apiKey.Group.IsSubscriptionType()
 	if apiKey.GroupID != nil && apiKey.Group != nil {
-		multiplier = s.ResolveUserGroupRateMultiplier(ctx, user.ID, *apiKey.GroupID, apiKey.Group.RateMultiplier)
+		walletBaseMultiplier = s.ResolveUserGroupRateMultiplier(ctx, user.ID, *apiKey.GroupID, apiKey.Group.RateMultiplier)
+		subscriptionBaseMultiplier = walletBaseMultiplier
+		if apiKey.Group.AllowsBalanceFallback() {
+			subscriptionBaseMultiplier = s.ResolveUserGroupRateMultiplier(ctx, user.ID, *apiKey.GroupID, apiKey.Group.SubscriptionBillingRateMultiplier())
+		}
+	}
+	multiplier = walletBaseMultiplier
+	if selectedSubscription {
+		multiplier = subscriptionBaseMultiplier
 	}
 	// token 倍率叠加高峰因子；独立生图倍率和图片按次倍率不受影响。
 	// 高峰因子按请求级 PricingAt 现算（与利润门 D 同源同刻，跨峰谷请求不中途
@@ -456,7 +467,8 @@ func (s *OpenAIGatewayService) RecordUsage(ctx context.Context, input *OpenAIRec
 	}
 
 	// Determine billing type
-	isSubscriptionBilling := subscription != nil && apiKey.Group != nil && apiKey.Group.IsSubscriptionType()
+	isSubscriptionBilling := selectedSubscription
+	hybridPrices := calculateHybridPriceCandidates(apiKey, result.ImageCount, result.VideoCount, cost, pricingAt, subscriptionBaseMultiplier, walletBaseMultiplier, isSubscriptionBilling)
 	billingType := BillingTypeBalance
 	if isSubscriptionBilling {
 		billingType = BillingTypeSubscription
@@ -631,17 +643,22 @@ func (s *OpenAIGatewayService) RecordUsage(ctx context.Context, input *OpenAIRec
 	}
 
 	_, billingErr := applyUsageBilling(ctx, requestID, usageLog, &postUsageBillingParams{
-		Cost:                       cost,
-		User:                       user,
-		APIKey:                     apiKey,
-		Account:                    account,
-		Subscription:               subscription,
-		RequestPayloadHash:         resolveUsageBillingPayloadFingerprint(ctx, input.RequestPayloadHash),
-		IsSubscriptionBill:         isSubscriptionBilling && !simpleModeKeyRateLimitOnly,
-		AccountRateMultiplier:      accountRateMultiplier,
-		APIKeyService:              input.APIKeyService,
-		Platform:                   quotaPlatform,
-		SimpleModeKeyRateLimitOnly: simpleModeKeyRateLimitOnly,
+		Cost:                             cost,
+		HybridSplitPricing:               apiKey.Group != nil && apiKey.Group.AllowsBalanceFallback(),
+		HybridSubscriptionActualCost:     hybridPrices.subscriptionCost,
+		HybridBalanceActualCost:          hybridPrices.balanceCost,
+		HybridSubscriptionRateMultiplier: hybridPrices.subscriptionRate,
+		HybridBalanceRateMultiplier:      hybridPrices.balanceRate,
+		User:                             user,
+		APIKey:                           apiKey,
+		Account:                          account,
+		Subscription:                     subscription,
+		RequestPayloadHash:               resolveUsageBillingPayloadFingerprint(ctx, input.RequestPayloadHash),
+		IsSubscriptionBill:               isSubscriptionBilling && !simpleModeKeyRateLimitOnly,
+		AccountRateMultiplier:            accountRateMultiplier,
+		APIKeyService:                    input.APIKeyService,
+		Platform:                         quotaPlatform,
+		SimpleModeKeyRateLimitOnly:       simpleModeKeyRateLimitOnly,
 	}, s.billingDeps(), s.usageBillingRepo)
 
 	if billingErr != nil {

@@ -19,7 +19,7 @@ export type OrderStatus =
   | 'REFUNDED'
   | 'REFUND_FAILED'
 
-export type PaymentType = 'alipay' | 'wxpay' | 'alipay_direct' | 'wxpay_direct' | 'stripe' | 'easypay' | 'airwallex'
+export type PaymentType = 'alipay' | 'wxpay' | 'alipay_direct' | 'wxpay_direct' | 'stripe' | 'easypay' | 'airwallex' | 'wallet'
 
 export type OrderType = 'balance' | 'subscription'
 
@@ -125,6 +125,8 @@ export interface PaymentOrder {
 export interface SubscriptionPlan {
   id: number
   group_id: number
+  group_ids?: number[]
+  groups?: Array<{ id: number; name: string; platform: string; rate_multiplier: number }>
   group_platform?: string
   group_name?: string
   rate_multiplier?: number
@@ -185,6 +187,8 @@ export interface CreateOrderRequest {
   payment_type: string
   order_type: string
   plan_id?: number
+  renewal_mode?: "extend" | "restart"
+  idempotency_key?: string
   return_url?: string
   payment_source?: string
   openid?: string
@@ -214,6 +218,7 @@ export interface WechatJSAPIPayload {
 
 export interface CreateOrderResult {
   order_id: number
+  status?: OrderStatus
   amount: number
   pay_url?: string
   qr_code?: string

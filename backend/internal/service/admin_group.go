@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"net/http"
 	"strings"
 	"time"
@@ -438,6 +439,9 @@ func (s *adminServiceImpl) CreateGroup(ctx context.Context, input *CreateGroupIn
 	if err != nil {
 		return nil, err
 	}
+	if input.SubscriptionRateMultiplier != nil && (*input.SubscriptionRateMultiplier <= 0 || math.IsNaN(*input.SubscriptionRateMultiplier) || math.IsInf(*input.SubscriptionRateMultiplier, 0)) {
+		return nil, errors.New("subscription_rate_multiplier must be a finite value > 0")
+	}
 
 	platform := NormalizeGroupPlatform(input.Platform)
 	// 固定账号 manifest 配置：账号绑定发生在创建之后，创建时无法校验成员关系，
@@ -465,6 +469,10 @@ func (s *adminServiceImpl) CreateGroup(ctx context.Context, input *CreateGroupIn
 	subscriptionType := input.SubscriptionType
 	if subscriptionType == "" {
 		subscriptionType = SubscriptionTypeStandard
+	}
+	if subscriptionType == SubscriptionTypeSubscriptionBalance && input.SubscriptionRateMultiplier == nil {
+		one := 1.0
+		input.SubscriptionRateMultiplier = &one
 	}
 
 	// 限额字段：nil/负数 表示"无限制"，0 表示"不允许用量"，正数表示具体限额
@@ -615,6 +623,7 @@ func (s *adminServiceImpl) CreateGroup(ctx context.Context, input *CreateGroupIn
 		I18n:                            i18n,
 		Platform:                        platform,
 		RateMultiplier:                  input.RateMultiplier,
+		SubscriptionRateMultiplier:      input.SubscriptionRateMultiplier,
 		IsExclusive:                     input.IsExclusive,
 		Status:                          StatusActive,
 		SubscriptionType:                subscriptionType,
@@ -780,7 +789,7 @@ func (s *adminServiceImpl) validateFallbackGroupOnInvalidRequest(ctx context.Con
 	if platform != PlatformAnthropic && platform != PlatformAntigravity {
 		return fmt.Errorf("invalid request fallback only supported for anthropic or antigravity groups")
 	}
-	if subscriptionType == SubscriptionTypeSubscription {
+	if isSubscriptionBillingType(subscriptionType) {
 		return fmt.Errorf("subscription groups cannot set invalid request fallback")
 	}
 	if currentGroupID > 0 && currentGroupID == fallbackGroupID {
@@ -794,7 +803,7 @@ func (s *adminServiceImpl) validateFallbackGroupOnInvalidRequest(ctx context.Con
 	if fallbackGroup.Platform != PlatformAnthropic {
 		return fmt.Errorf("fallback group must be anthropic platform")
 	}
-	if fallbackGroup.SubscriptionType == SubscriptionTypeSubscription {
+	if fallbackGroup.IsSubscriptionType() {
 		return fmt.Errorf("fallback group cannot be subscription type")
 	}
 	if fallbackGroup.FallbackGroupIDOnInvalidRequest != nil {
@@ -843,6 +852,12 @@ func (s *adminServiceImpl) UpdateGroup(ctx context.Context, id int64, input *Upd
 		}
 		group.RateMultiplier = *input.RateMultiplier
 	}
+	if input.SubscriptionRateMultiplier != nil {
+		if *input.SubscriptionRateMultiplier <= 0 || math.IsNaN(*input.SubscriptionRateMultiplier) || math.IsInf(*input.SubscriptionRateMultiplier, 0) {
+			return nil, errors.New("subscription_rate_multiplier must be a finite value > 0")
+		}
+		group.SubscriptionRateMultiplier = input.SubscriptionRateMultiplier
+	}
 	if input.IsExclusive != nil {
 		group.IsExclusive = *input.IsExclusive
 	}
@@ -861,8 +876,13 @@ func (s *adminServiceImpl) UpdateGroup(ctx context.Context, id int64, input *Upd
 	}
 
 	// 订阅相关字段
+	previousSubscriptionType := group.SubscriptionType
 	if input.SubscriptionType != "" {
 		group.SubscriptionType = input.SubscriptionType
+	}
+	if previousSubscriptionType != SubscriptionTypeSubscriptionBalance && group.SubscriptionType == SubscriptionTypeSubscriptionBalance && group.SubscriptionRateMultiplier == nil {
+		one := 1.0
+		group.SubscriptionRateMultiplier = &one
 	}
 	// 限额字段：nil 表示不修改，负数表示"无限制"，0 表示"不允许用量"，正数表示具体限额。
 	if input.DailyLimitUSD != nil {
@@ -1426,16 +1446,21 @@ func (s *adminServiceImpl) AdminUpdateAPIKeyGroupID(ctx context.Context, keyID i
 		if group.Status != StatusActive {
 			return nil, infraerrors.BadRequest("GROUP_NOT_ACTIVE", "target group is not active")
 		}
-		// 订阅类型分组：用户须持有该分组的有效订阅才可绑定
+		// 纯订阅分组必须持有有效订阅；混合分组还允许绑定余额路径。
+		hasActiveSubscription := false
 		if group.IsSubscriptionType() {
 			if s.userSubRepo == nil {
 				return nil, infraerrors.InternalServer("SUBSCRIPTION_REPOSITORY_UNAVAILABLE", "subscription repository is not configured")
 			}
 			if _, err := s.userSubRepo.GetActiveByUserIDAndGroupID(ctx, apiKey.UserID, *groupID); err != nil {
-				if errors.Is(err, ErrSubscriptionNotFound) {
+				if errors.Is(err, ErrSubscriptionNotFound) && group.RequiresSubscription() {
 					return nil, infraerrors.BadRequest("SUBSCRIPTION_REQUIRED", "user does not have an active subscription for this group")
 				}
-				return nil, err
+				if !errors.Is(err, ErrSubscriptionNotFound) {
+					return nil, err
+				}
+			} else {
+				hasActiveSubscription = true
 			}
 		}
 
@@ -1443,8 +1468,8 @@ func (s *adminServiceImpl) AdminUpdateAPIKeyGroupID(ctx context.Context, keyID i
 		apiKey.GroupID = &gid
 		apiKey.Group = group
 
-		// 专属标准分组：使用事务保证「添加分组权限」与「更新 API Key」的原子性
-		if group.IsExclusive && !group.IsSubscriptionType() {
+		// 无订阅的专属分组走余额授权，事务保证授权和改绑原子性。
+		if group.IsExclusive && !hasActiveSubscription {
 			opCtx := ctx
 			var tx *dbent.Tx
 			if s.entClient == nil {
@@ -1529,7 +1554,7 @@ func (s *adminServiceImpl) ReplaceUserGroup(ctx context.Context, userID, oldGrou
 		return nil, infraerrors.BadRequest("SAME_GROUP", "old and new group must be different")
 	}
 
-	// 验证新分组存在且为活跃的专属标准分组
+	// 验证新分组存在且支持余额访问授权。
 	newGroup, err := s.groupRepo.GetByID(ctx, newGroupID)
 	if err != nil {
 		return nil, err
@@ -1540,7 +1565,7 @@ func (s *adminServiceImpl) ReplaceUserGroup(ctx context.Context, userID, oldGrou
 	if !newGroup.IsExclusive {
 		return nil, infraerrors.BadRequest("GROUP_NOT_EXCLUSIVE", "target group is not exclusive")
 	}
-	if newGroup.IsSubscriptionType() {
+	if newGroup.RequiresSubscription() {
 		return nil, infraerrors.BadRequest("GROUP_IS_SUBSCRIPTION", "subscription groups are not supported for replacement")
 	}
 

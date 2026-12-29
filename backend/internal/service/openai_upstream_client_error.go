@@ -54,6 +54,10 @@ func writeOpenAIContextLengthExceededError(c *gin.Context, statusCode int, messa
 }
 
 func writeOpenAIUpstreamClientError(c *gin.Context, statusCode int, body []byte, upstreamMsg string) {
+	if UpstreamErrorMessageLeaksModel(string(body)) || UpstreamErrorMessageLeaksModel(upstreamMsg) {
+		writeUpstreamModelLeakError(c)
+		return
+	}
 	errType := strings.TrimSpace(gjson.GetBytes(body, "error.type").String())
 	if errType == "" {
 		errType = openAIUpstreamClientErrorFallbackType

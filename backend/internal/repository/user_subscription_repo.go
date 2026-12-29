@@ -2,6 +2,9 @@ package repository
 
 import (
 	"context"
+	"entgo.io/ent/dialect/sql"
+	"entgo.io/ent/dialect/sql/sqljson"
+	"fmt"
 	"time"
 
 	dbent "github.com/Wei-Shaw/sub2api/ent"
@@ -18,6 +21,12 @@ type userSubscriptionRepository struct {
 	client *dbent.Client
 }
 
+func subscriptionGroupPredicate(groupID int64) predicate.UserSubscription {
+	return usersubscription.Or(usersubscription.GroupIDEQ(groupID), func(selector *sql.Selector) {
+		selector.Where(sqljson.ValueContains(usersubscription.FieldGroupIds, []int64{groupID}))
+	})
+}
+
 func NewUserSubscriptionRepository(client *dbent.Client) service.UserSubscriptionRepository {
 	return &userSubscriptionRepository{client: client}
 }
@@ -31,6 +40,15 @@ func (r *userSubscriptionRepository) Create(ctx context.Context, sub *service.Us
 	builder := client.UserSubscription.Create().
 		SetUserID(sub.UserID).
 		SetGroupID(sub.GroupID).
+		SetGroupIds(sub.AccessibleGroupIDs()).
+		SetNillablePlanID(sub.PlanID).
+		SetNillableDailyLimitUsd(sub.DailyLimitUSD).
+		SetNillableWeeklyLimitUsd(sub.WeeklyLimitUSD).
+		SetNillableMonthlyLimitUsd(sub.MonthlyLimitUSD).
+		SetNillablePendingPlanID(sub.PendingPlanID).
+		SetNillablePendingDailyLimitUsd(sub.PendingDailyLimitUSD).
+		SetNillablePendingWeeklyLimitUsd(sub.PendingWeeklyLimitUSD).
+		SetNillablePendingMonthlyLimitUsd(sub.PendingMonthlyLimitUSD).
 		SetExpiresAt(sub.ExpiresAt).
 		SetNillableDailyWindowStart(sub.DailyWindowStart).
 		SetNillableWeeklyWindowStart(sub.WeeklyWindowStart).
@@ -116,19 +134,35 @@ func (r *userSubscriptionRepository) GetByUserIDAndGroupID(ctx context.Context, 
 
 func (r *userSubscriptionRepository) GetActiveByUserIDAndGroupID(ctx context.Context, userID, groupID int64) (*service.UserSubscription, error) {
 	client := clientFromContext(ctx, r.client)
-	m, err := client.UserSubscription.Query().
+	now := time.Now()
+	rows, err := client.UserSubscription.Query().
 		Where(
 			usersubscription.UserIDEQ(userID),
-			usersubscription.GroupIDEQ(groupID),
+			subscriptionGroupPredicate(groupID),
 			usersubscription.StatusEQ(service.SubscriptionStatusActive),
-			usersubscription.ExpiresAtGT(time.Now()),
+			usersubscription.StartsAtLTE(now),
+			usersubscription.ExpiresAtGT(now),
 		).
 		WithGroup().
-		Only(ctx)
+		Order(usersubscription.ByStartsAt(sql.OrderDesc()), usersubscription.ByID(sql.OrderDesc())).
+		Limit(service.ActiveSubscriptionCandidateLimit).
+		All(ctx)
 	if err != nil {
 		return nil, translatePersistenceError(err, service.ErrSubscriptionNotFound, nil)
 	}
-	return userSubscriptionEntityToService(m), nil
+	// A purchased plan merges group sets, so more than one active subscription can
+	// reach the same group. Billing must resolve that the same way every time:
+	// newest starts_at first, highest id on a tie (re-applied in the selector, and
+	// reported through a warn log when it happens).
+	candidates := make([]service.UserSubscription, 0, len(rows))
+	for _, row := range rows {
+		candidates = append(candidates, *userSubscriptionEntityToService(row))
+	}
+	selected, ok := service.SelectActiveSubscriptionCandidate(userID, groupID, candidates)
+	if !ok {
+		return nil, service.ErrSubscriptionNotFound
+	}
+	return selected, nil
 }
 
 func (r *userSubscriptionRepository) Update(ctx context.Context, sub *service.UserSubscription) error {
@@ -140,6 +174,7 @@ func (r *userSubscriptionRepository) Update(ctx context.Context, sub *service.Us
 	builder := client.UserSubscription.UpdateOneID(sub.ID).
 		SetUserID(sub.UserID).
 		SetGroupID(sub.GroupID).
+		SetGroupIds(sub.AccessibleGroupIDs()).
 		SetStartsAt(sub.StartsAt).
 		SetExpiresAt(sub.ExpiresAt).
 		SetStatus(sub.Status).
@@ -152,6 +187,46 @@ func (r *userSubscriptionRepository) Update(ctx context.Context, sub *service.Us
 		SetNillableAssignedBy(sub.AssignedBy).
 		SetAssignedAt(sub.AssignedAt).
 		SetNotes(sub.Notes)
+	if sub.PlanID != nil {
+		builder.SetPlanID(*sub.PlanID)
+	} else {
+		builder.ClearPlanID()
+	}
+	if sub.DailyLimitUSD != nil {
+		builder.SetDailyLimitUsd(*sub.DailyLimitUSD)
+	} else {
+		builder.ClearDailyLimitUsd()
+	}
+	if sub.WeeklyLimitUSD != nil {
+		builder.SetWeeklyLimitUsd(*sub.WeeklyLimitUSD)
+	} else {
+		builder.ClearWeeklyLimitUsd()
+	}
+	if sub.MonthlyLimitUSD != nil {
+		builder.SetMonthlyLimitUsd(*sub.MonthlyLimitUSD)
+	} else {
+		builder.ClearMonthlyLimitUsd()
+	}
+	if sub.PendingPlanID != nil {
+		builder.SetPendingPlanID(*sub.PendingPlanID)
+	} else {
+		builder.ClearPendingPlanID()
+	}
+	if sub.PendingDailyLimitUSD != nil {
+		builder.SetPendingDailyLimitUsd(*sub.PendingDailyLimitUSD)
+	} else {
+		builder.ClearPendingDailyLimitUsd()
+	}
+	if sub.PendingWeeklyLimitUSD != nil {
+		builder.SetPendingWeeklyLimitUsd(*sub.PendingWeeklyLimitUSD)
+	} else {
+		builder.ClearPendingWeeklyLimitUsd()
+	}
+	if sub.PendingMonthlyLimitUSD != nil {
+		builder.SetPendingMonthlyLimitUsd(*sub.PendingMonthlyLimitUSD)
+	} else {
+		builder.ClearPendingMonthlyLimitUsd()
+	}
 
 	updated, err := builder.Save(ctx)
 	if err == nil {
@@ -197,11 +272,13 @@ func (r *userSubscriptionRepository) ListByUserID(ctx context.Context, userID in
 
 func (r *userSubscriptionRepository) ListActiveByUserID(ctx context.Context, userID int64) ([]service.UserSubscription, error) {
 	client := clientFromContext(ctx, r.client)
+	now := time.Now()
 	subs, err := client.UserSubscription.Query().
 		Where(
 			usersubscription.UserIDEQ(userID),
 			usersubscription.StatusEQ(service.SubscriptionStatusActive),
-			usersubscription.ExpiresAtGT(time.Now()),
+			usersubscription.StartsAtLTE(now),
+			usersubscription.ExpiresAtGT(now),
 		).
 		WithGroup().
 		Order(dbent.Desc(usersubscription.FieldCreatedAt)).
@@ -214,7 +291,7 @@ func (r *userSubscriptionRepository) ListActiveByUserID(ctx context.Context, use
 
 func (r *userSubscriptionRepository) ListByGroupID(ctx context.Context, groupID int64, params pagination.PaginationParams) ([]service.UserSubscription, *pagination.PaginationResult, error) {
 	client := clientFromContext(ctx, r.client)
-	q := client.UserSubscription.Query().Where(usersubscription.GroupIDEQ(groupID))
+	q := client.UserSubscription.Query().Where(subscriptionGroupPredicate(groupID))
 
 	total, err := q.Clone().Count(ctx)
 	if err != nil {
@@ -341,7 +418,8 @@ func (r *userSubscriptionRepository) ExistsByUserIDAndGroupID(ctx context.Contex
 }
 
 func (r *userSubscriptionRepository) ExistsActiveByUserIDAndGroupID(ctx context.Context, userID, groupID int64) (bool, error) {
-	return r.ExistsByUserIDAndGroupID(ctx, userID, groupID)
+	client := clientFromContext(ctx, r.client)
+	return client.UserSubscription.Query().Where(usersubscription.UserIDEQ(userID), subscriptionGroupPredicate(groupID)).Exist(ctx)
 }
 
 func (r *userSubscriptionRepository) ExtendExpiry(ctx context.Context, subscriptionID int64, newExpiresAt time.Time) error {
@@ -401,48 +479,40 @@ func (r *userSubscriptionRepository) ResetUsageWindows(ctx context.Context, id i
 }
 
 func (r *userSubscriptionRepository) ResetDailyUsage(ctx context.Context, id int64, expectedWindowStart *time.Time, newWindowStart time.Time) error {
-	client := clientFromContext(ctx, r.client)
-	query := client.UserSubscription.Update().Where(usersubscription.IDEQ(id))
-	if expectedWindowStart == nil {
-		query = query.Where(usersubscription.DailyWindowStartIsNil())
-	} else {
-		query = query.Where(usersubscription.DailyWindowStartEQ(*expectedWindowStart))
-	}
-	n, err := query.
-		SetDailyUsageUsd(0).
-		SetDailyWindowStart(newWindowStart).
-		Save(ctx)
-	return r.translateConditionalWindowReset(ctx, client, id, n, err)
+	return r.resetWindow(ctx, id, expectedWindowStart, newWindowStart, "daily", "weekly", "monthly")
 }
 
 func (r *userSubscriptionRepository) ResetWeeklyUsage(ctx context.Context, id int64, expectedWindowStart *time.Time, newWindowStart time.Time) error {
-	client := clientFromContext(ctx, r.client)
-	query := client.UserSubscription.Update().Where(usersubscription.IDEQ(id))
-	if expectedWindowStart == nil {
-		query = query.Where(usersubscription.WeeklyWindowStartIsNil())
-	} else {
-		query = query.Where(usersubscription.WeeklyWindowStartEQ(*expectedWindowStart))
-	}
-	n, err := query.
-		SetWeeklyUsageUsd(0).
-		SetWeeklyWindowStart(newWindowStart).
-		Save(ctx)
-	return r.translateConditionalWindowReset(ctx, client, id, n, err)
+	return r.resetWindow(ctx, id, expectedWindowStart, newWindowStart, "weekly", "daily", "monthly")
 }
 
 func (r *userSubscriptionRepository) ResetMonthlyUsage(ctx context.Context, id int64, expectedWindowStart *time.Time, newWindowStart time.Time) error {
+	return r.resetWindow(ctx, id, expectedWindowStart, newWindowStart, "monthly", "daily", "weekly")
+}
+
+// The window CAS and quota transition use the same row update. Read the pending
+// value from the row, since the caller may have loaded it before a purchase.
+func (r *userSubscriptionRepository) resetWindow(ctx context.Context, id int64, expectedStart *time.Time, newStart time.Time, window, otherWindow, remainingWindow string) error {
+	query := fmt.Sprintf(`
+		UPDATE user_subscriptions
+		SET %[1]s_usage_usd = 0,
+		    %[1]s_window_start = $1,
+		    %[1]s_limit_usd = COALESCE(pending_%[1]s_limit_usd, %[1]s_limit_usd),
+		    pending_%[1]s_limit_usd = NULL,
+		    pending_plan_id = CASE
+		        WHEN pending_%[2]s_limit_usd IS NULL AND pending_%[3]s_limit_usd IS NULL THEN NULL
+		        ELSE pending_plan_id END,
+		    updated_at = CURRENT_TIMESTAMP
+		WHERE id = $2 AND deleted_at IS NULL
+		  AND %[1]s_window_start IS NOT DISTINCT FROM $3
+	`, window, otherWindow, remainingWindow)
 	client := clientFromContext(ctx, r.client)
-	query := client.UserSubscription.Update().Where(usersubscription.IDEQ(id))
-	if expectedWindowStart == nil {
-		query = query.Where(usersubscription.MonthlyWindowStartIsNil())
-	} else {
-		query = query.Where(usersubscription.MonthlyWindowStartEQ(*expectedWindowStart))
+	result, err := client.ExecContext(ctx, query, newStart, id, expectedStart)
+	if err != nil {
+		return translatePersistenceError(err, service.ErrSubscriptionNotFound, nil)
 	}
-	n, err := query.
-		SetMonthlyUsageUsd(0).
-		SetMonthlyWindowStart(newWindowStart).
-		Save(ctx)
-	return r.translateConditionalWindowReset(ctx, client, id, n, err)
+	n, err := result.RowsAffected()
+	return r.translateConditionalWindowReset(ctx, client, id, int(n), err)
 }
 
 func (r *userSubscriptionRepository) translateConditionalWindowReset(ctx context.Context, client *dbent.Client, id int64, affected int, err error) error {
@@ -532,7 +602,7 @@ func (r *userSubscriptionRepository) ListExpired(ctx context.Context) ([]service
 
 func (r *userSubscriptionRepository) CountByGroupID(ctx context.Context, groupID int64) (int64, error) {
 	client := clientFromContext(ctx, r.client)
-	count, err := client.UserSubscription.Query().Where(usersubscription.GroupIDEQ(groupID)).Count(ctx)
+	count, err := client.UserSubscription.Query().Where(subscriptionGroupPredicate(groupID)).Count(ctx)
 	return int64(count), err
 }
 
@@ -540,7 +610,7 @@ func (r *userSubscriptionRepository) CountActiveByGroupID(ctx context.Context, g
 	client := clientFromContext(ctx, r.client)
 	count, err := client.UserSubscription.Query().
 		Where(
-			usersubscription.GroupIDEQ(groupID),
+			subscriptionGroupPredicate(groupID),
 			usersubscription.StatusEQ(service.SubscriptionStatusActive),
 			usersubscription.ExpiresAtGT(time.Now()),
 		).
@@ -641,24 +711,33 @@ func userSubscriptionEntityToServiceWithStatusMapping(m *dbent.UserSubscription,
 		status = service.SubscriptionStatusRevoked
 	}
 	out := &service.UserSubscription{
-		ID:                 m.ID,
-		UserID:             m.UserID,
-		GroupID:            m.GroupID,
-		StartsAt:           m.StartsAt,
-		ExpiresAt:          m.ExpiresAt,
-		Status:             status,
-		DailyWindowStart:   m.DailyWindowStart,
-		WeeklyWindowStart:  m.WeeklyWindowStart,
-		MonthlyWindowStart: m.MonthlyWindowStart,
-		DailyUsageUSD:      m.DailyUsageUsd,
-		WeeklyUsageUSD:     m.WeeklyUsageUsd,
-		MonthlyUsageUSD:    m.MonthlyUsageUsd,
-		AssignedBy:         m.AssignedBy,
-		AssignedAt:         m.AssignedAt,
-		Notes:              derefString(m.Notes),
-		CreatedAt:          m.CreatedAt,
-		UpdatedAt:          m.UpdatedAt,
-		DeletedAt:          m.DeletedAt,
+		ID:                     m.ID,
+		UserID:                 m.UserID,
+		GroupID:                m.GroupID,
+		GroupIDs:               m.GroupIds,
+		PlanID:                 m.PlanID,
+		DailyLimitUSD:          m.DailyLimitUsd,
+		WeeklyLimitUSD:         m.WeeklyLimitUsd,
+		MonthlyLimitUSD:        m.MonthlyLimitUsd,
+		PendingPlanID:          m.PendingPlanID,
+		PendingDailyLimitUSD:   m.PendingDailyLimitUsd,
+		PendingWeeklyLimitUSD:  m.PendingWeeklyLimitUsd,
+		PendingMonthlyLimitUSD: m.PendingMonthlyLimitUsd,
+		StartsAt:               m.StartsAt,
+		ExpiresAt:              m.ExpiresAt,
+		Status:                 status,
+		DailyWindowStart:       m.DailyWindowStart,
+		WeeklyWindowStart:      m.WeeklyWindowStart,
+		MonthlyWindowStart:     m.MonthlyWindowStart,
+		DailyUsageUSD:          m.DailyUsageUsd,
+		WeeklyUsageUSD:         m.WeeklyUsageUsd,
+		MonthlyUsageUSD:        m.MonthlyUsageUsd,
+		AssignedBy:             m.AssignedBy,
+		AssignedAt:             m.AssignedAt,
+		Notes:                  derefString(m.Notes),
+		CreatedAt:              m.CreatedAt,
+		UpdatedAt:              m.UpdatedAt,
+		DeletedAt:              m.DeletedAt,
 	}
 	if m.Edges.User != nil {
 		out.User = userEntityToService(m.Edges.User)

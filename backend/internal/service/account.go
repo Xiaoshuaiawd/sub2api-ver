@@ -1593,7 +1593,12 @@ func (a *Account) IsOpenAIIgnoreDefaultServiceTierDowngradeEnabled() bool {
 	if !ok || !enabled {
 		return false
 	}
-	return isCustomOpenAITierEndpoint(a.GetOpenAIBaseURL())
+	return a.HasCustomOpenAITierEndpoint()
+}
+
+// HasCustomOpenAITierEndpoint exposes relay eligibility without exposing the URL.
+func (a *Account) HasCustomOpenAITierEndpoint() bool {
+	return a != nil && a.IsOpenAIApiKey() && isCustomOpenAITierEndpoint(a.GetOpenAIBaseURL())
 }
 
 func isCustomOpenAITierEndpoint(baseURL string) bool {

@@ -49,6 +49,10 @@
                 <p v-if="subscription.group?.description" class="mt-0.5 text-xs text-gray-500 dark:text-dark-400">
                   {{ subscription.group.description }}
                 </p>
+                <div v-if="subscription.group_ids && subscription.group_ids.length > 1" class="mt-2 flex flex-wrap items-center gap-1 text-xs">
+                  <span class="text-gray-500 dark:text-gray-400">{{ t('payment.planCard.availableGroups') }}:</span>
+                  <span v-for="id in subscription.group_ids" :key="id" class="rounded bg-gray-100 px-1.5 py-0.5 text-gray-700 dark:bg-dark-700 dark:text-dark-200">{{ groupNames[id] || (id === subscription.group_id ? subscription.group?.name : undefined) || `#${id}` }}</span>
+                </div>
                 <div class="mt-1 flex flex-wrap gap-x-3 gap-y-1 text-[11px] text-gray-400 dark:text-gray-500">
                   <span>{{ t('payment.planCard.rate') }}: ×{{ subscription.group?.rate_multiplier ?? 1 }}</span>
                   <span v-if="subscriptionHasPeakRate(subscription)" class="text-amber-700 dark:text-amber-300">
@@ -101,14 +105,14 @@
             </div>
 
             <!-- Daily Usage -->
-            <div v-if="subscription.group?.daily_limit_usd" class="space-y-2">
+            <div v-if="effectiveLimit(subscription, 'daily')" class="space-y-2">
               <div class="flex items-center justify-between">
                 <span class="text-sm font-medium text-gray-700 dark:text-gray-300">
                   {{ t('userSubscriptions.daily') }}
                 </span>
                 <span class="text-sm text-gray-500 dark:text-dark-400">
                   ${{ (subscription.daily_usage_usd || 0).toFixed(2) }} / ${{
-                    subscription.group.daily_limit_usd.toFixed(2)
+                    effectiveLimit(subscription, 'daily')!.toFixed(2)
                   }}
                 </span>
               </div>
@@ -118,13 +122,13 @@
                   :class="
                     getProgressBarClass(
                       subscription.daily_usage_usd,
-                      subscription.group.daily_limit_usd
+                      effectiveLimit(subscription, 'daily')
                     )
                   "
                   :style="{
                     width: getProgressWidth(
                       subscription.daily_usage_usd,
-                      subscription.group.daily_limit_usd
+                      effectiveLimit(subscription, 'daily')
                     )
                   }"
                 ></div>
@@ -138,14 +142,14 @@
             </div>
 
             <!-- Weekly Usage -->
-            <div v-if="subscription.group?.weekly_limit_usd" class="space-y-2">
+            <div v-if="effectiveLimit(subscription, 'weekly')" class="space-y-2">
               <div class="flex items-center justify-between">
                 <span class="text-sm font-medium text-gray-700 dark:text-gray-300">
                   {{ t('userSubscriptions.weekly') }}
                 </span>
                 <span class="text-sm text-gray-500 dark:text-dark-400">
                   ${{ (subscription.weekly_usage_usd || 0).toFixed(2) }} / ${{
-                    subscription.group.weekly_limit_usd.toFixed(2)
+                    effectiveLimit(subscription, 'weekly')!.toFixed(2)
                   }}
                 </span>
               </div>
@@ -155,13 +159,13 @@
                   :class="
                     getProgressBarClass(
                       subscription.weekly_usage_usd,
-                      subscription.group.weekly_limit_usd
+                      effectiveLimit(subscription, 'weekly')
                     )
                   "
                   :style="{
                     width: getProgressWidth(
                       subscription.weekly_usage_usd,
-                      subscription.group.weekly_limit_usd
+                      effectiveLimit(subscription, 'weekly')
                     )
                   }"
                 ></div>
@@ -179,14 +183,14 @@
             </div>
 
             <!-- Monthly Usage -->
-            <div v-if="subscription.group?.monthly_limit_usd" class="space-y-2">
+            <div v-if="effectiveLimit(subscription, 'monthly')" class="space-y-2">
               <div class="flex items-center justify-between">
                 <span class="text-sm font-medium text-gray-700 dark:text-gray-300">
                   {{ t('userSubscriptions.monthly') }}
                 </span>
                 <span class="text-sm text-gray-500 dark:text-dark-400">
                   ${{ (subscription.monthly_usage_usd || 0).toFixed(2) }} / ${{
-                    subscription.group.monthly_limit_usd.toFixed(2)
+                    effectiveLimit(subscription, 'monthly')!.toFixed(2)
                   }}
                 </span>
               </div>
@@ -196,13 +200,13 @@
                   :class="
                     getProgressBarClass(
                       subscription.monthly_usage_usd,
-                      subscription.group.monthly_limit_usd
+                      effectiveLimit(subscription, 'monthly')
                     )
                   "
                   :style="{
                     width: getProgressWidth(
                       subscription.monthly_usage_usd,
-                      subscription.group.monthly_limit_usd
+                      effectiveLimit(subscription, 'monthly')
                     )
                   }"
                 ></div>
@@ -222,9 +226,9 @@
             <!-- No limits configured - Unlimited badge -->
             <div
               v-if="
-                !subscription.group?.daily_limit_usd &&
-                !subscription.group?.weekly_limit_usd &&
-                !subscription.group?.monthly_limit_usd
+                !effectiveLimit(subscription, 'daily') &&
+                !effectiveLimit(subscription, 'weekly') &&
+                !effectiveLimit(subscription, 'monthly')
               "
               class="flex items-center justify-center rounded-xl bg-gradient-to-r from-emerald-50 to-teal-50 py-6 dark:from-emerald-900/20 dark:to-teal-900/20"
             >
@@ -240,6 +244,23 @@
                 </div>
               </div>
             </div>
+
+            <!-- Pending plan switch: paid downgrade takes effect at the next window roll -->
+            <div
+              v-if="hasPendingSwitch(subscription)"
+              class="rounded-xl border border-amber-200 bg-amber-50 px-3 py-2 dark:border-amber-900/40 dark:bg-amber-900/20"
+              data-test="pending-plan-switch"
+            >
+              <p class="text-xs font-medium text-amber-800 dark:text-amber-200">
+                {{ t('userSubscriptions.pendingSwitch.title') }}<template v-if="subscription.pending_plan_name">: {{ subscription.pending_plan_name }}</template>
+              </p>
+              <p v-if="pendingLimitParts(subscription).length" class="mt-1 text-xs text-amber-700 dark:text-amber-300">
+                {{ pendingLimitParts(subscription).join(' · ') }}
+              </p>
+              <p class="mt-1 text-[11px] text-amber-700/70 dark:text-amber-300/70">
+                {{ t('userSubscriptions.pendingSwitch.desc') }}
+              </p>
+            </div>
           </div>
         </div>
       </div>
@@ -253,7 +274,8 @@ import { useI18n } from 'vue-i18n'
 import { useRouter } from 'vue-router'
 import { useAppStore } from '@/stores/app'
 import subscriptionsAPI from '@/api/subscriptions'
-import type { UserSubscription } from '@/types'
+import userGroupsAPI from '@/api/groups'
+import type { Group, UserSubscription } from '@/types'
 import AppLayout from '@/components/layout/AppLayout.vue'
 import Icon from '@/components/icons/Icon.vue'
 import { formatDateTimeToMinute } from '@/utils/format'
@@ -281,7 +303,41 @@ const router = useRouter()
 const appStore = useAppStore()
 
 const subscriptions = ref<UserSubscription[]>([])
+const groupNames = ref<Record<number, string>>({})
 const loading = ref(true)
+
+function effectiveLimit(subscription: UserSubscription, window: 'daily' | 'weekly' | 'monthly'): number | null | undefined {
+  const field = `${window}_limit_usd` as const
+  return subscription.plan_id != null ? subscription[field] : subscription.group?.[field]
+}
+
+type QuotaWindow = 'daily' | 'weekly' | 'monthly'
+
+/** 该窗口的待生效额度：undefined = 没有待生效值，null = 待生效为「不限额」。 */
+function pendingWindowLimit(subscription: UserSubscription, window: QuotaWindow): number | null | undefined {
+  return subscription[`pending_${window}_limit_usd` as const]
+}
+
+/** 是否还有「已付款但下个周期才生效」的套餐切换（降级口径，issue #6）。 */
+function hasPendingSwitch(subscription: UserSubscription): boolean {
+  if (subscription.pending_plan_id != null) return true
+  return (['daily', 'weekly', 'monthly'] as const).some(window => pendingWindowLimit(subscription, window) !== undefined)
+}
+
+function pendingLimitParts(subscription: UserSubscription): string[] {
+  const labels: Record<QuotaWindow, string> = {
+    daily: t('userSubscriptions.daily'),
+    weekly: t('userSubscriptions.weekly'),
+    monthly: t('userSubscriptions.monthly'),
+  }
+  const parts: string[] = []
+  for (const window of ['daily', 'weekly', 'monthly'] as const) {
+    const limit = pendingWindowLimit(subscription, window)
+    if (limit === undefined) continue
+    parts.push(`${labels[window]} ${limit == null ? t('userSubscriptions.unlimited') : `$${limit.toFixed(2)}`}`)
+  }
+  return parts
+}
 
 function subscriptionHasPeakRate(subscription: UserSubscription): boolean {
   return hasPeakRate(subscription.group)
@@ -295,6 +351,8 @@ async function loadSubscriptions() {
   try {
     loading.value = true
     subscriptions.value = await subscriptionsAPI.getMySubscriptions()
+    const groups: Group[] = await userGroupsAPI.getAvailable().catch(() => [])
+    groupNames.value = Object.fromEntries(groups.map(group => [group.id, group.name]))
   } catch (error) {
     console.error('Failed to load subscriptions:', error)
     appStore.showError(t('userSubscriptions.failedToLoad'))

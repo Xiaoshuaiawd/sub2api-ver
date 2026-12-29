@@ -81,7 +81,9 @@ type CreateOrderRequest struct {
 	ReturnURL       string
 	PaymentSource   string
 	OrderType       string
+	RenewalMode     string
 	PlanID          int64
+	IdempotencyKey  string
 	Locale          string
 }
 

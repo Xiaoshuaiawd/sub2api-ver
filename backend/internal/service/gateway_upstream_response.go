@@ -453,6 +453,9 @@ func (s *GatewayService) handleErrorResponse(ctx context.Context, resp *http.Res
 		"upstream_error",
 		"Upstream request failed",
 	); matched {
+		if UpstreamErrorMessageLeaksModel(errMsg) {
+			status, errType, errMsg = UpstreamModelLeakClientError()
+		}
 		writeGatewayErrorResponse(c, status, errType, errMsg)
 
 		summary := upstreamMsg
@@ -471,6 +474,10 @@ func (s *GatewayService) handleErrorResponse(ctx context.Context, resp *http.Res
 
 	switch resp.StatusCode {
 	case 400:
+		if UpstreamErrorMessageLeaksModel(string(body)) {
+			writeUpstreamModelLeakAnthropicError(c)
+			return nil, fmt.Errorf("upstream error: %d", resp.StatusCode)
+		}
 		if gatewaySSEStarted(c) {
 			errType := strings.TrimSpace(gjson.GetBytes(body, "error.type").String())
 			if errType == "" {
@@ -629,6 +636,9 @@ func (s *GatewayService) handleRetryExhaustedError(ctx context.Context, resp *ht
 		"upstream_error",
 		"Upstream request failed after retries",
 	); matched {
+		if UpstreamErrorMessageLeaksModel(errMsg) {
+			status, errType, errMsg = UpstreamModelLeakClientError()
+		}
 		writeGatewayErrorResponse(c, status, errType, errMsg)
 
 		summary := upstreamMsg

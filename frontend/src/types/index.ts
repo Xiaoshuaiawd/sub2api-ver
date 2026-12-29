@@ -549,7 +549,7 @@ export type GroupPlatform = AccountPlatform | 'composite'
 
 export type VideoModelPrices = Record<string, Record<string, number>>
 
-export type SubscriptionType = 'standard' | 'subscription'
+export type SubscriptionType = 'standard' | 'subscription' | 'subscription_balance'
 
 export interface OpenAIMessagesDispatchModelConfig {
   opus_mapped_model?: string
@@ -583,6 +583,7 @@ export interface Group {
   description: string | null
   platform: GroupPlatform
   rate_multiplier: number
+  subscription_rate_multiplier?: number | null
   rpm_limit?: number // Group-level RPM cap (0 = unlimited); overrides user-level rpm_limit when set
   max_reasoning_effort?: string // Anthropic/OpenAI reasoning ceiling; empty means unlimited
   max_reasoning_effort_over_limit?: string // downgrade (default) or deny when over the ceiling
@@ -817,6 +818,7 @@ export interface CreateGroupRequest {
   i18n?: GroupI18n
   platform?: GroupPlatform
   rate_multiplier?: number
+  subscription_rate_multiplier?: number | null
   is_exclusive?: boolean
   subscription_type?: SubscriptionType
   daily_limit_usd?: number | null
@@ -886,6 +888,7 @@ export interface UpdateGroupRequest {
   i18n?: GroupI18n
   platform?: GroupPlatform
   rate_multiplier?: number
+  subscription_rate_multiplier?: number | null
   is_exclusive?: boolean
   status?: 'active' | 'inactive'
   subscription_type?: SubscriptionType
@@ -2212,6 +2215,16 @@ export interface UserSubscription {
   id: number
   user_id: number
   group_id: number
+  group_ids?: number[]
+  plan_id?: number | null
+  pending_plan_id?: number | null
+  pending_plan_name?: string
+  pending_daily_limit_usd?: number | null
+  pending_weekly_limit_usd?: number | null
+  pending_monthly_limit_usd?: number | null
+  daily_limit_usd?: number | null
+  weekly_limit_usd?: number | null
+  monthly_limit_usd?: number | null
   status: 'active' | 'expired' | 'revoked' | 'suspended'
   starts_at: string
   daily_usage_usd: number

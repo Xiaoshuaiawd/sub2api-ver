@@ -121,6 +121,17 @@ func (s *GroupRepoSuite) TestCreate() {
 	s.Require().Equal("test-create", got.Name)
 }
 
+func (s *GroupRepoSuite) TestHybridSeparateRatesPersist() {
+	quotaRate := 1.0
+	group := &service.Group{Name: "hybrid-separate-rates", Platform: service.PlatformOpenAI, RateMultiplier: 0.25, SubscriptionRateMultiplier: &quotaRate, Status: service.StatusActive, SubscriptionType: service.SubscriptionTypeSubscriptionBalance}
+	s.Require().NoError(s.repo.Create(s.ctx, group))
+	loaded, err := s.repo.GetByID(s.ctx, group.ID)
+	s.Require().NoError(err)
+	s.Require().Equal(0.25, loaded.RateMultiplier)
+	s.Require().NotNil(loaded.SubscriptionRateMultiplier)
+	s.Require().Equal(1.0, *loaded.SubscriptionRateMultiplier)
+}
+
 func (s *GroupRepoSuite) TestCreateFromSourcePreservesPriorityAndFiltersIneligibleAccounts() {
 	source := &service.Group{
 		Name:             "duplicate-source",
@@ -363,6 +374,21 @@ func (s *GroupRepoSuite) TestDeleteCascadeIfEmptyRejectsGroupWithNonDeletedAccou
 	var bindings int
 	s.Require().NoError(scanSingleRow(s.ctx, s.tx, "SELECT COUNT(*) FROM account_groups WHERE group_id = $1", []any{group.ID}, &bindings))
 	s.Require().Equal(1, bindings)
+}
+
+func (s *GroupRepoSuite) TestDeleteCascadeProtectsActiveSharedSubscription() {
+	user := mustCreateUser(s.T(), s.tx.Client(), &service.User{Email: "bundle-delete@example.com", PasswordHash: "hash"})
+	first := &service.Group{Name: "bundle-delete-primary", Platform: service.PlatformOpenAI, RateMultiplier: 1, Status: service.StatusActive, SubscriptionType: service.SubscriptionTypeSubscription}
+	second := &service.Group{Name: "bundle-delete-secondary", Platform: service.PlatformOpenAI, RateMultiplier: 1, Status: service.StatusActive, SubscriptionType: service.SubscriptionTypeSubscription}
+	s.Require().NoError(s.repo.Create(s.ctx, first))
+	s.Require().NoError(s.repo.Create(s.ctx, second))
+	mustCreateSubscription(s.T(), s.tx.Client(), &service.UserSubscription{UserID: user.ID, GroupID: first.ID, GroupIDs: []int64{first.ID, second.ID}, Status: service.SubscriptionStatusActive})
+	_, err := s.repo.DeleteCascade(s.ctx, first.ID)
+	s.Require().ErrorIs(err, service.ErrGroupHasSharedSubscriptions)
+	_, err = s.repo.GetByID(s.ctx, first.ID)
+	s.Require().NoError(err)
+	_, err = s.repo.DeleteCascade(s.ctx, second.ID)
+	s.Require().ErrorIs(err, service.ErrGroupHasSharedSubscriptions)
 }
 
 func (s *GroupRepoSuite) TestDeleteCascadeIfEmptyDeletesEmptyGroup() {

@@ -26,12 +26,24 @@ func (s *PaymentService) CreateOrder(ctx context.Context, req CreateOrderRequest
 	if req.OrderType == "" {
 		req.OrderType = payment.OrderTypeBalance
 	}
+	if req.OrderType == payment.OrderTypeSubscription {
+		mode, err := NormalizeSubscriptionRenewalMode(req.RenewalMode)
+		if err != nil {
+			return nil, err
+		}
+		req.RenewalMode = string(mode)
+	} else {
+		req.RenewalMode = ""
+	}
 	if normalized := NormalizeVisibleMethod(req.PaymentType); normalized != "" {
 		req.PaymentType = normalized
 	}
 	cfg, err := s.configService.GetPaymentConfig(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("get payment config: %w", err)
+	}
+	if req.PaymentType == payment.TypeWallet {
+		return s.createWalletSubscriptionOrder(ctx, req, cfg)
 	}
 	if !cfg.Enabled {
 		return nil, infraerrors.Forbidden("PAYMENT_DISABLED", "payment system is disabled")
@@ -149,12 +161,18 @@ func (s *PaymentService) validateSubOrder(ctx context.Context, req CreateOrderRe
 	if err != nil || !plan.ForSale {
 		return nil, infraerrors.NotFound("PLAN_NOT_AVAILABLE", "plan not found or not for sale")
 	}
-	group, err := s.groupRepo.GetByID(ctx, plan.GroupID)
-	if err != nil || group.Status != payment.EntityStatusActive {
-		return nil, infraerrors.NotFound("GROUP_NOT_FOUND", "subscription group is no longer available")
+	ids := plan.GroupIds
+	if len(ids) == 0 {
+		ids = []int64{plan.GroupID}
 	}
-	if !group.IsSubscriptionType() {
-		return nil, infraerrors.BadRequest("GROUP_TYPE_MISMATCH", "group is not a subscription type")
+	for _, id := range ids {
+		group, err := s.groupRepo.GetByID(ctx, id)
+		if err != nil || group.Status != payment.EntityStatusActive {
+			return nil, infraerrors.NotFound("GROUP_NOT_FOUND", "subscription group is no longer available")
+		}
+		if !group.IsSubscriptionType() {
+			return nil, infraerrors.BadRequest("GROUP_TYPE_MISMATCH", "group is not a subscription type")
+		}
 	}
 	return plan, nil
 }
@@ -218,7 +236,16 @@ func (s *PaymentService) createOrderInTx(ctx context.Context, req CreateOrderReq
 		b.SetProviderSnapshot(providerSnapshot)
 	}
 	if plan != nil {
-		b.SetPlanID(plan.ID).SetSubscriptionGroupID(plan.GroupID).SetSubscriptionDays(psComputeValidityDays(plan.ValidityDays, plan.ValidityUnit))
+		ids := plan.GroupIds
+		if len(ids) == 0 {
+			ids = []int64{plan.GroupID}
+		}
+		b.SetPlanID(plan.ID).SetSubscriptionGroupID(ids[0]).SetSubscriptionGroupIds(ids).SetSubscriptionLimitsSnapshot(true).
+			SetNillableSubscriptionDailyLimitUsd(plan.DailyLimitUsd).
+			SetNillableSubscriptionWeeklyLimitUsd(plan.WeeklyLimitUsd).
+			SetNillableSubscriptionMonthlyLimitUsd(plan.MonthlyLimitUsd).
+			SetSubscriptionDays(psComputeValidityDays(plan.ValidityDays, plan.ValidityUnit)).
+			SetSubscriptionRenewalMode(req.RenewalMode)
 	}
 	order, err := b.Save(ctx)
 	if err != nil {
@@ -782,6 +809,9 @@ func buildWeChatPaymentOAuthStartURL(req CreateOrderRequest, scope string) (stri
 	}
 	if req.PlanID > 0 {
 		q.Set("plan_id", strconv.FormatInt(req.PlanID, 10))
+	}
+	if req.RenewalMode != "" {
+		q.Set("renewal_mode", req.RenewalMode)
 	}
 	if scope = strings.TrimSpace(scope); scope != "" {
 		q.Set("scope", scope)

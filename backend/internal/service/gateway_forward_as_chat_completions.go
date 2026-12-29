@@ -765,6 +765,9 @@ func (s *GatewayService) handleCCStreamingFromAnthropic(
 // already committed HTTP 200 text/event-stream headers, emit an SSE error
 // data frame instead of raw JSON.
 func writeGatewayCCError(c *gin.Context, statusCode int, errType, message string) {
+	if UpstreamErrorMessageLeaksModel(message) {
+		statusCode, errType, message = UpstreamModelLeakClientError()
+	}
 	MarkResponseCommitted(c)
 	if gatewaySSEStarted(c) {
 		MarkOpsStreamError(c, errType, message, statusCode)

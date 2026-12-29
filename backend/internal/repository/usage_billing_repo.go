@@ -3,8 +3,11 @@ package repository
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
+	"fmt"
 	"strings"
+	"time"
 
 	dbent "github.com/Wei-Shaw/sub2api/ent"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/logger"
@@ -47,6 +50,9 @@ func (r *usageBillingRepository) Apply(ctx context.Context, cmd *service.UsageBi
 		return nil, err
 	}
 	if !applied {
+		if cmd.HybridGroupID > 0 {
+			return loadHybridBillingOutcome(ctx, tx, cmd.RequestID, cmd.APIKeyID)
+		}
 		return &service.UsageBillingApplyResult{Applied: false}, nil
 	}
 
@@ -55,6 +61,14 @@ func (r *usageBillingRepository) Apply(ctx context.Context, cmd *service.UsageBi
 		return nil, err
 	}
 
+	if cmd.HybridGroupID > 0 {
+		if _, err := tx.ExecContext(ctx, `
+			UPDATE usage_billing_dedup SET billing_type = $1, subscription_id = $2
+			WHERE request_id = $3 AND api_key_id = $4
+		`, result.BillingType, result.SubscriptionID, cmd.RequestID, cmd.APIKeyID); err != nil {
+			return nil, err
+		}
+	}
 	if err := tx.Commit(); err != nil {
 		return nil, err
 	}
@@ -172,19 +186,44 @@ func (r *usageBillingRepository) applyBatchImageBalanceHold(
 }
 
 func (r *usageBillingRepository) applyUsageBillingEffects(ctx context.Context, tx *sql.Tx, cmd *service.UsageBillingCommand, result *service.UsageBillingApplyResult) error {
-	if cmd.SubscriptionCost > 0 && cmd.SubscriptionID != nil {
-		if err := incrementUsageBillingSubscription(ctx, tx, *cmd.SubscriptionID, cmd.SubscriptionCost); err != nil {
+	selectedSubscriptionID := cmd.SubscriptionID
+	if cmd.HybridGroupID > 0 {
+		if err := settleHybridFunding(ctx, tx, cmd, result); err != nil {
+			return err
+		}
+	} else if cmd.SubscriptionCost > 0 && cmd.SubscriptionID != nil {
+		if err := incrementUsageBillingSubscription(ctx, tx, *cmd.SubscriptionID, cmd.SubscriptionCost, cmd.SubscriptionGroupID); err != nil {
 			return err
 		}
 	}
 
-	if cmd.BalanceCost > 0 {
-		newBalance, sufficient, err := deductUsageBillingBalance(ctx, tx, cmd.UserID, cmd.BalanceCost)
+	// Keep cache targets in the committed receipt. In a hybrid request the
+	// subscription may have rolled even if the wallet ultimately paid.
+	if selectedSubscriptionID != nil && (cmd.SubscriptionCost > 0 || result.SubscriptionWindowReset) {
+		groupIDs, err := usageBillingSubscriptionGroupIDs(ctx, tx, *selectedSubscriptionID)
 		if err != nil {
 			return err
 		}
-		result.NewBalance = &newBalance
-		result.BalanceOverdrafted = !sufficient
+		result.SubscriptionCacheGroupIDs = groupIDs
+	}
+
+	if cmd.BalanceCost > 0 {
+		if cmd.HybridGroupID > 0 {
+			// Quota-first admission can happen even with a negative wallet.
+			// The wallet fallback must be fully funded when the debit runs.
+			newBalance, err := deductFundedUsageBillingBalance(ctx, tx, cmd.UserID, cmd.BalanceCost)
+			if err != nil {
+				return err
+			}
+			result.NewBalance = &newBalance
+		} else {
+			newBalance, sufficient, err := deductUsageBillingBalance(ctx, tx, cmd.UserID, cmd.BalanceCost)
+			if err != nil {
+				return err
+			}
+			result.NewBalance = &newBalance
+			result.BalanceOverdrafted = !sufficient
+		}
 	}
 
 	// Key 已不存在时跳过其自身的额度/限速计数，其余结算项不受影响。
@@ -214,21 +253,225 @@ func (r *usageBillingRepository) applyUsageBillingEffects(ctx context.Context, t
 	return nil
 }
 
-func incrementUsageBillingSubscription(ctx context.Context, tx *sql.Tx, subscriptionID int64, costUSD float64) error {
+func usageBillingSubscriptionGroupIDs(ctx context.Context, tx *sql.Tx, subscriptionID int64) ([]int64, error) {
+	var primary int64
+	var raw []byte
+	if err := tx.QueryRowContext(ctx, `SELECT group_id, group_ids FROM user_subscriptions WHERE id = $1`, subscriptionID).
+		Scan(&primary, &raw); err != nil {
+		return nil, err
+	}
+	var ids []int64
+	if len(raw) != 0 {
+		if err := json.Unmarshal(raw, &ids); err != nil {
+			return nil, fmt.Errorf("decode subscription cache groups: %w", err)
+		}
+	}
+	return append(ids, primary), nil
+}
+
+func loadHybridBillingOutcome(ctx context.Context, tx *sql.Tx, requestID string, apiKeyID int64) (*service.UsageBillingApplyResult, error) {
+	// An archived replay temporarily inserts a new, still-uncommitted hot
+	// dedup row while checking the archive. Prefer the committed cold result.
+	for _, table := range []string{"usage_billing_dedup_archive", "usage_billing_dedup"} {
+		var billingType, subscriptionID sql.NullInt64
+		query := `SELECT billing_type, subscription_id FROM ` + table + ` WHERE request_id = $1 AND api_key_id = $2`
+		err := tx.QueryRowContext(ctx, query, requestID, apiKeyID).Scan(&billingType, &subscriptionID)
+		if errors.Is(err, sql.ErrNoRows) {
+			continue
+		}
+		if err != nil {
+			return nil, err
+		}
+		if !billingType.Valid {
+			return nil, fmt.Errorf("hybrid billing source missing for request %s", requestID)
+		}
+		result := &service.UsageBillingApplyResult{Applied: false, BillingType: int8(billingType.Int64)}
+		if subscriptionID.Valid {
+			id := subscriptionID.Int64
+			result.SubscriptionID = &id
+		}
+		return result, nil
+	}
+	return nil, fmt.Errorf("hybrid billing record missing for request %s", requestID)
+}
+
+func settleHybridFunding(ctx context.Context, tx *sql.Tx, cmd *service.UsageBillingCommand, result *service.UsageBillingApplyResult) error {
+	// A free request still records one source, matching the admission decision.
+	if cmd.HybridSubscriptionCostUSD <= 0 && cmd.HybridBalanceCostUSD <= 0 {
+		if cmd.SubscriptionID != nil {
+			result.BillingType = service.BillingTypeSubscription
+			result.SubscriptionID = cmd.SubscriptionID
+			setHybridFundingCost(cmd, true)
+		} else {
+			result.BillingType = service.BillingTypeBalance
+			result.SubscriptionID = nil
+			setHybridFundingCost(cmd, false)
+		}
+		return nil
+	}
+
+	if cmd.SubscriptionID != nil {
+		// Lock the group so an admin limit/type edit cannot change the joined
+		// limit row between the guarded debit and commit. Concurrent bills use
+		// compatible SHARE locks; the subscription row serializes their debits.
+		var groupID int64
+		err := tx.QueryRowContext(ctx, `SELECT id FROM groups WHERE id = $1 AND deleted_at IS NULL FOR SHARE`, cmd.HybridGroupID).Scan(&groupID)
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return err
+		}
+		if err == nil {
+			var status string
+			var startsAt, expiresAt time.Time
+			var dailyWindow, weeklyWindow, monthlyWindow sql.NullTime
+			lookupErr := tx.QueryRowContext(ctx, `
+				SELECT status, starts_at, expires_at,
+				       daily_window_start, weekly_window_start, monthly_window_start
+				FROM user_subscriptions
+				WHERE id = $1 AND user_id = $2
+				  AND (group_id = $3 OR group_ids @> jsonb_build_array($3)) AND deleted_at IS NULL
+				FOR UPDATE
+			`, *cmd.SubscriptionID, cmd.UserID, cmd.HybridGroupID).Scan(
+				&status, &startsAt, &expiresAt, &dailyWindow, &weeklyWindow, &monthlyWindow,
+			)
+			if lookupErr != nil && !errors.Is(lookupErr, sql.ErrNoRows) {
+				return lookupErr
+			}
+			if lookupErr == nil && status == service.SubscriptionStatusSuspended {
+				return service.ErrSubscriptionSuspended
+			}
+			now := time.Now()
+			if lookupErr == nil && status == service.SubscriptionStatusActive &&
+				!now.Before(startsAt) && now.Before(expiresAt) {
+				subscription := &service.UserSubscription{StartsAt: startsAt, ExpiresAt: expiresAt}
+				if dailyWindow.Valid {
+					subscription.DailyWindowStart = &dailyWindow.Time
+				}
+				if weeklyWindow.Valid {
+					subscription.WeeklyWindowStart = &weeklyWindow.Time
+				}
+				if monthlyWindow.Valid {
+					subscription.MonthlyWindowStart = &monthlyWindow.Time
+				}
+				dailyReset, weeklyReset, monthlyReset := subscription.WindowResetStartsAt(now)
+				if dailyReset != nil || weeklyReset != nil || monthlyReset != nil {
+					var dailyStart, weeklyStart, monthlyStart any
+					if dailyReset != nil {
+						dailyStart = *dailyReset
+					}
+					if weeklyReset != nil {
+						weeklyStart = *weeklyReset
+					}
+					if monthlyReset != nil {
+						monthlyStart = *monthlyReset
+					}
+					if _, resetErr := tx.ExecContext(ctx, `
+						UPDATE user_subscriptions
+						SET daily_usage_usd = CASE WHEN $1::timestamptz IS NULL THEN daily_usage_usd ELSE 0 END,
+						    daily_window_start = COALESCE($1::timestamptz, daily_window_start),
+						    daily_limit_usd = CASE WHEN $1::timestamptz IS NOT NULL AND pending_daily_limit_usd IS NOT NULL
+						        THEN pending_daily_limit_usd ELSE daily_limit_usd END,
+						    pending_daily_limit_usd = CASE WHEN $1::timestamptz IS NULL THEN pending_daily_limit_usd ELSE NULL END,
+						    weekly_usage_usd = CASE WHEN $2::timestamptz IS NULL THEN weekly_usage_usd ELSE 0 END,
+						    weekly_window_start = COALESCE($2::timestamptz, weekly_window_start),
+						    weekly_limit_usd = CASE WHEN $2::timestamptz IS NOT NULL AND pending_weekly_limit_usd IS NOT NULL
+						        THEN pending_weekly_limit_usd ELSE weekly_limit_usd END,
+						    pending_weekly_limit_usd = CASE WHEN $2::timestamptz IS NULL THEN pending_weekly_limit_usd ELSE NULL END,
+						    monthly_usage_usd = CASE WHEN $3::timestamptz IS NULL THEN monthly_usage_usd ELSE 0 END,
+						    monthly_window_start = COALESCE($3::timestamptz, monthly_window_start),
+						    monthly_limit_usd = CASE WHEN $3::timestamptz IS NOT NULL AND pending_monthly_limit_usd IS NOT NULL
+						        THEN pending_monthly_limit_usd ELSE monthly_limit_usd END,
+						    pending_monthly_limit_usd = CASE WHEN $3::timestamptz IS NULL THEN pending_monthly_limit_usd ELSE NULL END,
+						    pending_plan_id = CASE
+						        WHEN (pending_daily_limit_usd IS NULL OR $1::timestamptz IS NOT NULL)
+						         AND (pending_weekly_limit_usd IS NULL OR $2::timestamptz IS NOT NULL)
+						         AND (pending_monthly_limit_usd IS NULL OR $3::timestamptz IS NOT NULL)
+						        THEN NULL ELSE pending_plan_id END,
+						    updated_at = clock_timestamp()
+						WHERE id = $4
+					`, dailyStart, weeklyStart, monthlyStart, *cmd.SubscriptionID); resetErr != nil {
+						return resetErr
+					}
+					result.SubscriptionWindowReset = true
+				}
+				res, updateErr := tx.ExecContext(ctx, `
+				UPDATE user_subscriptions AS us
+				SET daily_usage_usd = us.daily_usage_usd + $1,
+				    weekly_usage_usd = us.weekly_usage_usd + $1,
+				    monthly_usage_usd = us.monthly_usage_usd + $1,
+				    updated_at = clock_timestamp()
+				FROM groups AS g
+				WHERE us.id = $2 AND us.user_id = $3
+				  AND g.id = $4 AND g.deleted_at IS NULL
+				  AND g.subscription_type = 'subscription_balance'
+				  AND (us.group_id = $4 OR us.group_ids @> jsonb_build_array($4))
+				  AND us.deleted_at IS NULL AND us.status = 'active'
+				  AND us.starts_at <= NOW() AND us.expires_at > NOW()
+				  AND (COALESCE(CASE WHEN us.plan_id IS NULL THEN g.daily_limit_usd ELSE us.daily_limit_usd END, 1e30) >= us.daily_usage_usd + $1)
+				  AND (COALESCE(CASE WHEN us.plan_id IS NULL THEN g.weekly_limit_usd ELSE us.weekly_limit_usd END, 1e30) >= us.weekly_usage_usd + $1)
+				  AND (COALESCE(CASE WHEN us.plan_id IS NULL THEN g.monthly_limit_usd ELSE us.monthly_limit_usd END, 1e30) >= us.monthly_usage_usd + $1)
+			`, cmd.HybridSubscriptionCostUSD, *cmd.SubscriptionID, cmd.UserID, cmd.HybridGroupID)
+				if updateErr != nil {
+					return updateErr
+				}
+				rows, rowsErr := res.RowsAffected()
+				if rowsErr != nil {
+					return rowsErr
+				}
+				if rows == 1 {
+					result.BillingType = service.BillingTypeSubscription
+					result.SubscriptionID = cmd.SubscriptionID
+					setHybridFundingCost(cmd, true)
+					return nil
+				}
+			}
+		}
+	}
+
+	result.BillingType = service.BillingTypeBalance
+	result.SubscriptionID = nil
+	cmd.SubscriptionID = nil
+	setHybridFundingCost(cmd, false)
+	return nil
+}
+
+func setHybridFundingCost(cmd *service.UsageBillingCommand, subscription bool) {
+	amount := cmd.HybridBalanceCostUSD
+	cmd.BalanceCost, cmd.SubscriptionCost = amount, 0
+	if subscription {
+		amount = cmd.HybridSubscriptionCostUSD
+		cmd.BalanceCost, cmd.SubscriptionCost = 0, amount
+	}
+	if cmd.HybridSplitPricing {
+		cmd.APIKeyQuotaCost = 0
+		cmd.APIKeyRateLimitCost = 0
+		if cmd.HybridAPIKeyQuota {
+			cmd.APIKeyQuotaCost = amount
+		}
+		if cmd.HybridAPIKeyRateLimit {
+			cmd.APIKeyRateLimitCost = amount
+		}
+	}
+}
+
+func incrementUsageBillingSubscription(ctx context.Context, tx *sql.Tx, subscriptionID int64, costUSD float64, groupID int64) error {
 	const updateSQL = `
 		UPDATE user_subscriptions us
 		SET
 			daily_usage_usd = us.daily_usage_usd + $1,
 			weekly_usage_usd = us.weekly_usage_usd + $1,
 			monthly_usage_usd = us.monthly_usage_usd + $1,
-			updated_at = NOW()
+			updated_at = clock_timestamp()
 		FROM groups g
 		WHERE us.id = $2
 			AND us.deleted_at IS NULL
-			AND us.group_id = g.id
+			AND g.id = CASE WHEN $3 = 0 THEN us.group_id ELSE $3 END
+			AND ($3 = 0 OR us.group_id = $3 OR us.group_ids @> jsonb_build_array($3))
 			AND g.deleted_at IS NULL
+			AND (us.plan_id IS NULL OR us.daily_limit_usd IS NULL OR us.daily_usage_usd + $1 <= us.daily_limit_usd)
+			AND (us.plan_id IS NULL OR us.weekly_limit_usd IS NULL OR us.weekly_usage_usd + $1 <= us.weekly_limit_usd)
+			AND (us.plan_id IS NULL OR us.monthly_limit_usd IS NULL OR us.monthly_usage_usd + $1 <= us.monthly_limit_usd)
 	`
-	res, err := tx.ExecContext(ctx, updateSQL, costUSD, subscriptionID)
+	res, err := tx.ExecContext(ctx, updateSQL, costUSD, subscriptionID, groupID)
 	if err != nil {
 		return err
 	}
@@ -239,10 +482,29 @@ func incrementUsageBillingSubscription(ctx context.Context, tx *sql.Tx, subscrip
 	if affected > 0 {
 		return nil
 	}
+	var planID sql.NullInt64
+	var exhaustedWindow int
+	if err := tx.QueryRowContext(ctx, `
+		SELECT plan_id, CASE
+		  WHEN daily_limit_usd IS NOT NULL AND daily_usage_usd + $2 > daily_limit_usd THEN 1
+		  WHEN weekly_limit_usd IS NOT NULL AND weekly_usage_usd + $2 > weekly_limit_usd THEN 2
+		  WHEN monthly_limit_usd IS NOT NULL AND monthly_usage_usd + $2 > monthly_limit_usd THEN 3
+		  ELSE 0 END
+		FROM user_subscriptions WHERE id = $1 AND deleted_at IS NULL
+	`, subscriptionID, costUSD).Scan(&planID, &exhaustedWindow); err == nil && planID.Valid {
+		switch exhaustedWindow {
+		case 1:
+			return service.ErrDailyLimitExceeded
+		case 2:
+			return service.ErrWeeklyLimitExceeded
+		case 3:
+			return service.ErrMonthlyLimitExceeded
+		}
+	}
 	return service.ErrSubscriptionNotFound
 }
 
-func deductUsageBillingBalance(ctx context.Context, tx *sql.Tx, userID int64, amount float64) (float64, bool, error) {
+func tryDeductUsageBillingBalance(ctx context.Context, tx *sql.Tx, userID int64, amount float64) (float64, error) {
 	var newBalance float64
 	err := tx.QueryRowContext(ctx, `
 		UPDATE users
@@ -251,6 +513,26 @@ func deductUsageBillingBalance(ctx context.Context, tx *sql.Tx, userID int64, am
 		WHERE id = $2 AND deleted_at IS NULL AND balance >= $1
 		RETURNING balance
 	`, amount, userID).Scan(&newBalance)
+	return newBalance, err
+}
+
+func deductFundedUsageBillingBalance(ctx context.Context, tx *sql.Tx, userID int64, amount float64) (float64, error) {
+	balance, err := tryDeductUsageBillingBalance(ctx, tx, userID, amount)
+	if !errors.Is(err, sql.ErrNoRows) {
+		return balance, err
+	}
+	exists, err := userExistsForBilling(ctx, tx, userID)
+	if err != nil {
+		return 0, err
+	}
+	if !exists {
+		return 0, service.ErrUserNotFound
+	}
+	return 0, service.ErrInsufficientBalance
+}
+
+func deductUsageBillingBalance(ctx context.Context, tx *sql.Tx, userID int64, amount float64) (float64, bool, error) {
+	newBalance, err := tryDeductUsageBillingBalance(ctx, tx, userID, amount)
 	if err == nil {
 		return newBalance, true, nil
 	}

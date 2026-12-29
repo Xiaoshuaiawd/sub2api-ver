@@ -186,6 +186,7 @@ func groupFromServiceBase(g *service.Group) Group {
 		I18n:                            g.I18n,
 		Platform:                        g.Platform,
 		RateMultiplier:                  g.RateMultiplier,
+		SubscriptionRateMultiplier:      g.SubscriptionRateMultiplier,
 		IsExclusive:                     g.IsExclusive,
 		Status:                          g.Status,
 		SubscriptionType:                g.SubscriptionType,
@@ -240,6 +241,42 @@ func AccountFromServiceShallow(a *service.Account) *Account {
 		return nil
 	}
 	redactedCreds, credsStatus := RedactCredentials(a.Credentials)
+	if a.Type == service.AccountTypeAPIKey && redactedCreds != nil {
+		for _, key := range []string{"base_url", "api_base_urls"} {
+			value, present := a.Credentials[key]
+			configured := present && isCredentialValuePresent(value)
+			if key == "api_base_urls" {
+				if urls, ok := value.(map[string]any); ok {
+					configured = len(urls) > 0
+				}
+			}
+			if configured {
+				if credsStatus == nil {
+					credsStatus = make(map[string]bool, 3)
+				}
+				credsStatus["has_"+key] = true
+			}
+			delete(redactedCreds, key)
+		}
+		if a.IsMultiProtocolAPIKey() {
+			if credsStatus == nil {
+				credsStatus = make(map[string]bool, 1)
+			}
+			credsStatus["official_chat_base_url"] = a.IsOfficialCNChatBaseURL()
+		}
+		if a.IsOpenAIApiKey() {
+			if credsStatus == nil {
+				credsStatus = make(map[string]bool)
+			}
+			credsStatus["openai_custom_base_url"] = a.HasCustomOpenAITierEndpoint()
+		}
+		if a.Platform == service.PlatformGemini {
+			if credsStatus == nil {
+				credsStatus = make(map[string]bool, 1)
+			}
+			credsStatus["gemini_third_party_base_url"] = a.IsGeminiThirdPartyAPIKey()
+		}
+	}
 	extra := redactAccountManagedExtra(a.Extra)
 	var ollamaCloudUsage *service.OllamaCloudUsageState
 	// platform=ollama_cloud 一律下发 state：不合格账号（反代 base_url、oauth
@@ -923,23 +960,33 @@ func UserSubscriptionFromServiceAdmin(sub *service.UserSubscription) *AdminUserS
 
 func userSubscriptionFromServiceBase(sub *service.UserSubscription) UserSubscription {
 	return UserSubscription{
-		ID:                 sub.ID,
-		UserID:             sub.UserID,
-		GroupID:            sub.GroupID,
-		StartsAt:           sub.StartsAt,
-		ExpiresAt:          sub.ExpiresAt,
-		Status:             sub.Status,
-		DailyWindowStart:   sub.DailyWindowStart,
-		WeeklyWindowStart:  sub.WeeklyWindowStart,
-		MonthlyWindowStart: sub.MonthlyWindowStart,
-		DailyUsageUSD:      sub.DailyUsageUSD,
-		WeeklyUsageUSD:     sub.WeeklyUsageUSD,
-		MonthlyUsageUSD:    sub.MonthlyUsageUSD,
-		CreatedAt:          sub.CreatedAt,
-		UpdatedAt:          sub.UpdatedAt,
-		RevokedAt:          sub.DeletedAt,
-		User:               UserFromServiceShallow(sub.User),
-		Group:              GroupFromServiceShallow(sub.Group),
+		ID:                     sub.ID,
+		UserID:                 sub.UserID,
+		GroupID:                sub.GroupID,
+		GroupIDs:               sub.AccessibleGroupIDs(),
+		PlanID:                 sub.PlanID,
+		DailyLimitUSD:          sub.DailyLimit(sub.Group),
+		WeeklyLimitUSD:         sub.WeeklyLimit(sub.Group),
+		MonthlyLimitUSD:        sub.MonthlyLimit(sub.Group),
+		PendingPlanID:          sub.PendingPlanID,
+		PendingPlanName:        sub.PendingPlanName,
+		PendingDailyLimitUSD:   sub.PendingDailyLimitUSD,
+		PendingWeeklyLimitUSD:  sub.PendingWeeklyLimitUSD,
+		PendingMonthlyLimitUSD: sub.PendingMonthlyLimitUSD,
+		StartsAt:               sub.StartsAt,
+		ExpiresAt:              sub.ExpiresAt,
+		Status:                 sub.Status,
+		DailyWindowStart:       sub.DailyWindowStart,
+		WeeklyWindowStart:      sub.WeeklyWindowStart,
+		MonthlyWindowStart:     sub.MonthlyWindowStart,
+		DailyUsageUSD:          sub.DailyUsageUSD,
+		WeeklyUsageUSD:         sub.WeeklyUsageUSD,
+		MonthlyUsageUSD:        sub.MonthlyUsageUSD,
+		CreatedAt:              sub.CreatedAt,
+		UpdatedAt:              sub.UpdatedAt,
+		RevokedAt:              sub.DeletedAt,
+		User:                   UserFromServiceShallow(sub.User),
+		Group:                  GroupFromServiceShallow(sub.Group),
 	}
 }
 

@@ -23,6 +23,56 @@ type balanceEligibilityCacheStub struct {
 	invalidateCalls          atomic.Int64
 }
 
+type hybridEligibilityCacheStub struct {
+	*balanceEligibilityCacheStub
+	subscription *SubscriptionCacheData
+}
+
+func (s *hybridEligibilityCacheStub) GetSubscriptionCache(context.Context, int64, int64) (*SubscriptionCacheData, error) {
+	return s.subscription, nil
+}
+
+func TestCheckBillingEligibility_HybridFallsBackWhenSubscriptionCacheIsExhausted(t *testing.T) {
+	limit := 1.0
+	cache := &hybridEligibilityCacheStub{
+		balanceEligibilityCacheStub: &balanceEligibilityCacheStub{balance: 2},
+		subscription: &SubscriptionCacheData{
+			SubscriptionID: 20, Status: SubscriptionStatusActive, ExpiresAt: time.Now().Add(time.Hour), DailyUsage: limit,
+		},
+	}
+	group := &Group{ID: 10, SubscriptionType: SubscriptionTypeSubscriptionBalance, DailyLimitUSD: &limit}
+	svc := NewBillingCacheService(cache, nil, nil, nil, nil, nil, &config.Config{}, nil)
+	t.Cleanup(svc.Stop)
+	require.NoError(t, svc.CheckBillingEligibility(context.Background(), &User{ID: 1}, nil, group, &UserSubscription{ID: 20}, ""))
+
+	cache.balance = 0
+	require.ErrorIs(t, svc.CheckBillingEligibility(context.Background(), &User{ID: 1}, nil, group, &UserSubscription{ID: 20}, ""), ErrInsufficientBalance)
+}
+
+func TestCheckBillingEligibilityReloadsSubscriptionWhenCachedOwnerDiffers(t *testing.T) {
+	now := time.Now()
+	limit := 5.0
+	sub := &UserSubscription{ID: 20, Status: SubscriptionStatusActive, ExpiresAt: now.Add(time.Hour), UpdatedAt: now, DailyUsageUSD: 1}
+	cache := &hybridEligibilityCacheStub{
+		balanceEligibilityCacheStub: &balanceEligibilityCacheStub{},
+		subscription: &SubscriptionCacheData{
+			SubscriptionID: 19, Status: SubscriptionStatusActive, ExpiresAt: sub.ExpiresAt, DailyUsage: 5, Version: now.UnixMicro(),
+		},
+	}
+	repo := &fixedChargeSubscriptionRepoStub{sub: sub}
+	svc := NewBillingCacheService(cache, nil, repo, nil, nil, nil, &config.Config{}, nil)
+	t.Cleanup(svc.Stop)
+	group := &Group{ID: 10, SubscriptionType: SubscriptionTypeSubscription, DailyLimitUSD: &limit}
+	require.NoError(t, svc.CheckBillingEligibility(context.Background(), &User{ID: 1}, nil, group, sub, ""))
+
+	// If the authentication snapshot itself is stale, fail instead of billing
+	// the previous owner or pairing its limits with fresh usage.
+	stale := *sub
+	stale.ID = 19
+	cache.subscription = nil
+	require.ErrorIs(t, svc.CheckBillingEligibility(context.Background(), &User{ID: 1}, nil, group, &stale, ""), ErrSubscriptionInvalid)
+}
+
 func (s *balanceEligibilityCacheStub) GetUserBalance(context.Context, int64) (float64, error) {
 	if s.cacheMissAfterInvalidate && s.invalidated.Load() {
 		return 0, errors.New("cache miss")

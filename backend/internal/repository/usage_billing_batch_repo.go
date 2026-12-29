@@ -105,6 +105,9 @@ func validateUsageBillingBatch(cmds []*service.UsageBillingCommand) (int64, erro
 		if cmd == nil {
 			return 0, errUsageBillingBatchNilCommand
 		}
+		if cmd.HybridGroupID > 0 {
+			return 0, errors.New("hybrid usage requires single-request settlement")
+		}
 		cmd.Normalize()
 		if cmd.RequestID == "" {
 			return 0, service.ErrUsageBillingRequestIDRequired
@@ -325,14 +328,31 @@ func groupUsageBillingAmounts(cmds []*service.UsageBillingCommand, applied []boo
 }
 
 func applyUsageBillingBatchSubscriptions(ctx context.Context, tx *sql.Tx, cmds []*service.UsageBillingCommand, applied []bool) error {
-	groups, ids := groupUsageBillingAmounts(cmds, applied, func(cmd *service.UsageBillingCommand) (int64, float64, bool) {
-		if cmd.SubscriptionID == nil {
-			return 0, 0, false
+	type subEntry struct {
+		sum     decimal.Decimal
+		groupID int64
+		indexes []int
+	}
+	entries := map[int64]*subEntry{}
+	var ids []int64
+	for i, cmd := range cmds {
+		if !applied[i] || cmd.SubscriptionID == nil {
+			continue
 		}
-		return *cmd.SubscriptionID, cmd.SubscriptionCost, true
-	})
+		id := *cmd.SubscriptionID
+		e, ok := entries[id]
+		if !ok {
+			e = &subEntry{groupID: cmd.SubscriptionGroupID}
+			entries[id] = e
+			ids = append(ids, id)
+		}
+		e.sum = e.sum.Add(usageBillingAmount(cmd.SubscriptionCost))
+		e.indexes = append(e.indexes, i)
+	}
+	sort.Slice(ids, func(a, b int) bool { return ids[a] < ids[b] })
 	for _, id := range ids {
-		if err := incrementUsageBillingSubscription(ctx, tx, id, groups[id].sum.InexactFloat64()); err != nil {
+		e := entries[id]
+		if err := incrementUsageBillingSubscription(ctx, tx, id, e.sum.InexactFloat64(), e.groupID); err != nil {
 			return err
 		}
 	}

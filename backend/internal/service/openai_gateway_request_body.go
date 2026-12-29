@@ -193,6 +193,29 @@ func gjsonObjectHasMembers(value gjson.Result) bool {
 	return has
 }
 
+// stripOpenAIResponsesOutputTokenLimitsForAccount keeps client output limits
+// out of API-key OpenAI Responses requests, including the legacy max_tokens
+// alias that would otherwise be normalized into max_output_tokens.
+func stripOpenAIResponsesOutputTokenLimitsForAccount(account *Account, body []byte) ([]byte, error) {
+	if account == nil || !account.IsOpenAIApiKey() {
+		return body, nil
+	}
+	if account.Platform == PlatformOllamaCloud || isOllamaCloudBaseURL(ollamaCloudResponsesUpstreamBaseURL(account)) {
+		return body, nil
+	}
+	for _, field := range []string{"max_output_tokens", "max_tokens"} {
+		if !gjson.GetBytes(body, field).Exists() {
+			continue
+		}
+		next, err := sjson.DeleteBytes(body, field)
+		if err != nil {
+			return nil, fmt.Errorf("strip OpenAI Responses %s: %w", field, err)
+		}
+		body = next
+	}
+	return body, nil
+}
+
 func deleteOpenAIResponsesNoneReasoningEffortFromObject(account *Account, body map[string]any) {
 	if body == nil || shouldPreserveOpenAIResponsesNoneReasoningEffort(account) {
 		return
@@ -1216,14 +1239,17 @@ func (s *OpenAIGatewayService) replaceModelInResponseBody(body []byte, fromModel
 	if fromModel == "" || toModel == "" || fromModel == toModel || !gjson.ValidBytes(body) {
 		return body
 	}
-	if m := gjson.GetBytes(body, "model"); m.Type == gjson.String {
-		newBody, err := sjson.SetBytes(body, "model", toModel)
-		if err != nil {
-			return body
+	updated := body
+	for _, path := range []string{"model", "response.model"} {
+		if m := gjson.GetBytes(updated, path); m.Type == gjson.String {
+			var err error
+			updated, err = sjson.SetBytes(updated, path, toModel)
+			if err != nil {
+				return body
+			}
 		}
-		return newBody
 	}
-	return body
+	return updated
 }
 
 func getOpenAIReasoningEffortFromReqBody(reqBody map[string]any, requestedModel string) (value string, present bool) {

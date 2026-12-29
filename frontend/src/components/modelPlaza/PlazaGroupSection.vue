@@ -26,14 +26,17 @@
           {{ t('modelPlaza.badges.exclusive') }}
         </span>
         <span
-          v-if="group.subscription_type === 'subscription'"
+          v-if="group.subscription_type === 'subscription' || group.subscription_type === 'subscription_balance'"
           class="inline-flex items-center rounded-md bg-violet-50 px-2 py-0.5 text-xs font-medium text-violet-600 dark:bg-violet-900/20 dark:text-violet-400"
         >
-          {{ t('modelPlaza.badges.subscription') }}
+          {{ group.subscription_type === 'subscription_balance' ? t('admin.groups.subscription.hybridBadge') : t('modelPlaza.badges.subscription') }}
         </span>
       </div>
       <p v-if="group.description" class="mt-2 text-sm text-gray-500 dark:text-dark-400">
         {{ group.description }}
+      </p>
+      <p v-if="group.subscription_type === 'subscription_balance'" class="mt-1.5 text-xs text-gray-500 dark:text-dark-400">
+        {{ t('modelPlaza.detail.hybridRateNote', { balance: group.user_rate_multiplier ?? group.rate_multiplier, quota: group.user_rate_multiplier ?? group.subscription_rate_multiplier ?? group.rate_multiplier }) }}
       </p>
       <p
         v-if="peakNote"

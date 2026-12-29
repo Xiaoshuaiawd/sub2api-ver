@@ -124,7 +124,7 @@
                 <!-- Header: platform badge + plan name -->
                 <div class="mb-3 flex flex-wrap items-center gap-2">
                   <span :class="['rounded-md border px-2 py-0.5 text-xs font-medium', planBadgeClass]">
-                    {{ platformLabel(selectedPlan.group_platform || '') }}
+                    {{ selectedPlanPlatformLabel }}
                   </span>
                   <h3 class="text-lg font-bold text-gray-900 dark:text-white">{{ selectedPlan.name }}</h3>
                 </div>
@@ -140,15 +140,20 @@
                 <p v-if="selectedPlan.description" class="mt-2 text-sm leading-relaxed text-gray-500 dark:text-gray-400">
                   {{ selectedPlan.description }}
                 </p>
+                <div v-if="selectedPlan.groups && selectedPlan.groups.length > 1" class="mt-3 flex flex-wrap items-center gap-1.5 text-xs">
+                  <span class="text-gray-500 dark:text-gray-400">{{ t('payment.planCard.availableGroups') }}:</span>
+                  <span v-for="group in selectedPlan.groups" :key="group.id" class="rounded bg-gray-100 px-2 py-1 text-gray-700 dark:bg-dark-700 dark:text-dark-200">{{ group.name }} (×{{ group.rate_multiplier }})</span>
+                </div>
+                <p v-if="selectedPlan.groups && selectedPlan.groups.length > 1" class="mt-2 text-xs text-gray-500 dark:text-gray-400">{{ t('payment.planCard.sharedQuotaHint') }}</p>
                 <!-- Rate + Limits grid -->
                 <div class="mt-3 grid grid-cols-2 gap-3">
                   <div>
                     <span class="text-xs text-gray-400 dark:text-gray-500">{{ t('payment.planCard.rate') }}</span>
                     <div class="flex items-baseline">
-                      <span :class="['text-lg font-bold', planTextClass]">×{{ selectedPlan.rate_multiplier ?? 1 }}</span>
+                      <span :class="['text-lg font-bold', planTextClass]">{{ (selectedPlan.groups?.length || 0) > 1 ? t('payment.planCard.variesByGroup') : `×${selectedPlan.rate_multiplier ?? 1}` }}</span>
                     </div>
                   </div>
-                  <div v-if="planHasPeakRate(selectedPlan)">
+                  <div v-if="(selectedPlan.groups?.length || 0) <= 1 && planHasPeakRate(selectedPlan)">
                     <span class="text-xs text-gray-400 dark:text-gray-500">{{ t('payment.planCard.peakRate') }}</span>
                     <div class="text-sm font-semibold text-amber-700 dark:text-amber-300">
                       {{ planPeakRateLabel(selectedPlan) }}
@@ -172,14 +177,23 @@
                   </div>
                 </div>
               </div>
-              <div v-if="enabledMethods.length >= 1" class="card p-6">
+              <div v-if="subMethodOptions.length > 0" class="card p-6">
                 <PaymentMethodSelector
                   :methods="subMethodOptions"
                   :selected="selectedMethod"
                   @select="selectedMethod = $event"
                 />
+                <div v-if="selectedMethod === 'wallet' || !walletCanPay" class="mt-4 rounded-xl bg-slate-50 px-4 py-3 text-sm dark:bg-dark-700/60" data-testid="wallet-balance-info">
+                  <div class="flex items-center justify-between gap-3 text-slate-600 dark:text-dark-200">
+                    <span>{{ t('payment.walletBalance') }}</span>
+                    <span class="font-semibold tabular-nums text-slate-900 dark:text-white">${{ walletBalance.toFixed(2) }}</span>
+                  </div>
+                  <p v-if="selectedMethod === 'wallet'" class="mt-2 text-xs text-slate-500 dark:text-dark-300">{{ t('payment.walletDeductionHint') }}</p>
+                  <p v-if="!walletCanPay" class="mt-2 text-red-600 dark:text-red-400">{{ t('payment.walletInsufficient') }}</p>
+                  <button v-if="!walletCanPay && !checkout.balance_disabled" type="button" class="mt-2 text-sm font-semibold text-primary-600 underline-offset-2 hover:underline dark:text-primary-400" @click="selectedPlan = null; activeTab = 'recharge'">{{ t('payment.walletRecharge') }}</button>
+                </div>
               </div>
-              <div v-if="feeRate > 0 && selectedPlan.price > 0" class="card p-6">
+              <div v-if="selectedMethod !== 'wallet' && feeRate > 0 && selectedPlan.price > 0" class="card p-6">
                 <div class="space-y-2 text-sm">
                   <div class="flex justify-between">
                     <span class="text-gray-500 dark:text-gray-400">{{ t('payment.amountLabel') }}</span>
@@ -195,12 +209,19 @@
                   </div>
                 </div>
               </div>
+              <label v-if="selectedPlanOverlapsSubscription" class="block">
+                <span class="mb-1 block text-sm font-medium">{{ t('payment.renewalMode') }}</span>
+                <select v-model="renewalMode" class="input" :disabled="submitting">
+                  <option value="extend">{{ t('payment.renewalExtend') }}</option>
+                  <option value="restart">{{ t('payment.renewalRestart') }}</option>
+                </select>
+              </label>
               <button :class="['btn w-full py-3 text-base font-medium', paymentButtonClass]" :disabled="!canSubmitSubscription || submitting" @click="confirmSubscribe">
                 <span v-if="submitting" class="flex items-center justify-center gap-2">
                   <span class="h-4 w-4 animate-spin rounded-full border-2 border-white border-t-transparent"></span>
                   {{ t('common.processing') }}
                 </span>
-                <span v-else>{{ t('payment.createOrder') }} {{ formatSelectedPaymentAmount(subTotalAmount) }}</span>
+                <span v-else>{{ selectedMethod === 'wallet' ? t('payment.walletPay') : t('payment.createOrder') }} {{ formatSelectedPaymentAmount(subTotalAmount) }}</span>
               </button>
               <button class="btn btn-secondary w-full" @click="selectedPlan = null">{{ t('common.cancel') }}</button>
             </template>
@@ -354,6 +375,9 @@ const activeTab = ref<'recharge' | 'subscription'>('recharge')
 const amount = ref<number | null>(null)
 const selectedMethod = ref('')
 const selectedPlan = ref<SubscriptionPlan | null>(null)
+const renewalMode = ref<'extend' | 'restart'>('extend')
+const walletPurchaseKey = ref('')
+const walletPurchasePlanID = ref<number | null>(null)
 const previewImage = ref('')
 
 const paymentPhase = ref<'select' | 'paying'>('select')
@@ -613,7 +637,7 @@ const globalMaxAmount = computed(() => {
 
 // Selected method's limits (for validation and error messages)
 const selectedLimit = computed(() => visibleMethods.value[selectedMethod.value])
-const selectedCurrency = computed(() => normalizePaymentCurrency(selectedLimit.value?.currency))
+const selectedCurrency = computed(() => selectedMethod.value === 'wallet' ? 'USD' : normalizePaymentCurrency(selectedLimit.value?.currency))
 const localeCode = computed(() => {
   const raw = i18n.locale as unknown
   if (typeof raw === 'string') return raw
@@ -721,10 +745,12 @@ const canSubmit = computed(() =>
 
 const subPaymentAmount = computed(() => {
   const price = selectedPlan.value?.price ?? 0
+  if (selectedMethod.value === 'wallet') return price
   return subscriptionPaymentAmountForCurrency(price, selectedCurrency.value)
 })
 
 const subFeeAmount = computed(() => {
+  if (selectedMethod.value === 'wallet') return 0
   if (feeRate.value <= 0 || subPaymentAmount.value <= 0) return 0
   return ceilPaymentAmount((subPaymentAmount.value * feeRate.value) / 100, selectedCurrency.value)
 })
@@ -741,10 +767,17 @@ function subscriptionTotalAmountForCurrency(value: number, currency: string): nu
   return roundPaymentAmount(paymentAmount + fee, currency)
 }
 
-// Subscription-specific: method options based on gateway pay amount
+const walletBalance = computed(() => user.value?.balance ?? 0)
+const walletCanPay = computed(() => selectedPlan.value !== null && selectedPlan.value.price > 0 && walletBalance.value >= selectedPlan.value.price)
+
+// Subscription-specific: method options based on gateway pay amount.
 const subMethodOptions = computed<PaymentMethodOption[]>(() => {
   const price = selectedPlan.value?.price ?? 0
-  return enabledMethods.value.map((type) => {
+  const methods: PaymentMethodOption[] = [{
+    type: 'wallet', display_name: t('payment.methods.wallet'), fee_rate: 0,
+    available: walletCanPay.value,
+  }]
+  return methods.concat(enabledMethods.value.map((type) => {
     const ml = visibleMethods.value[type]
     const currency = normalizePaymentCurrency(ml?.currency)
     return {
@@ -753,14 +786,21 @@ const subMethodOptions = computed<PaymentMethodOption[]>(() => {
       fee_rate: ml?.fee_rate ?? 0,
       available: ml?.available !== false && amountFitsMethod(subscriptionTotalAmountForCurrency(price, currency), type),
     }
-  })
+  }))
 })
 
 const canSubmitSubscription = computed(() =>
   selectedPlan.value !== null
-    && amountFitsMethod(subTotalAmount.value, selectedMethod.value)
-    && selectedLimit.value?.available !== false
+    && (selectedMethod.value === 'wallet'
+      ? walletCanPay.value
+      : amountFitsMethod(subTotalAmount.value, selectedMethod.value)
+        && selectedLimit.value?.available !== false)
 )
+
+watch(activeTab, (tab) => {
+  if (tab === 'recharge' && selectedMethod.value === 'wallet') selectedMethod.value = enabledMethods.value[0] || ''
+  if (tab === 'subscription' && !selectedMethod.value) selectedMethod.value = 'wallet'
+})
 
 // Auto-switch to first available method when current selection can't handle the amount
 watch(() => [payBaseAmount.value, selectedMethod.value] as const, ([amt, method]) => {
@@ -782,14 +822,25 @@ const paymentButtonClass = computed(() => {
 
 // Subscription confirm: platform accent colors (clean card, no gradient)
 const planBadgeClass = computed(() => platformBadgeClass(selectedPlan.value?.group_platform || ''))
+const selectedPlanPlatformLabel = computed(() => new Set(selectedPlan.value?.groups?.map(group => group.platform) || []).size > 1
+  ? t('payment.planCard.multiplePlatforms')
+  : platformLabel(selectedPlan.value?.group_platform || ''))
 const planTextClass = computed(() => platformTextClass(selectedPlan.value?.group_platform || ''))
 
 // Renewal modal state
 const showRenewalModal = ref(false)
 const renewGroupId = ref<number | null>(null)
+const planCoversGroup = (plan: SubscriptionPlan, groupId: number) =>
+  plan.group_id === groupId || Boolean(plan.group_ids?.includes(groupId))
+const selectedPlanOverlapsSubscription = computed(() => {
+  const plan = selectedPlan.value
+  return plan != null && activeSubscriptions.value.some(sub =>
+    (sub.group_ids ?? [sub.group_id]).some(groupID => planCoversGroup(plan, groupID)))
+})
+watch([selectedPlan, renewalMode], () => { walletPurchaseKey.value = '' })
 const renewalPlans = computed(() => {
   if (renewGroupId.value == null) return []
-  return checkout.value.plans.filter(p => p.group_id === renewGroupId.value)
+  return checkout.value.plans.filter(p => planCoversGroup(p, renewGroupId.value!))
 })
 
 const planValiditySuffix = computed(() => {
@@ -806,14 +857,18 @@ function planPeakRateLabel(plan: SubscriptionPlan): string {
 }
 
 function selectPlan(plan: SubscriptionPlan) {
+  if (walletPurchasePlanID.value !== plan.id) walletPurchaseKey.value = ''
   selectedPlan.value = plan
+  if (!enabledMethods.value.length) selectedMethod.value = 'wallet'
   errorMessage.value = ''
 }
 
 function selectPlanFromModal(plan: SubscriptionPlan) {
   showRenewalModal.value = false
   renewGroupId.value = null
+  if (walletPurchasePlanID.value !== plan.id) walletPurchaseKey.value = ''
   selectedPlan.value = plan
+  if (!enabledMethods.value.length) selectedMethod.value = 'wallet'
   errorMessage.value = ''
 }
 
@@ -830,6 +885,15 @@ async function handleSubmitRecharge() {
 async function confirmSubscribe() {
   if (!selectedPlan.value || submitting.value) return
   await createOrder(selectedPlan.value.price, 'subscription', selectedPlan.value.id)
+}
+
+function newWalletPurchaseKey(): string {
+  if (crypto.randomUUID) return crypto.randomUUID()
+  const bytes = crypto.getRandomValues(new Uint8Array(16))
+  bytes[6] = (bytes[6]! & 0x0f) | 0x40
+  bytes[8] = (bytes[8]! & 0x3f) | 0x80
+  const hex = Array.from(bytes, byte => byte.toString(16).padStart(2, '0')).join('')
+  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`
 }
 
 async function createOrder(orderAmount: number, orderType: OrderType, planId?: number, options: CreateOrderOptions = {}) {
@@ -852,11 +916,29 @@ async function createOrder(orderAmount: number, orderType: OrderType, planId?: n
     if (options.openid) {
       payload.openid = options.openid
     }
+    if (orderType === 'subscription' && !options.wechatResumeToken) {
+      payload.renewal_mode = renewalMode.value
+    }
     if (options.wechatResumeToken) {
       payload.wechat_resume_token = options.wechatResumeToken
     }
+    if (orderType === 'subscription' && requestType === 'wallet') {
+      if (walletPurchasePlanID.value !== planId) walletPurchaseKey.value = ''
+      walletPurchasePlanID.value = planId ?? null
+      walletPurchaseKey.value ||= newWalletPurchaseKey()
+      payload.idempotency_key = walletPurchaseKey.value
+    }
 
     const result = await paymentStore.createOrder(payload) as CreateOrderResult & { resume_token?: string }
+    if (requestType === 'wallet' && orderType === 'subscription') {
+      if (result.status !== 'COMPLETED') throw new Error('Wallet purchase did not complete')
+      void authStore.refreshUser().catch(() => {})
+      void subscriptionStore.fetchActiveSubscriptions(true).catch(() => {})
+      await router.push({ path: '/payment/result', query: { order_id: String(result.order_id) } })
+      walletPurchaseKey.value = ''
+      walletPurchasePlanID.value = null
+      return
+    }
     const openWindow = (url: string) => {
       const win = window.open(url, 'paymentPopup', getPaymentPopupFeatures())
       if (!win || win.closed) {
@@ -983,7 +1065,11 @@ async function createOrder(orderAmount: number, orderType: OrderType, planId?: n
     }
   } catch (err: unknown) {
     const apiErr = err as Record<string, unknown>
-    if (apiErr.reason === 'TOO_MANY_PENDING') {
+    if (requestType === 'wallet' && apiErr.reason === 'INSUFFICIENT_BALANCE') {
+      errorMessage.value = t('payment.walletInsufficient')
+      errorHintMessage.value = ''
+      authStore.refreshUser().catch(() => {})
+    } else if (apiErr.reason === 'TOO_MANY_PENDING') {
       const metadata = apiErr.metadata as Record<string, unknown> | undefined
       errorMessage.value = t('payment.errors.tooManyPending', { max: metadata?.max || '' })
       errorHintMessage.value = ''
@@ -1207,7 +1293,7 @@ onMounted(async () => {
       activeTab.value = 'subscription'
       if (route.query.group) {
         const groupId = Number(route.query.group)
-        const groupPlans = checkout.value.plans.filter(p => p.group_id === groupId)
+        const groupPlans = checkout.value.plans.filter(p => planCoversGroup(p, groupId))
         if (groupPlans.length === 1) {
           selectedPlan.value = groupPlans[0]
         } else if (groupPlans.length > 1) {

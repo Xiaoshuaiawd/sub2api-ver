@@ -69,7 +69,7 @@ func (s *OpenAIGatewayService) forwardChatCompletionsViaNativeAnthropic(
 		return nil, fmt.Errorf("convert chat completions to responses: %w", err)
 	}
 	// Resolve the mapped model before choosing its thinking/tool protocol.
-	billingModel := resolveOpenAIForwardModel(account, originalModel, defaultMappedModel)
+	billingModel := resolveOpenAIChannelForwardModel(account, originalModel, defaultMappedModel)
 	upstreamModel := normalizeOpenAIModelForUpstream(account, billingModel)
 	if err := validateClaude55Request(body, upstreamModel); err != nil {
 		writeChatCompletionsError(c, http.StatusBadRequest, "invalid_request_error", err.Error())
@@ -161,7 +161,11 @@ func (s *OpenAIGatewayService) forwardChatCompletionsViaNativeAnthropic(
 			(GetOpsCyberPolicy(c) != nil || GetOpsOpenAISafety(c) != nil) {
 			errType = "invalid_request_error"
 		}
-		writeChatCompletionsError(c, statusCode, errType, upstreamMsg)
+		if UpstreamErrorMessageLeaksModel(upstreamMsg) {
+			writeUpstreamModelLeakError(c)
+		} else {
+			writeChatCompletionsError(c, statusCode, errType, upstreamMsg)
+		}
 		return nil, fmt.Errorf("upstream error: %d %s", resp.StatusCode, upstreamMsg)
 	}
 

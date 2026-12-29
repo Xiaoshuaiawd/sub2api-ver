@@ -174,7 +174,7 @@
               <span
                 :class="[
                   'inline-block rounded-full px-2 py-0.5 text-xs font-medium',
-                  row.subscription_type === 'subscription'
+                  row.subscription_type !== 'standard'
                     ? 'bg-violet-100 text-violet-700 dark:bg-violet-900/30 dark:text-violet-400'
                     : 'bg-gray-100 text-gray-600 dark:bg-gray-700 dark:text-gray-300',
                 ]"
@@ -182,12 +182,14 @@
                 {{
                   row.subscription_type === "subscription"
                     ? t("admin.groups.subscription.subscription")
-                    : t("admin.groups.subscription.standard")
+                    : row.subscription_type === "subscription_balance"
+                      ? t("admin.groups.subscription.hybrid")
+                      : t("admin.groups.subscription.standard")
                 }}
               </span>
               <!-- Subscription Limits - compact single line -->
               <div
-                v-if="row.subscription_type === 'subscription'"
+                v-if="isSubscriptionQuotaGroup(row.subscription_type)"
                 class="space-y-0.5 text-xs text-gray-500 dark:text-gray-400"
               >
                 <div
@@ -263,10 +265,11 @@
             </div>
           </template>
 
-          <template #cell-rate_multiplier="{ value }">
-            <span class="text-sm text-gray-700 dark:text-gray-300"
-              >{{ value }}x</span
-            >
+          <template #cell-rate_multiplier="{ value, row }">
+            <span class="text-sm text-gray-700 dark:text-gray-300">
+              <template v-if="row.subscription_type === 'subscription_balance'">{{ t('admin.groups.balanceRateMultiplier') }}: {{ value }}x · {{ t('admin.groups.subscriptionRateMultiplier') }}: {{ row.subscription_rate_multiplier ?? value }}x</template>
+              <template v-else>{{ value }}x</template>
+            </span>
           </template>
 
           <template #cell-is_exclusive="{ value }">
@@ -603,7 +606,7 @@
         <template v-if="!authStore.isSimpleMode">
         <div>
           <label class="input-label">{{
-            t("admin.groups.form.rateMultiplier")
+            createForm.subscription_type === 'subscription_balance' ? t('admin.groups.balanceRateMultiplier') : t('admin.groups.form.rateMultiplier')
           }}</label>
           <input
             v-model.number="createForm.rate_multiplier"
@@ -615,6 +618,11 @@
             data-tour="group-form-multiplier"
           />
           <p class="input-hint">{{ t("admin.groups.rateMultiplierHint") }}</p>
+        </div>
+        <div v-if="createForm.subscription_type === 'subscription_balance'">
+          <label class="input-label" for="create-subscription-rate-multiplier">{{ t('admin.groups.subscriptionRateMultiplier') }}</label>
+          <input id="create-subscription-rate-multiplier" v-model.number="createForm.subscription_rate_multiplier" type="number" step="0.001" min="0.001" required class="input" />
+          <p class="input-hint">{{ t('admin.groups.subscriptionRateMultiplierHint') }}</p>
         </div>
         <div>
           <label class="input-label">{{ t("admin.groups.form.rpmLimit") }}</label>
@@ -702,7 +710,7 @@
 
           <!-- Subscription limits (only show when subscription type is selected) -->
           <div
-            v-if="createForm.subscription_type === 'subscription'"
+            v-if="isSubscriptionQuotaGroup(createForm.subscription_type)"
             class="space-y-4 border-l-2 border-primary-200 pl-4 dark:border-primary-800"
           >
             <div>
@@ -991,7 +999,10 @@
               </div>
             </div>
           </div>
-          <div v-if="createForm.platform === 'gemini' && createForm.allow_image_generation" class="mt-4 border-t border-dashed border-gray-200 pt-4 dark:border-dark-700">
+          <p v-if="createForm.platform === 'gemini' && createForm.subscription_type === 'subscription_balance'" class="mt-3 text-xs text-amber-700 dark:text-amber-400">
+            {{ t("admin.groups.imagePricing.hybridBatchUnsupported") }}
+          </p>
+          <div v-if="createForm.platform === 'gemini' && createForm.allow_image_generation && createForm.subscription_type !== 'subscription_balance'" class="mt-4 border-t border-dashed border-gray-200 pt-4 dark:border-dark-700">
             <label
               class="flex items-center gap-2 text-sm font-medium text-gray-700 dark:text-gray-300"
             >
@@ -1177,7 +1188,7 @@
         </div>
 
         <!-- 高峰时段倍率配置（仅订阅类型分组） -->
-        <div v-if="createForm.subscription_type === 'subscription'" class="border-t pt-4">
+        <div v-if="isSubscriptionQuotaGroup(createForm.subscription_type)" class="border-t pt-4">
           <div class="mb-4 grid grid-cols-1 gap-3 md:grid-cols-2">
             <label class="flex items-center gap-2 text-sm text-gray-700 dark:text-gray-300">
               <input
@@ -1860,7 +1871,7 @@
         <div
           v-if="
             ['anthropic', 'antigravity'].includes(createForm.platform) &&
-            createForm.subscription_type !== 'subscription'
+            createForm.subscription_type === 'standard'
           "
           class="border-t pt-4"
         >
@@ -2119,13 +2130,14 @@
           <label class="input-label">{{
             t("admin.groups.form.platform")
           }}</label>
-          <Select
-            v-model="editForm.platform"
-            :options="platformOptions"
-            :disabled="true"
-            data-tour="group-form-platform"
-          />
-          <p class="input-hint">{{ t("admin.groups.platformNotEditable") }}</p>
+            <Select
+              v-model="editForm.platform"
+              :options="platformOptions"
+              :disabled="authStore.isSimpleMode"
+              data-testid="edit-group-platform"
+              data-tour="group-form-platform"
+            />
+          <p class="input-hint">{{ t(authStore.isSimpleMode ? "admin.groups.platformSimpleModeHint" : "admin.groups.platformEditHint") }}</p>
         </div>
         <template v-if="!authStore.isSimpleMode">
         <!-- 从分组复制账号（编辑时） -->
@@ -2209,7 +2221,7 @@
         </div>
         <div>
           <label class="input-label">{{
-            t("admin.groups.form.rateMultiplier")
+            editForm.subscription_type === 'subscription_balance' ? t('admin.groups.balanceRateMultiplier') : t('admin.groups.form.rateMultiplier')
           }}</label>
           <input
             v-model.number="editForm.rate_multiplier"
@@ -2220,6 +2232,11 @@
             class="input"
             data-tour="group-form-multiplier"
           />
+        </div>
+        <div v-if="editForm.subscription_type === 'subscription_balance'">
+          <label class="input-label" for="edit-subscription-rate-multiplier">{{ t('admin.groups.subscriptionRateMultiplier') }}</label>
+          <input id="edit-subscription-rate-multiplier" v-model.number="editForm.subscription_rate_multiplier" type="number" step="0.001" min="0.001" required class="input" />
+          <p class="input-hint">{{ t('admin.groups.subscriptionRateMultiplierHint') }}</p>
         </div>
         <div>
           <label class="input-label">{{ t("admin.groups.form.rpmLimit") }}</label>
@@ -2300,16 +2317,16 @@
             <Select
               v-model="editForm.subscription_type"
               :options="subscriptionTypeOptions"
-              :disabled="true"
+              data-testid="edit-group-billing-type"
             />
             <p class="input-hint">
-              {{ t("admin.groups.subscription.typeNotEditable") }}
+              {{ t("admin.groups.subscription.typeEditHint") }}
             </p>
           </div>
 
           <!-- Subscription limits (only show when subscription type is selected) -->
           <div
-            v-if="editForm.subscription_type === 'subscription'"
+            v-if="isSubscriptionQuotaGroup(editForm.subscription_type)"
             class="space-y-4 border-l-2 border-primary-200 pl-4 dark:border-primary-800"
           >
             <div>
@@ -2598,7 +2615,10 @@
               </div>
             </div>
           </div>
-          <div v-if="editForm.platform === 'gemini' && editForm.allow_image_generation" class="mt-4 border-t border-dashed border-gray-200 pt-4 dark:border-dark-700">
+          <p v-if="editForm.platform === 'gemini' && editForm.subscription_type === 'subscription_balance'" class="mt-3 text-xs text-amber-700 dark:text-amber-400">
+            {{ t("admin.groups.imagePricing.hybridBatchUnsupported") }}
+          </p>
+          <div v-if="editForm.platform === 'gemini' && editForm.allow_image_generation && editForm.subscription_type !== 'subscription_balance'" class="mt-4 border-t border-dashed border-gray-200 pt-4 dark:border-dark-700">
             <label
               class="flex items-center gap-2 text-sm font-medium text-gray-700 dark:text-gray-300"
             >
@@ -2784,7 +2804,7 @@
         </div>
 
         <!-- 高峰时段倍率配置（仅订阅类型分组） -->
-        <div v-if="editForm.subscription_type === 'subscription'" class="border-t pt-4">
+        <div v-if="isSubscriptionQuotaGroup(editForm.subscription_type)" class="border-t pt-4">
           <div class="mb-4 grid grid-cols-1 gap-3 md:grid-cols-2">
             <label class="flex items-center gap-2 text-sm text-gray-700 dark:text-gray-300">
               <input
@@ -3476,7 +3496,7 @@
         <div
           v-if="
             ['anthropic', 'antigravity'].includes(editForm.platform) &&
-            editForm.subscription_type !== 'subscription'
+            editForm.subscription_type === 'standard'
           "
           class="border-t pt-4"
         >
@@ -4622,7 +4642,11 @@ const editStatusOptions = computed(() => [
 const subscriptionTypeOptions = computed(() => [
   { value: "standard", label: t("admin.groups.subscription.standard") },
   { value: "subscription", label: t("admin.groups.subscription.subscription") },
+  { value: "subscription_balance", label: t("admin.groups.subscription.hybrid") },
 ]);
+
+const isSubscriptionQuotaGroup = (type: SubscriptionType) =>
+  type === "subscription" || type === "subscription_balance";
 
 // 降级分组选项（创建时）- 仅包含 anthropic 平台且未启用 claude_code_only 的分组
 const fallbackGroupOptions = computed(() => {
@@ -4669,7 +4693,7 @@ const invalidRequestFallbackOptions = computed(() => {
     (g) =>
       g.platform === "anthropic" &&
       g.status === "active" &&
-      g.subscription_type !== "subscription" &&
+      !isSubscriptionQuotaGroup(g.subscription_type) &&
       g.fallback_group_id_on_invalid_request === null,
   );
   eligibleGroups.forEach((g) => {
@@ -4688,7 +4712,7 @@ const invalidRequestFallbackOptionsForEdit = computed(() => {
     (g) =>
       g.platform === "anthropic" &&
       g.status === "active" &&
-      g.subscription_type !== "subscription" &&
+      !isSubscriptionQuotaGroup(g.subscription_type) &&
       g.fallback_group_id_on_invalid_request === null &&
       g.id !== currentId,
   );
@@ -4901,6 +4925,7 @@ const createForm = reactive({
   i18n: {} as GroupI18n,
   platform: "anthropic" as GroupPlatform,
   rate_multiplier: 1.0,
+  subscription_rate_multiplier: 1.0,
   is_exclusive: false,
   subscription_type: "standard" as SubscriptionType,
   daily_limit_usd: null as number | null,
@@ -5269,6 +5294,7 @@ const editForm = reactive({
   i18n: {} as GroupI18n,
   platform: "anthropic" as GroupPlatform,
   rate_multiplier: 1.0,
+  subscription_rate_multiplier: 1.0,
   is_exclusive: false,
   status: "active" as "active" | "inactive",
   subscription_type: "standard" as SubscriptionType,
@@ -5508,9 +5534,9 @@ const resetDisabledBatchImagePricing = (
     | "image_count_billing"
     | "batch_image_discount_multiplier"
     | "batch_image_hold_multiplier"
-  >,
+  > & { subscription_type: SubscriptionType },
 ) => {
-  if (form.platform !== "gemini" || !form.allow_image_generation) {
+  if (form.platform !== "gemini" || !form.allow_image_generation || form.subscription_type === "subscription_balance") {
     form.allow_batch_image_generation = false;
   }
   if (!form.allow_batch_image_generation) {
@@ -5530,7 +5556,7 @@ const deleteConfirmMessage = computed(() => {
   if (!deletingGroup.value) {
     return "";
   }
-  if (deletingGroup.value.subscription_type === "subscription") {
+  if (isSubscriptionQuotaGroup(deletingGroup.value.subscription_type)) {
     return t("admin.groups.deleteConfirmSubscription", {
       name: deletingGroup.value.name,
     });
@@ -5755,6 +5781,7 @@ const closeCreateModal = () => {
   createForm.i18n = {};
   createForm.platform = "anthropic";
   createForm.rate_multiplier = 1.0;
+  createForm.subscription_rate_multiplier = 1.0;
   createForm.is_exclusive = false;
   createForm.subscription_type = "standard";
   createForm.daily_limit_usd = null;
@@ -5902,6 +5929,7 @@ const handleCreateGroup = async () => {
     // 构建请求数据，包含模型路由配置
     const requestData = {
       ...createGroupForm,
+      subscription_rate_multiplier: createForm.subscription_type === 'subscription_balance' ? createForm.subscription_rate_multiplier : undefined,
       force_openai_fast: normalizeGroupOpenAIFast(
         createForm.platform,
         createForm.force_openai_fast,
@@ -6051,6 +6079,7 @@ const handleEdit = async (group: AdminGroup) => {
   );
   editForm.platform = group.platform;
   editForm.rate_multiplier = group.rate_multiplier;
+  editForm.subscription_rate_multiplier = group.subscription_rate_multiplier ?? group.rate_multiplier;
   editForm.is_exclusive = group.is_exclusive;
   editForm.status = group.status;
   editForm.subscription_type = group.subscription_type || "standard";
@@ -6255,6 +6284,7 @@ const handleUpdateGroup = async () => {
     // 转换 fallback_group_id: null -> 0 (后端使用 0 表示清除)
     const payload = {
       ...editForm,
+      subscription_rate_multiplier: editForm.subscription_type === 'subscription_balance' ? editForm.subscription_rate_multiplier : undefined,
       force_openai_fast: normalizeGroupOpenAIFast(
         editForm.platform,
         editForm.force_openai_fast,
@@ -6669,15 +6699,16 @@ const confirmDelete = async () => {
 watch(
   () => createForm.subscription_type,
   (newVal) => {
-    if (newVal === "subscription") {
-      createForm.is_exclusive = true;
+    if (newVal !== "standard") {
       createForm.fallback_group_id_on_invalid_request = null;
+      if (newVal === "subscription") createForm.is_exclusive = true;
     } else {
       createForm.peak_rate_enabled = false;
       createForm.peak_start = "";
       createForm.peak_end = "";
       createForm.peak_rate_multiplier = 1.0;
     }
+    resetDisabledBatchImagePricing(createForm);
   },
 );
 
@@ -6685,12 +6716,15 @@ watch(
 watch(
   () => editForm.subscription_type,
   (newVal) => {
-    if (newVal !== "subscription") {
+    if (newVal !== "standard") {
+      editForm.fallback_group_id_on_invalid_request = null;
+    } else {
       editForm.peak_rate_enabled = false;
       editForm.peak_start = "";
       editForm.peak_end = "";
       editForm.peak_rate_multiplier = 1.0;
     }
+    resetDisabledBatchImagePricing(editForm);
   },
 );
 
@@ -6754,7 +6788,10 @@ watch(
 
 watch(
   () => editForm.platform,
-  (newVal) => {
+  (newVal, oldVal) => {
+    if (newVal !== oldVal) {
+      editForm.copy_accounts_from_group_ids = [];
+    }
     if (!["anthropic", "antigravity"].includes(newVal)) {
       editForm.fallback_group_id_on_invalid_request = null;
     }

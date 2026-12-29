@@ -99,6 +99,7 @@ func createGroupRecord(ctx context.Context, client *dbent.Client, groupIn *servi
 		SetDescription(groupIn.Description).
 		SetPlatform(groupIn.Platform).
 		SetRateMultiplier(groupIn.RateMultiplier).
+		SetNillableSubscriptionRateMultiplier(groupIn.SubscriptionRateMultiplier).
 		SetSortOrder(groupIn.SortOrder).
 		SetIsExclusive(groupIn.IsExclusive).
 		SetStatus(groupIn.Status).
@@ -294,6 +295,7 @@ func (r *groupRepository) Update(ctx context.Context, groupIn *service.Group) er
 		SetDescription(groupIn.Description).
 		SetPlatform(groupIn.Platform).
 		SetRateMultiplier(groupIn.RateMultiplier).
+		SetNillableSubscriptionRateMultiplier(groupIn.SubscriptionRateMultiplier).
 		SetIsExclusive(groupIn.IsExclusive).
 		SetStatus(groupIn.Status).
 		SetSubscriptionType(groupIn.SubscriptionType).
@@ -347,6 +349,9 @@ func (r *groupRepository) Update(ctx context.Context, groupIn *service.Group) er
 		SetProfitSafetyBuffer(groupIn.ProfitSafetyBuffer)
 
 	// 显式处理可空字段：nil 需要 clear，非 nil 需要 set。
+	if groupIn.SubscriptionRateMultiplier == nil {
+		builder = builder.ClearSubscriptionRateMultiplier()
+	}
 	if groupIn.DailyLimitUSD != nil {
 		builder = builder.SetDailyLimitUsd(*groupIn.DailyLimitUSD)
 	} else {
@@ -916,6 +921,20 @@ func (r *groupRepository) deleteCascade(ctx context.Context, id int64, requireEm
 	if lockedID == 0 {
 		return nil, service.ErrGroupNotFound
 	}
+	if subscriptionType == service.SubscriptionTypeSubscription || subscriptionType == service.SubscriptionTypeSubscriptionBalance {
+		var hasSharedSubscriptions bool
+		if err := scanSingleRow(ctx, exec, `SELECT EXISTS (
+			SELECT 1 FROM user_subscriptions
+			WHERE (group_id = $1 OR group_ids @> jsonb_build_array($1))
+			  AND deleted_at IS NULL AND status = 'active'
+			  AND expires_at > NOW() AND jsonb_array_length(group_ids) > 1
+		)`, []any{id}, &hasSharedSubscriptions); err != nil {
+			return nil, err
+		}
+		if hasSharedSubscriptions {
+			return nil, service.ErrGroupHasSharedSubscriptions
+		}
+	}
 	if requireEmpty {
 		var hasAccount bool
 		if err := scanSingleRow(ctx, exec, `SELECT EXISTS (
@@ -931,7 +950,7 @@ func (r *groupRepository) deleteCascade(ctx context.Context, id int64, requireEm
 	}
 
 	var affectedUserIDs []int64
-	if subscriptionType == service.SubscriptionTypeSubscription {
+	if subscriptionType == service.SubscriptionTypeSubscription || subscriptionType == service.SubscriptionTypeSubscriptionBalance {
 		// 只查询未软删除的订阅，避免通知已取消订阅的用户
 		rows, err := exec.QueryContext(ctx, "SELECT user_id FROM user_subscriptions WHERE group_id = $1 AND deleted_at IS NULL", id)
 		if err != nil {

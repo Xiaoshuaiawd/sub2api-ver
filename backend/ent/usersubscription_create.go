@@ -79,6 +79,124 @@ func (_c *UserSubscriptionCreate) SetGroupID(v int64) *UserSubscriptionCreate {
 	return _c
 }
 
+// SetGroupIds sets the "group_ids" field.
+func (_c *UserSubscriptionCreate) SetGroupIds(v []int64) *UserSubscriptionCreate {
+	_c.mutation.SetGroupIds(v)
+	return _c
+}
+
+// SetPlanID sets the "plan_id" field.
+func (_c *UserSubscriptionCreate) SetPlanID(v int64) *UserSubscriptionCreate {
+	_c.mutation.SetPlanID(v)
+	return _c
+}
+
+// SetNillablePlanID sets the "plan_id" field if the given value is not nil.
+func (_c *UserSubscriptionCreate) SetNillablePlanID(v *int64) *UserSubscriptionCreate {
+	if v != nil {
+		_c.SetPlanID(*v)
+	}
+	return _c
+}
+
+// SetDailyLimitUsd sets the "daily_limit_usd" field.
+func (_c *UserSubscriptionCreate) SetDailyLimitUsd(v float64) *UserSubscriptionCreate {
+	_c.mutation.SetDailyLimitUsd(v)
+	return _c
+}
+
+// SetNillableDailyLimitUsd sets the "daily_limit_usd" field if the given value is not nil.
+func (_c *UserSubscriptionCreate) SetNillableDailyLimitUsd(v *float64) *UserSubscriptionCreate {
+	if v != nil {
+		_c.SetDailyLimitUsd(*v)
+	}
+	return _c
+}
+
+// SetWeeklyLimitUsd sets the "weekly_limit_usd" field.
+func (_c *UserSubscriptionCreate) SetWeeklyLimitUsd(v float64) *UserSubscriptionCreate {
+	_c.mutation.SetWeeklyLimitUsd(v)
+	return _c
+}
+
+// SetNillableWeeklyLimitUsd sets the "weekly_limit_usd" field if the given value is not nil.
+func (_c *UserSubscriptionCreate) SetNillableWeeklyLimitUsd(v *float64) *UserSubscriptionCreate {
+	if v != nil {
+		_c.SetWeeklyLimitUsd(*v)
+	}
+	return _c
+}
+
+// SetMonthlyLimitUsd sets the "monthly_limit_usd" field.
+func (_c *UserSubscriptionCreate) SetMonthlyLimitUsd(v float64) *UserSubscriptionCreate {
+	_c.mutation.SetMonthlyLimitUsd(v)
+	return _c
+}
+
+// SetNillableMonthlyLimitUsd sets the "monthly_limit_usd" field if the given value is not nil.
+func (_c *UserSubscriptionCreate) SetNillableMonthlyLimitUsd(v *float64) *UserSubscriptionCreate {
+	if v != nil {
+		_c.SetMonthlyLimitUsd(*v)
+	}
+	return _c
+}
+
+// SetPendingPlanID sets the "pending_plan_id" field.
+func (_c *UserSubscriptionCreate) SetPendingPlanID(v int64) *UserSubscriptionCreate {
+	_c.mutation.SetPendingPlanID(v)
+	return _c
+}
+
+// SetNillablePendingPlanID sets the "pending_plan_id" field if the given value is not nil.
+func (_c *UserSubscriptionCreate) SetNillablePendingPlanID(v *int64) *UserSubscriptionCreate {
+	if v != nil {
+		_c.SetPendingPlanID(*v)
+	}
+	return _c
+}
+
+// SetPendingDailyLimitUsd sets the "pending_daily_limit_usd" field.
+func (_c *UserSubscriptionCreate) SetPendingDailyLimitUsd(v float64) *UserSubscriptionCreate {
+	_c.mutation.SetPendingDailyLimitUsd(v)
+	return _c
+}
+
+// SetNillablePendingDailyLimitUsd sets the "pending_daily_limit_usd" field if the given value is not nil.
+func (_c *UserSubscriptionCreate) SetNillablePendingDailyLimitUsd(v *float64) *UserSubscriptionCreate {
+	if v != nil {
+		_c.SetPendingDailyLimitUsd(*v)
+	}
+	return _c
+}
+
+// SetPendingWeeklyLimitUsd sets the "pending_weekly_limit_usd" field.
+func (_c *UserSubscriptionCreate) SetPendingWeeklyLimitUsd(v float64) *UserSubscriptionCreate {
+	_c.mutation.SetPendingWeeklyLimitUsd(v)
+	return _c
+}
+
+// SetNillablePendingWeeklyLimitUsd sets the "pending_weekly_limit_usd" field if the given value is not nil.
+func (_c *UserSubscriptionCreate) SetNillablePendingWeeklyLimitUsd(v *float64) *UserSubscriptionCreate {
+	if v != nil {
+		_c.SetPendingWeeklyLimitUsd(*v)
+	}
+	return _c
+}
+
+// SetPendingMonthlyLimitUsd sets the "pending_monthly_limit_usd" field.
+func (_c *UserSubscriptionCreate) SetPendingMonthlyLimitUsd(v float64) *UserSubscriptionCreate {
+	_c.mutation.SetPendingMonthlyLimitUsd(v)
+	return _c
+}
+
+// SetNillablePendingMonthlyLimitUsd sets the "pending_monthly_limit_usd" field if the given value is not nil.
+func (_c *UserSubscriptionCreate) SetNillablePendingMonthlyLimitUsd(v *float64) *UserSubscriptionCreate {
+	if v != nil {
+		_c.SetPendingMonthlyLimitUsd(*v)
+	}
+	return _c
+}
+
 // SetStartsAt sets the "starts_at" field.
 func (_c *UserSubscriptionCreate) SetStartsAt(v time.Time) *UserSubscriptionCreate {
 	_c.mutation.SetStartsAt(v)
@@ -326,6 +444,10 @@ func (_c *UserSubscriptionCreate) defaults() error {
 		v := usersubscription.DefaultUpdatedAt()
 		_c.mutation.SetUpdatedAt(v)
 	}
+	if _, ok := _c.mutation.GroupIds(); !ok {
+		v := usersubscription.DefaultGroupIds
+		_c.mutation.SetGroupIds(v)
+	}
 	if _, ok := _c.mutation.Status(); !ok {
 		v := usersubscription.DefaultStatus
 		_c.mutation.SetStatus(v)
@@ -365,6 +487,9 @@ func (_c *UserSubscriptionCreate) check() error {
 	}
 	if _, ok := _c.mutation.GroupID(); !ok {
 		return &ValidationError{Name: "group_id", err: errors.New(`ent: missing required field "UserSubscription.group_id"`)}
+	}
+	if _, ok := _c.mutation.GroupIds(); !ok {
+		return &ValidationError{Name: "group_ids", err: errors.New(`ent: missing required field "UserSubscription.group_ids"`)}
 	}
 	if _, ok := _c.mutation.StartsAt(); !ok {
 		return &ValidationError{Name: "starts_at", err: errors.New(`ent: missing required field "UserSubscription.starts_at"`)}
@@ -436,6 +561,42 @@ func (_c *UserSubscriptionCreate) createSpec() (*UserSubscription, *sqlgraph.Cre
 	if value, ok := _c.mutation.DeletedAt(); ok {
 		_spec.SetField(usersubscription.FieldDeletedAt, field.TypeTime, value)
 		_node.DeletedAt = &value
+	}
+	if value, ok := _c.mutation.GroupIds(); ok {
+		_spec.SetField(usersubscription.FieldGroupIds, field.TypeJSON, value)
+		_node.GroupIds = value
+	}
+	if value, ok := _c.mutation.PlanID(); ok {
+		_spec.SetField(usersubscription.FieldPlanID, field.TypeInt64, value)
+		_node.PlanID = &value
+	}
+	if value, ok := _c.mutation.DailyLimitUsd(); ok {
+		_spec.SetField(usersubscription.FieldDailyLimitUsd, field.TypeFloat64, value)
+		_node.DailyLimitUsd = &value
+	}
+	if value, ok := _c.mutation.WeeklyLimitUsd(); ok {
+		_spec.SetField(usersubscription.FieldWeeklyLimitUsd, field.TypeFloat64, value)
+		_node.WeeklyLimitUsd = &value
+	}
+	if value, ok := _c.mutation.MonthlyLimitUsd(); ok {
+		_spec.SetField(usersubscription.FieldMonthlyLimitUsd, field.TypeFloat64, value)
+		_node.MonthlyLimitUsd = &value
+	}
+	if value, ok := _c.mutation.PendingPlanID(); ok {
+		_spec.SetField(usersubscription.FieldPendingPlanID, field.TypeInt64, value)
+		_node.PendingPlanID = &value
+	}
+	if value, ok := _c.mutation.PendingDailyLimitUsd(); ok {
+		_spec.SetField(usersubscription.FieldPendingDailyLimitUsd, field.TypeFloat64, value)
+		_node.PendingDailyLimitUsd = &value
+	}
+	if value, ok := _c.mutation.PendingWeeklyLimitUsd(); ok {
+		_spec.SetField(usersubscription.FieldPendingWeeklyLimitUsd, field.TypeFloat64, value)
+		_node.PendingWeeklyLimitUsd = &value
+	}
+	if value, ok := _c.mutation.PendingMonthlyLimitUsd(); ok {
+		_spec.SetField(usersubscription.FieldPendingMonthlyLimitUsd, field.TypeFloat64, value)
+		_node.PendingMonthlyLimitUsd = &value
 	}
 	if value, ok := _c.mutation.StartsAt(); ok {
 		_spec.SetField(usersubscription.FieldStartsAt, field.TypeTime, value)
@@ -651,6 +812,210 @@ func (u *UserSubscriptionUpsert) SetGroupID(v int64) *UserSubscriptionUpsert {
 // UpdateGroupID sets the "group_id" field to the value that was provided on create.
 func (u *UserSubscriptionUpsert) UpdateGroupID() *UserSubscriptionUpsert {
 	u.SetExcluded(usersubscription.FieldGroupID)
+	return u
+}
+
+// SetGroupIds sets the "group_ids" field.
+func (u *UserSubscriptionUpsert) SetGroupIds(v []int64) *UserSubscriptionUpsert {
+	u.Set(usersubscription.FieldGroupIds, v)
+	return u
+}
+
+// UpdateGroupIds sets the "group_ids" field to the value that was provided on create.
+func (u *UserSubscriptionUpsert) UpdateGroupIds() *UserSubscriptionUpsert {
+	u.SetExcluded(usersubscription.FieldGroupIds)
+	return u
+}
+
+// SetPlanID sets the "plan_id" field.
+func (u *UserSubscriptionUpsert) SetPlanID(v int64) *UserSubscriptionUpsert {
+	u.Set(usersubscription.FieldPlanID, v)
+	return u
+}
+
+// UpdatePlanID sets the "plan_id" field to the value that was provided on create.
+func (u *UserSubscriptionUpsert) UpdatePlanID() *UserSubscriptionUpsert {
+	u.SetExcluded(usersubscription.FieldPlanID)
+	return u
+}
+
+// AddPlanID adds v to the "plan_id" field.
+func (u *UserSubscriptionUpsert) AddPlanID(v int64) *UserSubscriptionUpsert {
+	u.Add(usersubscription.FieldPlanID, v)
+	return u
+}
+
+// ClearPlanID clears the value of the "plan_id" field.
+func (u *UserSubscriptionUpsert) ClearPlanID() *UserSubscriptionUpsert {
+	u.SetNull(usersubscription.FieldPlanID)
+	return u
+}
+
+// SetDailyLimitUsd sets the "daily_limit_usd" field.
+func (u *UserSubscriptionUpsert) SetDailyLimitUsd(v float64) *UserSubscriptionUpsert {
+	u.Set(usersubscription.FieldDailyLimitUsd, v)
+	return u
+}
+
+// UpdateDailyLimitUsd sets the "daily_limit_usd" field to the value that was provided on create.
+func (u *UserSubscriptionUpsert) UpdateDailyLimitUsd() *UserSubscriptionUpsert {
+	u.SetExcluded(usersubscription.FieldDailyLimitUsd)
+	return u
+}
+
+// AddDailyLimitUsd adds v to the "daily_limit_usd" field.
+func (u *UserSubscriptionUpsert) AddDailyLimitUsd(v float64) *UserSubscriptionUpsert {
+	u.Add(usersubscription.FieldDailyLimitUsd, v)
+	return u
+}
+
+// ClearDailyLimitUsd clears the value of the "daily_limit_usd" field.
+func (u *UserSubscriptionUpsert) ClearDailyLimitUsd() *UserSubscriptionUpsert {
+	u.SetNull(usersubscription.FieldDailyLimitUsd)
+	return u
+}
+
+// SetWeeklyLimitUsd sets the "weekly_limit_usd" field.
+func (u *UserSubscriptionUpsert) SetWeeklyLimitUsd(v float64) *UserSubscriptionUpsert {
+	u.Set(usersubscription.FieldWeeklyLimitUsd, v)
+	return u
+}
+
+// UpdateWeeklyLimitUsd sets the "weekly_limit_usd" field to the value that was provided on create.
+func (u *UserSubscriptionUpsert) UpdateWeeklyLimitUsd() *UserSubscriptionUpsert {
+	u.SetExcluded(usersubscription.FieldWeeklyLimitUsd)
+	return u
+}
+
+// AddWeeklyLimitUsd adds v to the "weekly_limit_usd" field.
+func (u *UserSubscriptionUpsert) AddWeeklyLimitUsd(v float64) *UserSubscriptionUpsert {
+	u.Add(usersubscription.FieldWeeklyLimitUsd, v)
+	return u
+}
+
+// ClearWeeklyLimitUsd clears the value of the "weekly_limit_usd" field.
+func (u *UserSubscriptionUpsert) ClearWeeklyLimitUsd() *UserSubscriptionUpsert {
+	u.SetNull(usersubscription.FieldWeeklyLimitUsd)
+	return u
+}
+
+// SetMonthlyLimitUsd sets the "monthly_limit_usd" field.
+func (u *UserSubscriptionUpsert) SetMonthlyLimitUsd(v float64) *UserSubscriptionUpsert {
+	u.Set(usersubscription.FieldMonthlyLimitUsd, v)
+	return u
+}
+
+// UpdateMonthlyLimitUsd sets the "monthly_limit_usd" field to the value that was provided on create.
+func (u *UserSubscriptionUpsert) UpdateMonthlyLimitUsd() *UserSubscriptionUpsert {
+	u.SetExcluded(usersubscription.FieldMonthlyLimitUsd)
+	return u
+}
+
+// AddMonthlyLimitUsd adds v to the "monthly_limit_usd" field.
+func (u *UserSubscriptionUpsert) AddMonthlyLimitUsd(v float64) *UserSubscriptionUpsert {
+	u.Add(usersubscription.FieldMonthlyLimitUsd, v)
+	return u
+}
+
+// ClearMonthlyLimitUsd clears the value of the "monthly_limit_usd" field.
+func (u *UserSubscriptionUpsert) ClearMonthlyLimitUsd() *UserSubscriptionUpsert {
+	u.SetNull(usersubscription.FieldMonthlyLimitUsd)
+	return u
+}
+
+// SetPendingPlanID sets the "pending_plan_id" field.
+func (u *UserSubscriptionUpsert) SetPendingPlanID(v int64) *UserSubscriptionUpsert {
+	u.Set(usersubscription.FieldPendingPlanID, v)
+	return u
+}
+
+// UpdatePendingPlanID sets the "pending_plan_id" field to the value that was provided on create.
+func (u *UserSubscriptionUpsert) UpdatePendingPlanID() *UserSubscriptionUpsert {
+	u.SetExcluded(usersubscription.FieldPendingPlanID)
+	return u
+}
+
+// AddPendingPlanID adds v to the "pending_plan_id" field.
+func (u *UserSubscriptionUpsert) AddPendingPlanID(v int64) *UserSubscriptionUpsert {
+	u.Add(usersubscription.FieldPendingPlanID, v)
+	return u
+}
+
+// ClearPendingPlanID clears the value of the "pending_plan_id" field.
+func (u *UserSubscriptionUpsert) ClearPendingPlanID() *UserSubscriptionUpsert {
+	u.SetNull(usersubscription.FieldPendingPlanID)
+	return u
+}
+
+// SetPendingDailyLimitUsd sets the "pending_daily_limit_usd" field.
+func (u *UserSubscriptionUpsert) SetPendingDailyLimitUsd(v float64) *UserSubscriptionUpsert {
+	u.Set(usersubscription.FieldPendingDailyLimitUsd, v)
+	return u
+}
+
+// UpdatePendingDailyLimitUsd sets the "pending_daily_limit_usd" field to the value that was provided on create.
+func (u *UserSubscriptionUpsert) UpdatePendingDailyLimitUsd() *UserSubscriptionUpsert {
+	u.SetExcluded(usersubscription.FieldPendingDailyLimitUsd)
+	return u
+}
+
+// AddPendingDailyLimitUsd adds v to the "pending_daily_limit_usd" field.
+func (u *UserSubscriptionUpsert) AddPendingDailyLimitUsd(v float64) *UserSubscriptionUpsert {
+	u.Add(usersubscription.FieldPendingDailyLimitUsd, v)
+	return u
+}
+
+// ClearPendingDailyLimitUsd clears the value of the "pending_daily_limit_usd" field.
+func (u *UserSubscriptionUpsert) ClearPendingDailyLimitUsd() *UserSubscriptionUpsert {
+	u.SetNull(usersubscription.FieldPendingDailyLimitUsd)
+	return u
+}
+
+// SetPendingWeeklyLimitUsd sets the "pending_weekly_limit_usd" field.
+func (u *UserSubscriptionUpsert) SetPendingWeeklyLimitUsd(v float64) *UserSubscriptionUpsert {
+	u.Set(usersubscription.FieldPendingWeeklyLimitUsd, v)
+	return u
+}
+
+// UpdatePendingWeeklyLimitUsd sets the "pending_weekly_limit_usd" field to the value that was provided on create.
+func (u *UserSubscriptionUpsert) UpdatePendingWeeklyLimitUsd() *UserSubscriptionUpsert {
+	u.SetExcluded(usersubscription.FieldPendingWeeklyLimitUsd)
+	return u
+}
+
+// AddPendingWeeklyLimitUsd adds v to the "pending_weekly_limit_usd" field.
+func (u *UserSubscriptionUpsert) AddPendingWeeklyLimitUsd(v float64) *UserSubscriptionUpsert {
+	u.Add(usersubscription.FieldPendingWeeklyLimitUsd, v)
+	return u
+}
+
+// ClearPendingWeeklyLimitUsd clears the value of the "pending_weekly_limit_usd" field.
+func (u *UserSubscriptionUpsert) ClearPendingWeeklyLimitUsd() *UserSubscriptionUpsert {
+	u.SetNull(usersubscription.FieldPendingWeeklyLimitUsd)
+	return u
+}
+
+// SetPendingMonthlyLimitUsd sets the "pending_monthly_limit_usd" field.
+func (u *UserSubscriptionUpsert) SetPendingMonthlyLimitUsd(v float64) *UserSubscriptionUpsert {
+	u.Set(usersubscription.FieldPendingMonthlyLimitUsd, v)
+	return u
+}
+
+// UpdatePendingMonthlyLimitUsd sets the "pending_monthly_limit_usd" field to the value that was provided on create.
+func (u *UserSubscriptionUpsert) UpdatePendingMonthlyLimitUsd() *UserSubscriptionUpsert {
+	u.SetExcluded(usersubscription.FieldPendingMonthlyLimitUsd)
+	return u
+}
+
+// AddPendingMonthlyLimitUsd adds v to the "pending_monthly_limit_usd" field.
+func (u *UserSubscriptionUpsert) AddPendingMonthlyLimitUsd(v float64) *UserSubscriptionUpsert {
+	u.Add(usersubscription.FieldPendingMonthlyLimitUsd, v)
+	return u
+}
+
+// ClearPendingMonthlyLimitUsd clears the value of the "pending_monthly_limit_usd" field.
+func (u *UserSubscriptionUpsert) ClearPendingMonthlyLimitUsd() *UserSubscriptionUpsert {
+	u.SetNull(usersubscription.FieldPendingMonthlyLimitUsd)
 	return u
 }
 
@@ -951,6 +1316,244 @@ func (u *UserSubscriptionUpsertOne) SetGroupID(v int64) *UserSubscriptionUpsertO
 func (u *UserSubscriptionUpsertOne) UpdateGroupID() *UserSubscriptionUpsertOne {
 	return u.Update(func(s *UserSubscriptionUpsert) {
 		s.UpdateGroupID()
+	})
+}
+
+// SetGroupIds sets the "group_ids" field.
+func (u *UserSubscriptionUpsertOne) SetGroupIds(v []int64) *UserSubscriptionUpsertOne {
+	return u.Update(func(s *UserSubscriptionUpsert) {
+		s.SetGroupIds(v)
+	})
+}
+
+// UpdateGroupIds sets the "group_ids" field to the value that was provided on create.
+func (u *UserSubscriptionUpsertOne) UpdateGroupIds() *UserSubscriptionUpsertOne {
+	return u.Update(func(s *UserSubscriptionUpsert) {
+		s.UpdateGroupIds()
+	})
+}
+
+// SetPlanID sets the "plan_id" field.
+func (u *UserSubscriptionUpsertOne) SetPlanID(v int64) *UserSubscriptionUpsertOne {
+	return u.Update(func(s *UserSubscriptionUpsert) {
+		s.SetPlanID(v)
+	})
+}
+
+// AddPlanID adds v to the "plan_id" field.
+func (u *UserSubscriptionUpsertOne) AddPlanID(v int64) *UserSubscriptionUpsertOne {
+	return u.Update(func(s *UserSubscriptionUpsert) {
+		s.AddPlanID(v)
+	})
+}
+
+// UpdatePlanID sets the "plan_id" field to the value that was provided on create.
+func (u *UserSubscriptionUpsertOne) UpdatePlanID() *UserSubscriptionUpsertOne {
+	return u.Update(func(s *UserSubscriptionUpsert) {
+		s.UpdatePlanID()
+	})
+}
+
+// ClearPlanID clears the value of the "plan_id" field.
+func (u *UserSubscriptionUpsertOne) ClearPlanID() *UserSubscriptionUpsertOne {
+	return u.Update(func(s *UserSubscriptionUpsert) {
+		s.ClearPlanID()
+	})
+}
+
+// SetDailyLimitUsd sets the "daily_limit_usd" field.
+func (u *UserSubscriptionUpsertOne) SetDailyLimitUsd(v float64) *UserSubscriptionUpsertOne {
+	return u.Update(func(s *UserSubscriptionUpsert) {
+		s.SetDailyLimitUsd(v)
+	})
+}
+
+// AddDailyLimitUsd adds v to the "daily_limit_usd" field.
+func (u *UserSubscriptionUpsertOne) AddDailyLimitUsd(v float64) *UserSubscriptionUpsertOne {
+	return u.Update(func(s *UserSubscriptionUpsert) {
+		s.AddDailyLimitUsd(v)
+	})
+}
+
+// UpdateDailyLimitUsd sets the "daily_limit_usd" field to the value that was provided on create.
+func (u *UserSubscriptionUpsertOne) UpdateDailyLimitUsd() *UserSubscriptionUpsertOne {
+	return u.Update(func(s *UserSubscriptionUpsert) {
+		s.UpdateDailyLimitUsd()
+	})
+}
+
+// ClearDailyLimitUsd clears the value of the "daily_limit_usd" field.
+func (u *UserSubscriptionUpsertOne) ClearDailyLimitUsd() *UserSubscriptionUpsertOne {
+	return u.Update(func(s *UserSubscriptionUpsert) {
+		s.ClearDailyLimitUsd()
+	})
+}
+
+// SetWeeklyLimitUsd sets the "weekly_limit_usd" field.
+func (u *UserSubscriptionUpsertOne) SetWeeklyLimitUsd(v float64) *UserSubscriptionUpsertOne {
+	return u.Update(func(s *UserSubscriptionUpsert) {
+		s.SetWeeklyLimitUsd(v)
+	})
+}
+
+// AddWeeklyLimitUsd adds v to the "weekly_limit_usd" field.
+func (u *UserSubscriptionUpsertOne) AddWeeklyLimitUsd(v float64) *UserSubscriptionUpsertOne {
+	return u.Update(func(s *UserSubscriptionUpsert) {
+		s.AddWeeklyLimitUsd(v)
+	})
+}
+
+// UpdateWeeklyLimitUsd sets the "weekly_limit_usd" field to the value that was provided on create.
+func (u *UserSubscriptionUpsertOne) UpdateWeeklyLimitUsd() *UserSubscriptionUpsertOne {
+	return u.Update(func(s *UserSubscriptionUpsert) {
+		s.UpdateWeeklyLimitUsd()
+	})
+}
+
+// ClearWeeklyLimitUsd clears the value of the "weekly_limit_usd" field.
+func (u *UserSubscriptionUpsertOne) ClearWeeklyLimitUsd() *UserSubscriptionUpsertOne {
+	return u.Update(func(s *UserSubscriptionUpsert) {
+		s.ClearWeeklyLimitUsd()
+	})
+}
+
+// SetMonthlyLimitUsd sets the "monthly_limit_usd" field.
+func (u *UserSubscriptionUpsertOne) SetMonthlyLimitUsd(v float64) *UserSubscriptionUpsertOne {
+	return u.Update(func(s *UserSubscriptionUpsert) {
+		s.SetMonthlyLimitUsd(v)
+	})
+}
+
+// AddMonthlyLimitUsd adds v to the "monthly_limit_usd" field.
+func (u *UserSubscriptionUpsertOne) AddMonthlyLimitUsd(v float64) *UserSubscriptionUpsertOne {
+	return u.Update(func(s *UserSubscriptionUpsert) {
+		s.AddMonthlyLimitUsd(v)
+	})
+}
+
+// UpdateMonthlyLimitUsd sets the "monthly_limit_usd" field to the value that was provided on create.
+func (u *UserSubscriptionUpsertOne) UpdateMonthlyLimitUsd() *UserSubscriptionUpsertOne {
+	return u.Update(func(s *UserSubscriptionUpsert) {
+		s.UpdateMonthlyLimitUsd()
+	})
+}
+
+// ClearMonthlyLimitUsd clears the value of the "monthly_limit_usd" field.
+func (u *UserSubscriptionUpsertOne) ClearMonthlyLimitUsd() *UserSubscriptionUpsertOne {
+	return u.Update(func(s *UserSubscriptionUpsert) {
+		s.ClearMonthlyLimitUsd()
+	})
+}
+
+// SetPendingPlanID sets the "pending_plan_id" field.
+func (u *UserSubscriptionUpsertOne) SetPendingPlanID(v int64) *UserSubscriptionUpsertOne {
+	return u.Update(func(s *UserSubscriptionUpsert) {
+		s.SetPendingPlanID(v)
+	})
+}
+
+// AddPendingPlanID adds v to the "pending_plan_id" field.
+func (u *UserSubscriptionUpsertOne) AddPendingPlanID(v int64) *UserSubscriptionUpsertOne {
+	return u.Update(func(s *UserSubscriptionUpsert) {
+		s.AddPendingPlanID(v)
+	})
+}
+
+// UpdatePendingPlanID sets the "pending_plan_id" field to the value that was provided on create.
+func (u *UserSubscriptionUpsertOne) UpdatePendingPlanID() *UserSubscriptionUpsertOne {
+	return u.Update(func(s *UserSubscriptionUpsert) {
+		s.UpdatePendingPlanID()
+	})
+}
+
+// ClearPendingPlanID clears the value of the "pending_plan_id" field.
+func (u *UserSubscriptionUpsertOne) ClearPendingPlanID() *UserSubscriptionUpsertOne {
+	return u.Update(func(s *UserSubscriptionUpsert) {
+		s.ClearPendingPlanID()
+	})
+}
+
+// SetPendingDailyLimitUsd sets the "pending_daily_limit_usd" field.
+func (u *UserSubscriptionUpsertOne) SetPendingDailyLimitUsd(v float64) *UserSubscriptionUpsertOne {
+	return u.Update(func(s *UserSubscriptionUpsert) {
+		s.SetPendingDailyLimitUsd(v)
+	})
+}
+
+// AddPendingDailyLimitUsd adds v to the "pending_daily_limit_usd" field.
+func (u *UserSubscriptionUpsertOne) AddPendingDailyLimitUsd(v float64) *UserSubscriptionUpsertOne {
+	return u.Update(func(s *UserSubscriptionUpsert) {
+		s.AddPendingDailyLimitUsd(v)
+	})
+}
+
+// UpdatePendingDailyLimitUsd sets the "pending_daily_limit_usd" field to the value that was provided on create.
+func (u *UserSubscriptionUpsertOne) UpdatePendingDailyLimitUsd() *UserSubscriptionUpsertOne {
+	return u.Update(func(s *UserSubscriptionUpsert) {
+		s.UpdatePendingDailyLimitUsd()
+	})
+}
+
+// ClearPendingDailyLimitUsd clears the value of the "pending_daily_limit_usd" field.
+func (u *UserSubscriptionUpsertOne) ClearPendingDailyLimitUsd() *UserSubscriptionUpsertOne {
+	return u.Update(func(s *UserSubscriptionUpsert) {
+		s.ClearPendingDailyLimitUsd()
+	})
+}
+
+// SetPendingWeeklyLimitUsd sets the "pending_weekly_limit_usd" field.
+func (u *UserSubscriptionUpsertOne) SetPendingWeeklyLimitUsd(v float64) *UserSubscriptionUpsertOne {
+	return u.Update(func(s *UserSubscriptionUpsert) {
+		s.SetPendingWeeklyLimitUsd(v)
+	})
+}
+
+// AddPendingWeeklyLimitUsd adds v to the "pending_weekly_limit_usd" field.
+func (u *UserSubscriptionUpsertOne) AddPendingWeeklyLimitUsd(v float64) *UserSubscriptionUpsertOne {
+	return u.Update(func(s *UserSubscriptionUpsert) {
+		s.AddPendingWeeklyLimitUsd(v)
+	})
+}
+
+// UpdatePendingWeeklyLimitUsd sets the "pending_weekly_limit_usd" field to the value that was provided on create.
+func (u *UserSubscriptionUpsertOne) UpdatePendingWeeklyLimitUsd() *UserSubscriptionUpsertOne {
+	return u.Update(func(s *UserSubscriptionUpsert) {
+		s.UpdatePendingWeeklyLimitUsd()
+	})
+}
+
+// ClearPendingWeeklyLimitUsd clears the value of the "pending_weekly_limit_usd" field.
+func (u *UserSubscriptionUpsertOne) ClearPendingWeeklyLimitUsd() *UserSubscriptionUpsertOne {
+	return u.Update(func(s *UserSubscriptionUpsert) {
+		s.ClearPendingWeeklyLimitUsd()
+	})
+}
+
+// SetPendingMonthlyLimitUsd sets the "pending_monthly_limit_usd" field.
+func (u *UserSubscriptionUpsertOne) SetPendingMonthlyLimitUsd(v float64) *UserSubscriptionUpsertOne {
+	return u.Update(func(s *UserSubscriptionUpsert) {
+		s.SetPendingMonthlyLimitUsd(v)
+	})
+}
+
+// AddPendingMonthlyLimitUsd adds v to the "pending_monthly_limit_usd" field.
+func (u *UserSubscriptionUpsertOne) AddPendingMonthlyLimitUsd(v float64) *UserSubscriptionUpsertOne {
+	return u.Update(func(s *UserSubscriptionUpsert) {
+		s.AddPendingMonthlyLimitUsd(v)
+	})
+}
+
+// UpdatePendingMonthlyLimitUsd sets the "pending_monthly_limit_usd" field to the value that was provided on create.
+func (u *UserSubscriptionUpsertOne) UpdatePendingMonthlyLimitUsd() *UserSubscriptionUpsertOne {
+	return u.Update(func(s *UserSubscriptionUpsert) {
+		s.UpdatePendingMonthlyLimitUsd()
+	})
+}
+
+// ClearPendingMonthlyLimitUsd clears the value of the "pending_monthly_limit_usd" field.
+func (u *UserSubscriptionUpsertOne) ClearPendingMonthlyLimitUsd() *UserSubscriptionUpsertOne {
+	return u.Update(func(s *UserSubscriptionUpsert) {
+		s.ClearPendingMonthlyLimitUsd()
 	})
 }
 
@@ -1449,6 +2052,244 @@ func (u *UserSubscriptionUpsertBulk) SetGroupID(v int64) *UserSubscriptionUpsert
 func (u *UserSubscriptionUpsertBulk) UpdateGroupID() *UserSubscriptionUpsertBulk {
 	return u.Update(func(s *UserSubscriptionUpsert) {
 		s.UpdateGroupID()
+	})
+}
+
+// SetGroupIds sets the "group_ids" field.
+func (u *UserSubscriptionUpsertBulk) SetGroupIds(v []int64) *UserSubscriptionUpsertBulk {
+	return u.Update(func(s *UserSubscriptionUpsert) {
+		s.SetGroupIds(v)
+	})
+}
+
+// UpdateGroupIds sets the "group_ids" field to the value that was provided on create.
+func (u *UserSubscriptionUpsertBulk) UpdateGroupIds() *UserSubscriptionUpsertBulk {
+	return u.Update(func(s *UserSubscriptionUpsert) {
+		s.UpdateGroupIds()
+	})
+}
+
+// SetPlanID sets the "plan_id" field.
+func (u *UserSubscriptionUpsertBulk) SetPlanID(v int64) *UserSubscriptionUpsertBulk {
+	return u.Update(func(s *UserSubscriptionUpsert) {
+		s.SetPlanID(v)
+	})
+}
+
+// AddPlanID adds v to the "plan_id" field.
+func (u *UserSubscriptionUpsertBulk) AddPlanID(v int64) *UserSubscriptionUpsertBulk {
+	return u.Update(func(s *UserSubscriptionUpsert) {
+		s.AddPlanID(v)
+	})
+}
+
+// UpdatePlanID sets the "plan_id" field to the value that was provided on create.
+func (u *UserSubscriptionUpsertBulk) UpdatePlanID() *UserSubscriptionUpsertBulk {
+	return u.Update(func(s *UserSubscriptionUpsert) {
+		s.UpdatePlanID()
+	})
+}
+
+// ClearPlanID clears the value of the "plan_id" field.
+func (u *UserSubscriptionUpsertBulk) ClearPlanID() *UserSubscriptionUpsertBulk {
+	return u.Update(func(s *UserSubscriptionUpsert) {
+		s.ClearPlanID()
+	})
+}
+
+// SetDailyLimitUsd sets the "daily_limit_usd" field.
+func (u *UserSubscriptionUpsertBulk) SetDailyLimitUsd(v float64) *UserSubscriptionUpsertBulk {
+	return u.Update(func(s *UserSubscriptionUpsert) {
+		s.SetDailyLimitUsd(v)
+	})
+}
+
+// AddDailyLimitUsd adds v to the "daily_limit_usd" field.
+func (u *UserSubscriptionUpsertBulk) AddDailyLimitUsd(v float64) *UserSubscriptionUpsertBulk {
+	return u.Update(func(s *UserSubscriptionUpsert) {
+		s.AddDailyLimitUsd(v)
+	})
+}
+
+// UpdateDailyLimitUsd sets the "daily_limit_usd" field to the value that was provided on create.
+func (u *UserSubscriptionUpsertBulk) UpdateDailyLimitUsd() *UserSubscriptionUpsertBulk {
+	return u.Update(func(s *UserSubscriptionUpsert) {
+		s.UpdateDailyLimitUsd()
+	})
+}
+
+// ClearDailyLimitUsd clears the value of the "daily_limit_usd" field.
+func (u *UserSubscriptionUpsertBulk) ClearDailyLimitUsd() *UserSubscriptionUpsertBulk {
+	return u.Update(func(s *UserSubscriptionUpsert) {
+		s.ClearDailyLimitUsd()
+	})
+}
+
+// SetWeeklyLimitUsd sets the "weekly_limit_usd" field.
+func (u *UserSubscriptionUpsertBulk) SetWeeklyLimitUsd(v float64) *UserSubscriptionUpsertBulk {
+	return u.Update(func(s *UserSubscriptionUpsert) {
+		s.SetWeeklyLimitUsd(v)
+	})
+}
+
+// AddWeeklyLimitUsd adds v to the "weekly_limit_usd" field.
+func (u *UserSubscriptionUpsertBulk) AddWeeklyLimitUsd(v float64) *UserSubscriptionUpsertBulk {
+	return u.Update(func(s *UserSubscriptionUpsert) {
+		s.AddWeeklyLimitUsd(v)
+	})
+}
+
+// UpdateWeeklyLimitUsd sets the "weekly_limit_usd" field to the value that was provided on create.
+func (u *UserSubscriptionUpsertBulk) UpdateWeeklyLimitUsd() *UserSubscriptionUpsertBulk {
+	return u.Update(func(s *UserSubscriptionUpsert) {
+		s.UpdateWeeklyLimitUsd()
+	})
+}
+
+// ClearWeeklyLimitUsd clears the value of the "weekly_limit_usd" field.
+func (u *UserSubscriptionUpsertBulk) ClearWeeklyLimitUsd() *UserSubscriptionUpsertBulk {
+	return u.Update(func(s *UserSubscriptionUpsert) {
+		s.ClearWeeklyLimitUsd()
+	})
+}
+
+// SetMonthlyLimitUsd sets the "monthly_limit_usd" field.
+func (u *UserSubscriptionUpsertBulk) SetMonthlyLimitUsd(v float64) *UserSubscriptionUpsertBulk {
+	return u.Update(func(s *UserSubscriptionUpsert) {
+		s.SetMonthlyLimitUsd(v)
+	})
+}
+
+// AddMonthlyLimitUsd adds v to the "monthly_limit_usd" field.
+func (u *UserSubscriptionUpsertBulk) AddMonthlyLimitUsd(v float64) *UserSubscriptionUpsertBulk {
+	return u.Update(func(s *UserSubscriptionUpsert) {
+		s.AddMonthlyLimitUsd(v)
+	})
+}
+
+// UpdateMonthlyLimitUsd sets the "monthly_limit_usd" field to the value that was provided on create.
+func (u *UserSubscriptionUpsertBulk) UpdateMonthlyLimitUsd() *UserSubscriptionUpsertBulk {
+	return u.Update(func(s *UserSubscriptionUpsert) {
+		s.UpdateMonthlyLimitUsd()
+	})
+}
+
+// ClearMonthlyLimitUsd clears the value of the "monthly_limit_usd" field.
+func (u *UserSubscriptionUpsertBulk) ClearMonthlyLimitUsd() *UserSubscriptionUpsertBulk {
+	return u.Update(func(s *UserSubscriptionUpsert) {
+		s.ClearMonthlyLimitUsd()
+	})
+}
+
+// SetPendingPlanID sets the "pending_plan_id" field.
+func (u *UserSubscriptionUpsertBulk) SetPendingPlanID(v int64) *UserSubscriptionUpsertBulk {
+	return u.Update(func(s *UserSubscriptionUpsert) {
+		s.SetPendingPlanID(v)
+	})
+}
+
+// AddPendingPlanID adds v to the "pending_plan_id" field.
+func (u *UserSubscriptionUpsertBulk) AddPendingPlanID(v int64) *UserSubscriptionUpsertBulk {
+	return u.Update(func(s *UserSubscriptionUpsert) {
+		s.AddPendingPlanID(v)
+	})
+}
+
+// UpdatePendingPlanID sets the "pending_plan_id" field to the value that was provided on create.
+func (u *UserSubscriptionUpsertBulk) UpdatePendingPlanID() *UserSubscriptionUpsertBulk {
+	return u.Update(func(s *UserSubscriptionUpsert) {
+		s.UpdatePendingPlanID()
+	})
+}
+
+// ClearPendingPlanID clears the value of the "pending_plan_id" field.
+func (u *UserSubscriptionUpsertBulk) ClearPendingPlanID() *UserSubscriptionUpsertBulk {
+	return u.Update(func(s *UserSubscriptionUpsert) {
+		s.ClearPendingPlanID()
+	})
+}
+
+// SetPendingDailyLimitUsd sets the "pending_daily_limit_usd" field.
+func (u *UserSubscriptionUpsertBulk) SetPendingDailyLimitUsd(v float64) *UserSubscriptionUpsertBulk {
+	return u.Update(func(s *UserSubscriptionUpsert) {
+		s.SetPendingDailyLimitUsd(v)
+	})
+}
+
+// AddPendingDailyLimitUsd adds v to the "pending_daily_limit_usd" field.
+func (u *UserSubscriptionUpsertBulk) AddPendingDailyLimitUsd(v float64) *UserSubscriptionUpsertBulk {
+	return u.Update(func(s *UserSubscriptionUpsert) {
+		s.AddPendingDailyLimitUsd(v)
+	})
+}
+
+// UpdatePendingDailyLimitUsd sets the "pending_daily_limit_usd" field to the value that was provided on create.
+func (u *UserSubscriptionUpsertBulk) UpdatePendingDailyLimitUsd() *UserSubscriptionUpsertBulk {
+	return u.Update(func(s *UserSubscriptionUpsert) {
+		s.UpdatePendingDailyLimitUsd()
+	})
+}
+
+// ClearPendingDailyLimitUsd clears the value of the "pending_daily_limit_usd" field.
+func (u *UserSubscriptionUpsertBulk) ClearPendingDailyLimitUsd() *UserSubscriptionUpsertBulk {
+	return u.Update(func(s *UserSubscriptionUpsert) {
+		s.ClearPendingDailyLimitUsd()
+	})
+}
+
+// SetPendingWeeklyLimitUsd sets the "pending_weekly_limit_usd" field.
+func (u *UserSubscriptionUpsertBulk) SetPendingWeeklyLimitUsd(v float64) *UserSubscriptionUpsertBulk {
+	return u.Update(func(s *UserSubscriptionUpsert) {
+		s.SetPendingWeeklyLimitUsd(v)
+	})
+}
+
+// AddPendingWeeklyLimitUsd adds v to the "pending_weekly_limit_usd" field.
+func (u *UserSubscriptionUpsertBulk) AddPendingWeeklyLimitUsd(v float64) *UserSubscriptionUpsertBulk {
+	return u.Update(func(s *UserSubscriptionUpsert) {
+		s.AddPendingWeeklyLimitUsd(v)
+	})
+}
+
+// UpdatePendingWeeklyLimitUsd sets the "pending_weekly_limit_usd" field to the value that was provided on create.
+func (u *UserSubscriptionUpsertBulk) UpdatePendingWeeklyLimitUsd() *UserSubscriptionUpsertBulk {
+	return u.Update(func(s *UserSubscriptionUpsert) {
+		s.UpdatePendingWeeklyLimitUsd()
+	})
+}
+
+// ClearPendingWeeklyLimitUsd clears the value of the "pending_weekly_limit_usd" field.
+func (u *UserSubscriptionUpsertBulk) ClearPendingWeeklyLimitUsd() *UserSubscriptionUpsertBulk {
+	return u.Update(func(s *UserSubscriptionUpsert) {
+		s.ClearPendingWeeklyLimitUsd()
+	})
+}
+
+// SetPendingMonthlyLimitUsd sets the "pending_monthly_limit_usd" field.
+func (u *UserSubscriptionUpsertBulk) SetPendingMonthlyLimitUsd(v float64) *UserSubscriptionUpsertBulk {
+	return u.Update(func(s *UserSubscriptionUpsert) {
+		s.SetPendingMonthlyLimitUsd(v)
+	})
+}
+
+// AddPendingMonthlyLimitUsd adds v to the "pending_monthly_limit_usd" field.
+func (u *UserSubscriptionUpsertBulk) AddPendingMonthlyLimitUsd(v float64) *UserSubscriptionUpsertBulk {
+	return u.Update(func(s *UserSubscriptionUpsert) {
+		s.AddPendingMonthlyLimitUsd(v)
+	})
+}
+
+// UpdatePendingMonthlyLimitUsd sets the "pending_monthly_limit_usd" field to the value that was provided on create.
+func (u *UserSubscriptionUpsertBulk) UpdatePendingMonthlyLimitUsd() *UserSubscriptionUpsertBulk {
+	return u.Update(func(s *UserSubscriptionUpsert) {
+		s.UpdatePendingMonthlyLimitUsd()
+	})
+}
+
+// ClearPendingMonthlyLimitUsd clears the value of the "pending_monthly_limit_usd" field.
+func (u *UserSubscriptionUpsertBulk) ClearPendingMonthlyLimitUsd() *UserSubscriptionUpsertBulk {
+	return u.Update(func(s *UserSubscriptionUpsert) {
+		s.ClearPendingMonthlyLimitUsd()
 	})
 }
 

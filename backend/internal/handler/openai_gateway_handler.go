@@ -1119,6 +1119,9 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 				defer workingLease.ReleaseAll()
 				forwardCtx = openaivideo.WithWorkingLease(forwardCtx, workingLease)
 			}
+			if channelMapping.Mapped || (isPoolAttempt && attemptPolicy.Mapping.Mapped) {
+				return h.gatewayService.ForwardWithOriginalModel(forwardCtx, c, account, attemptBody, reqModel)
+			}
 			return h.gatewayService.Forward(forwardCtx, c, account, attemptBody)
 		}()
 		if videoSlotErr != nil {
@@ -4564,6 +4567,9 @@ func (h *OpenAIGatewayHandler) applyOpenAIFailoverPassthroughRule(
 	msg := service.ExtractUpstreamErrorMessage(responseBody)
 	if !rule.PassthroughBody && rule.CustomMessage != nil {
 		msg = *rule.CustomMessage
+	}
+	if service.UpstreamErrorMessageLeaksModel(msg) {
+		respCode, _, msg = service.UpstreamModelLeakClientError()
 	}
 
 	if rule.SkipMonitoring {

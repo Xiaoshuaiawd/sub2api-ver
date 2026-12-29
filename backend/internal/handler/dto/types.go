@@ -91,13 +91,14 @@ type APIKey struct {
 }
 
 type Group struct {
-	ID             int64   `json:"id"`
-	Name           string  `json:"name"`
-	Description    string  `json:"description"`
-	Platform       string  `json:"platform"`
-	RateMultiplier float64 `json:"rate_multiplier"`
-	IsExclusive    bool    `json:"is_exclusive"`
-	Status         string  `json:"status"`
+	ID                         int64    `json:"id"`
+	Name                       string   `json:"name"`
+	Description                string   `json:"description"`
+	Platform                   string   `json:"platform"`
+	RateMultiplier             float64  `json:"rate_multiplier"`
+	SubscriptionRateMultiplier *float64 `json:"subscription_rate_multiplier,omitempty"`
+	IsExclusive                bool     `json:"is_exclusive"`
+	Status                     string   `json:"status"`
 
 	// I18n 名称与描述的各语言译文。只有管理端输出；用户侧接口经 Localized 把
 	// name/description 换成请求语言的版本后清空本字段。
@@ -767,9 +768,20 @@ type Setting struct {
 }
 
 type UserSubscription struct {
-	ID      int64 `json:"id"`
-	UserID  int64 `json:"user_id"`
-	GroupID int64 `json:"group_id"`
+	ID              int64    `json:"id"`
+	UserID          int64    `json:"user_id"`
+	GroupID         int64    `json:"group_id"`
+	GroupIDs        []int64  `json:"group_ids"`
+	PlanID          *int64   `json:"plan_id,omitempty"`
+	DailyLimitUSD   *float64 `json:"daily_limit_usd,omitempty"`
+	WeeklyLimitUSD  *float64 `json:"weekly_limit_usd,omitempty"`
+	MonthlyLimitUSD *float64 `json:"monthly_limit_usd,omitempty"`
+
+	PendingPlanID          *int64   `json:"pending_plan_id,omitempty"`
+	PendingPlanName        string   `json:"pending_plan_name,omitempty"`
+	PendingDailyLimitUSD   *float64 `json:"pending_daily_limit_usd,omitempty"`
+	PendingWeeklyLimitUSD  *float64 `json:"pending_weekly_limit_usd,omitempty"`
+	PendingMonthlyLimitUSD *float64 `json:"pending_monthly_limit_usd,omitempty"`
 
 	StartsAt  time.Time `json:"starts_at"`
 	ExpiresAt time.Time `json:"expires_at"`

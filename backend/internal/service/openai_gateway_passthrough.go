@@ -136,9 +136,14 @@ func (s *OpenAIGatewayService) forwardOpenAIPassthrough(
 	reasoningEffort *string,
 	reqStream bool,
 	startTime time.Time,
+	responseModels ...string,
 ) (*OpenAIForwardResult, error) {
 	requestedModel := reqModel
 	compactModelRewritten := false
+	responseModel := reqModel
+	if len(responseModels) > 0 && responseModels[0] != "" {
+		responseModel = responseModels[0]
+	}
 	if isOpenAIResponsesCompactPath(c) {
 		compactMappedModel := s.resolveOpenAICompactFallbackModel(account, reqModel)
 		if compactMappedModel != "" && compactMappedModel != reqModel {
@@ -270,6 +275,11 @@ func (s *OpenAIGatewayService) forwardOpenAIPassthrough(
 	} else if compactModelRewritten {
 		reasoningEffort = ApplyThinkingEnabledFallback(extractOpenAIReasoningEffortFromBody(body, policyModel, reqModel), body, policyModel)
 	}
+	stripped, stripErr := stripOpenAIResponsesOutputTokenLimitsForAccount(account, body)
+	if stripErr != nil {
+		return nil, stripErr
+	}
+	body = stripped
 	updatedBody, policyErr := s.applyOpenAIFastPolicyToBody(ctx, account, policyModel, body)
 	if policyErr != nil {
 		var blocked *OpenAIFastBlockedError
@@ -473,7 +483,7 @@ func (s *OpenAIGatewayService) forwardOpenAIPassthrough(
 		}
 
 		if reqStream {
-			result, handleErr := s.handleStreamingResponsePassthrough(ctx, resp, c, account, startTime, reqModel, actualModel)
+			result, handleErr := s.handleStreamingResponsePassthrough(ctx, resp, c, account, startTime, responseModel, actualModel)
 			if handleErr != nil {
 				if retryBody, _, retry := s.applyOpenAIPassthroughCompactFallbackFromSignal(
 					c, account, requestedModel, body, handleErr, compactModelFallbackRetried, resp,
@@ -499,7 +509,7 @@ func (s *OpenAIGatewayService) forwardOpenAIPassthrough(
 			imageCount = result.imageCount
 			imageOutputSizes = result.imageOutputSizes
 		} else {
-			result, handleErr := s.handleNonStreamingResponsePassthrough(ctx, resp, c, account, reqModel, actualModel)
+			result, handleErr := s.handleNonStreamingResponsePassthrough(ctx, resp, c, account, responseModel, actualModel)
 			if handleErr != nil {
 				if retryBody, _, retry := s.applyOpenAIPassthroughCompactFallbackFromSignal(
 					c, account, requestedModel, body, handleErr, compactModelFallbackRetried, resp,
@@ -548,7 +558,7 @@ func (s *OpenAIGatewayService) forwardOpenAIPassthrough(
 		UpstreamHeaders:               resp.Header,
 		ResponseID:                    responseID,
 		Usage:                         *usage,
-		Model:                         reqModel,
+		Model:                         responseModel,
 		UpstreamModel:                 upstreamPassthroughModel,
 		UpstreamResponseModel:         observedUpstreamResponseModel(c),
 		UpstreamResponseModelConflict: observedUpstreamResponseModelConflict(c),
@@ -559,6 +569,9 @@ func (s *OpenAIGatewayService) forwardOpenAIPassthrough(
 		OpenAIWSMode:                  false,
 		Duration:                      time.Since(startTime),
 		FirstTokenMs:                  firstTokenMs,
+	}
+	if forwardResult.UpstreamModel == "" && responseModel != reqModel {
+		forwardResult.UpstreamModel = policyModel
 	}
 	if imageCount > 0 {
 		forwardResult.ImageCount = imageCount
@@ -1006,6 +1019,10 @@ func writeOpenAIPassthroughStructuredErrorEnvelope(
 	fallbackMessage string,
 ) {
 	if c == nil {
+		return
+	}
+	if UpstreamErrorMessageLeaksModel(upstreamMsg) || UpstreamErrorMessageLeaksModel(string(body)) {
+		writeOpenAIPassthroughErrorEnvelope(c, UpstreamModelLeakClientStatus, upstreamHeaders, UpstreamModelLeakClientMessage)
 		return
 	}
 	errType := openAIPassthroughClientErrorField(account, gjson.GetBytes(body, "error.type"))

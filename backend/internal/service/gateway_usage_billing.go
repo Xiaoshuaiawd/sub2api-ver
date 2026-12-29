@@ -147,16 +147,21 @@ type usageLogBestEffortWriter interface {
 
 // postUsageBillingParams 统一扣费所需的参数
 type postUsageBillingParams struct {
-	Cost                  *CostBreakdown
-	User                  *User
-	APIKey                *APIKey
-	Account               *Account
-	Subscription          *UserSubscription
-	RequestPayloadHash    string
-	IsSubscriptionBill    bool
-	AccountRateMultiplier float64
-	APIKeyService         APIKeyQuotaUpdater
-	Platform              string // 来自 APIKey 关联 Group 的平台标识
+	Cost                             *CostBreakdown
+	HybridSplitPricing               bool
+	HybridSubscriptionActualCost     float64
+	HybridBalanceActualCost          float64
+	HybridSubscriptionRateMultiplier float64
+	HybridBalanceRateMultiplier      float64
+	User                             *User
+	APIKey                           *APIKey
+	Account                          *Account
+	Subscription                     *UserSubscription
+	RequestPayloadHash               string
+	IsSubscriptionBill               bool
+	AccountRateMultiplier            float64
+	APIKeyService                    APIKeyQuotaUpdater
+	Platform                         string // 来自 APIKey 关联 Group 的平台标识
 	// SimpleModeKeyRateLimitOnly opts the request into the simple-mode billing
 	// path that records only API-key 5h/1d/7d window usage. It must not trigger
 	// balance, subscription, account, platform, or lifetime-key-quota effects.
@@ -378,6 +383,9 @@ func buildUsageBillingCommand(requestID string, usageLog *UsageLog, p *postUsage
 		AccountType:        p.Account.Type,
 		RequestPayloadHash: strings.TrimSpace(p.RequestPayloadHash),
 	}
+	if p.APIKey.GroupID != nil {
+		cmd.SubscriptionGroupID = *p.APIKey.GroupID
+	}
 	if usageLog != nil {
 		cmd.Model = usageLog.Model
 		cmd.BillingType = usageLog.BillingType
@@ -403,6 +411,17 @@ func buildUsageBillingCommand(requestID string, usageLog *UsageLog, p *postUsage
 		}
 		cmd.Normalize()
 		return cmd
+	}
+	if p.APIKey.Group != nil && p.APIKey.Group.AllowsBalanceFallback() {
+		cmd.HybridGroupID = p.APIKey.Group.ID
+		cmd.HybridCostUSD = p.Cost.ActualCost
+		if p.HybridSplitPricing {
+			cmd.HybridSplitPricing = true
+			cmd.HybridSubscriptionCostUSD = p.HybridSubscriptionActualCost
+			cmd.HybridBalanceCostUSD = p.HybridBalanceActualCost
+			cmd.HybridAPIKeyQuota = p.APIKey.Quota > 0 && p.APIKeyService != nil
+			cmd.HybridAPIKeyRateLimit = p.APIKey.HasRateLimits() && p.APIKeyService != nil
+		}
 	}
 
 	// Record subscription / balance cost using ActualCost so the group (and any
@@ -457,6 +476,13 @@ func applyUsageBilling(ctx context.Context, requestID string, usageLog *UsageLog
 	if err != nil {
 		return false, err
 	}
+	if cmd.HybridGroupID > 0 {
+		if result != nil && result.Applied && p.IsSubscriptionBill && result.BillingType == BillingTypeBalance {
+			logger.LegacyPrintf("service.gateway", "ALERT: hybrid subscription quota lost at settlement; wallet charged after subscription preflight user=%d group=%d request=%s",
+				cmd.UserID, cmd.HybridGroupID, cmd.RequestID)
+		}
+		applyCommittedBillingSource(usageLog, p, result)
+	}
 
 	if result == nil || !result.Applied {
 		deps.deferredService.ScheduleLastUsedUpdate(p.Account.ID)
@@ -475,6 +501,37 @@ func applyUsageBilling(ctx context.Context, requestID string, usageLog *UsageLog
 
 	finalizePostUsageBilling(billingCtx, p, deps, result)
 	return true, nil
+}
+
+// applyCommittedBillingSource updates the request's accounting view before
+// cache side effects and before either recorder persists its usage log.
+func applyCommittedBillingSource(usageLog *UsageLog, p *postUsageBillingParams, result *UsageBillingApplyResult) {
+	if p == nil || result == nil {
+		return
+	}
+	p.IsSubscriptionBill = result.BillingType == BillingTypeSubscription
+	if p.HybridSplitPricing && p.Cost != nil {
+		if p.IsSubscriptionBill {
+			p.Cost.ActualCost = p.HybridSubscriptionActualCost
+		} else {
+			p.Cost.ActualCost = p.HybridBalanceActualCost
+		}
+		if usageLog != nil {
+			usageLog.ActualCost = p.Cost.ActualCost
+			if p.IsSubscriptionBill {
+				usageLog.RateMultiplier = p.HybridSubscriptionRateMultiplier
+			} else {
+				usageLog.RateMultiplier = p.HybridBalanceRateMultiplier
+			}
+		}
+	}
+	if !p.IsSubscriptionBill {
+		p.Subscription = nil
+	}
+	if usageLog != nil {
+		usageLog.BillingType = result.BillingType
+		usageLog.SubscriptionID = result.SubscriptionID
+	}
 }
 
 func finalizePostUsageBilling(ctx context.Context, p *postUsageBillingParams, deps *billingDeps, result *UsageBillingApplyResult) {
@@ -496,11 +553,29 @@ func finalizePostUsageBilling(ctx context.Context, p *postUsageBillingParams, de
 		return
 	}
 
-	if p.IsSubscriptionBill {
-		if p.Cost.ActualCost > 0 && p.User != nil && p.APIKey != nil && p.APIKey.GroupID != nil {
+	windowReset := result != nil && result.SubscriptionWindowReset
+	if (windowReset || (p.IsSubscriptionBill && p.Cost.ActualCost > 0)) &&
+		p.User != nil && p.APIKey != nil && p.APIKey.GroupID != nil && deps.billingCacheService != nil {
+		groupIDs := []int64{*p.APIKey.GroupID}
+		if result != nil {
+			groupIDs = append(groupIDs, result.SubscriptionCacheGroupIDs...)
+		}
+		if p.Subscription != nil {
+			groupIDs = append(groupIDs, p.Subscription.AccessibleGroupIDs()...)
+		}
+		shared := false
+		for _, groupID := range groupIDs {
+			shared = shared || groupID != *p.APIKey.GroupID
+		}
+		if windowReset || shared {
+			if err := deps.billingCacheService.invalidateSubscriptionGroupCaches(ctx, p.User.ID, groupIDs, windowReset); err != nil {
+				logger.LegacyPrintf("service.gateway", "Warning: invalidate subscription cache failed user=%d group=%d: %v", p.User.ID, *p.APIKey.GroupID, err)
+			}
+		} else {
 			deps.billingCacheService.QueueUpdateSubscriptionUsage(p.User.ID, *p.APIKey.GroupID, p.Cost.ActualCost)
 		}
-	} else if p.Cost.ActualCost > 0 && p.User != nil {
+	}
+	if !p.IsSubscriptionBill && p.Cost.ActualCost > 0 && p.User != nil {
 		syncBalanceCacheAfterDeduction(ctx, p, deps, result)
 	}
 
@@ -921,6 +996,19 @@ func (s *GatewayService) recordUsageCore(ctx context.Context, input *recordUsage
 	}
 
 	multiplier, imageMultiplier, pricingAt := s.recordUsageMultipliers(ctx, apiKey, user, input.PricingAt)
+	walletBaseMultiplier := multiplier
+	subscriptionBaseMultiplier := multiplier
+	selectedSubscription := subscription != nil && apiKey.Group != nil && apiKey.Group.IsSubscriptionType()
+	if apiKey.GroupID != nil && apiKey.Group != nil {
+		walletBaseMultiplier = s.ResolveUserGroupRateMultiplier(ctx, user.ID, *apiKey.GroupID, apiKey.Group.RateMultiplier)
+		subscriptionBaseMultiplier = walletBaseMultiplier
+		if apiKey.Group.AllowsBalanceFallback() {
+			subscriptionBaseMultiplier = s.ResolveUserGroupRateMultiplier(ctx, user.ID, *apiKey.GroupID, apiKey.Group.SubscriptionBillingRateMultiplier())
+		}
+	}
+	if selectedSubscription && apiKey.Group.AllowsBalanceFallback() {
+		multiplier, imageMultiplier = computePeakAwareMultipliers(apiKey, subscriptionBaseMultiplier, pricingAt)
+	}
 	billingModel := s.recordUsageBillingModel(ctx, apiKey, account, result, input.ChannelUsageFields)
 	cacheStorageCost := s.cacheStorageCost(result, billingModel)
 
@@ -956,7 +1044,8 @@ func (s *GatewayService) recordUsageCore(ctx context.Context, input *recordUsage
 	}
 
 	// 判断计费方式：订阅模式 vs 余额模式
-	isSubscriptionBilling := subscription != nil && apiKey.Group != nil && apiKey.Group.IsSubscriptionType()
+	isSubscriptionBilling := selectedSubscription
+	hybridPrices := calculateHybridPriceCandidates(apiKey, result.ImageCount, 0, cost, pricingAt, subscriptionBaseMultiplier, walletBaseMultiplier, isSubscriptionBilling)
 	billingType := BillingTypeBalance
 	if isSubscriptionBilling {
 		billingType = BillingTypeSubscription
@@ -991,17 +1080,22 @@ func (s *GatewayService) recordUsageCore(ctx context.Context, input *recordUsage
 
 	requestID := usageLog.RequestID
 	_, billingErr := applyUsageBilling(ctx, requestID, usageLog, &postUsageBillingParams{
-		Cost:                       cost,
-		User:                       user,
-		APIKey:                     apiKey,
-		Account:                    account,
-		Subscription:               subscription,
-		RequestPayloadHash:         resolveUsageBillingPayloadFingerprint(ctx, input.RequestPayloadHash),
-		IsSubscriptionBill:         isSubscriptionBilling && !simpleModeKeyRateLimitOnly,
-		AccountRateMultiplier:      accountRateMultiplier,
-		APIKeyService:              input.APIKeyService,
-		Platform:                   quotaPlatform,
-		SimpleModeKeyRateLimitOnly: simpleModeKeyRateLimitOnly,
+		Cost:                             cost,
+		HybridSplitPricing:               apiKey.Group != nil && apiKey.Group.AllowsBalanceFallback(),
+		HybridSubscriptionActualCost:     hybridPrices.subscriptionCost,
+		HybridBalanceActualCost:          hybridPrices.balanceCost,
+		HybridSubscriptionRateMultiplier: hybridPrices.subscriptionRate,
+		HybridBalanceRateMultiplier:      hybridPrices.balanceRate,
+		User:                             user,
+		APIKey:                           apiKey,
+		Account:                          account,
+		Subscription:                     subscription,
+		RequestPayloadHash:               resolveUsageBillingPayloadFingerprint(ctx, input.RequestPayloadHash),
+		IsSubscriptionBill:               isSubscriptionBilling && !simpleModeKeyRateLimitOnly,
+		AccountRateMultiplier:            accountRateMultiplier,
+		APIKeyService:                    input.APIKeyService,
+		Platform:                         quotaPlatform,
+		SimpleModeKeyRateLimitOnly:       simpleModeKeyRateLimitOnly,
 	}, s.billingDeps(), s.usageBillingRepo)
 
 	if billingErr != nil {

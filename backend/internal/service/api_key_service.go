@@ -488,15 +488,18 @@ func (s *APIKeyService) incrementAPIKeyErrorCount(ctx context.Context, userID in
 }
 
 // canUserBindGroup 检查用户是否可以绑定指定分组
-// 对于订阅类型分组：检查用户是否有有效订阅
-// 对于标准类型分组：使用原有的 AllowedGroups 和 IsExclusive 逻辑
+// 订阅专用分组必须有有效订阅；混合分组也允许有余额访问权的用户绑定。
 func (s *APIKeyService) canUserBindGroup(ctx context.Context, user *User, group *Group) bool {
 	// 订阅类型分组：需要有效订阅
 	if group.IsSubscriptionType() {
 		_, err := s.userSubRepo.GetActiveByUserIDAndGroupID(ctx, user.ID, group.ID)
-		return err == nil // 有有效订阅则允许
+		if err == nil {
+			return true
+		}
+		if group.RequiresSubscription() || !errors.Is(err, ErrSubscriptionNotFound) {
+			return false
+		}
 	}
-	// 标准类型分组：使用原有逻辑
 	return user.CanBindGroup(group.ID, group.IsExclusive)
 }
 
@@ -1106,7 +1109,9 @@ func (s *APIKeyService) GetAvailableGroups(ctx context.Context, userID int64) ([
 	// 构建订阅分组 ID 集合
 	subscribedGroupIDs := make(map[int64]bool)
 	for _, sub := range activeSubscriptions {
-		subscribedGroupIDs[sub.GroupID] = true
+		for _, id := range sub.AccessibleGroupIDs() {
+			subscribedGroupIDs[id] = true
+		}
 	}
 
 	// 过滤出用户有权限的分组
@@ -1122,11 +1127,12 @@ func (s *APIKeyService) GetAvailableGroups(ctx context.Context, userID int64) ([
 
 // canUserBindGroupInternal 内部方法，检查用户是否可以绑定分组（使用预加载的订阅数据）
 func (s *APIKeyService) canUserBindGroupInternal(user *User, group *Group, subscribedGroupIDs map[int64]bool) bool {
-	// 订阅类型分组：需要有效订阅
-	if group.IsSubscriptionType() {
-		return subscribedGroupIDs[group.ID]
+	if group.IsSubscriptionType() && subscribedGroupIDs[group.ID] {
+		return true
 	}
-	// 标准类型分组：使用原有逻辑
+	if group.RequiresSubscription() {
+		return false
+	}
 	return user.CanBindGroup(group.ID, group.IsExclusive)
 }
 
@@ -1157,7 +1163,9 @@ func (s *APIKeyService) GetUserGroupVisibility(ctx context.Context, userID int64
 		return nil, false, fmt.Errorf("list active subscriptions: %w", err)
 	}
 	for _, sub := range subscriptions {
-		allowed[sub.GroupID] = struct{}{}
+		for _, id := range sub.AccessibleGroupIDs() {
+			allowed[id] = struct{}{}
+		}
 	}
 	return allowed, user.RestrictPublicGroups, nil
 }
