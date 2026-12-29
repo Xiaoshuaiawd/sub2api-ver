@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -21,6 +22,8 @@ type usageBillingRepository struct {
 func NewUsageBillingRepository(_ *dbent.Client, sqlDB *sql.DB) service.UsageBillingBatchRepository {
 	return &usageBillingRepository{db: sqlDB}
 }
+
+func (*usageBillingRepository) SettlesPlatformQuota() bool { return true }
 
 func (r *usageBillingRepository) Apply(ctx context.Context, cmd *service.UsageBillingCommand) (_ *service.UsageBillingApplyResult, err error) {
 	if cmd == nil {
@@ -216,6 +219,12 @@ func (r *usageBillingRepository) applyUsageBillingEffects(ctx context.Context, t
 				return err
 			}
 			result.NewBalance = &newBalance
+			if cmd.QuotaPlatform != "" {
+				if err := chargeHybridPlatformQuota(ctx, tx, cmd.UserID, cmd.QuotaPlatform, cmd.BalanceCost); err != nil {
+					return err
+				}
+				result.PlatformQuotaSettled = true
+			}
 		} else {
 			newBalance, sufficient, err := deductUsageBillingBalance(ctx, tx, cmd.UserID, cmd.BalanceCost)
 			if err != nil {
@@ -266,7 +275,10 @@ func usageBillingSubscriptionGroupIDs(ctx context.Context, tx *sql.Tx, subscript
 			return nil, fmt.Errorf("decode subscription cache groups: %w", err)
 		}
 	}
-	return append(ids, primary), nil
+	if !slices.Contains(ids, primary) {
+		ids = append(ids, primary)
+	}
+	return ids, nil
 }
 
 func loadHybridBillingOutcome(ctx context.Context, tx *sql.Tx, requestID string, apiKeyID int64) (*service.UsageBillingApplyResult, error) {
@@ -329,6 +341,7 @@ func settleHybridFunding(ctx context.Context, tx *sql.Tx, cmd *service.UsageBill
 				FROM user_subscriptions
 				WHERE id = $1 AND user_id = $2
 				  AND (group_id = $3 OR group_ids @> jsonb_build_array($3)) AND deleted_at IS NULL
+				  AND COALESCE((group_expires_at ->> ($3::bigint)::text)::timestamptz, 'infinity'::timestamptz) > NOW()
 				FOR UPDATE
 			`, *cmd.SubscriptionID, cmd.UserID, cmd.HybridGroupID).Scan(
 				&status, &startsAt, &expiresAt, &dailyWindow, &weeklyWindow, &monthlyWindow,
@@ -404,6 +417,7 @@ func settleHybridFunding(ctx context.Context, tx *sql.Tx, cmd *service.UsageBill
 				  AND g.id = $4 AND g.deleted_at IS NULL
 				  AND g.subscription_type = 'subscription_balance'
 				  AND (us.group_id = $4 OR us.group_ids @> jsonb_build_array($4))
+				  AND COALESCE((us.group_expires_at ->> ($4::bigint)::text)::timestamptz, 'infinity'::timestamptz) > NOW()
 				  AND us.deleted_at IS NULL AND us.status = 'active'
 				  AND us.starts_at <= NOW() AND us.expires_at > NOW()
 				  AND (COALESCE(CASE WHEN us.plan_id IS NULL THEN g.daily_limit_usd ELSE us.daily_limit_usd END, 1e30) >= us.daily_usage_usd + $1)
@@ -427,6 +441,9 @@ func settleHybridFunding(ctx context.Context, tx *sql.Tx, cmd *service.UsageBill
 		}
 	}
 
+	if cmd.HybridBalanceCostUSD > 0 && cmd.BalanceFallbackError != nil {
+		return cmd.BalanceFallbackError
+	}
 	result.BillingType = service.BillingTypeBalance
 	result.SubscriptionID = nil
 	cmd.SubscriptionID = nil
@@ -466,6 +483,7 @@ func incrementUsageBillingSubscription(ctx context.Context, tx *sql.Tx, subscrip
 			AND us.deleted_at IS NULL
 			AND g.id = CASE WHEN $3 = 0 THEN us.group_id ELSE $3 END
 			AND ($3 = 0 OR us.group_id = $3 OR us.group_ids @> jsonb_build_array($3))
+			AND COALESCE((us.group_expires_at ->> ($3::bigint)::text)::timestamptz, 'infinity'::timestamptz) > NOW()
 			AND g.deleted_at IS NULL
 			AND (us.plan_id IS NULL OR us.daily_limit_usd IS NULL OR us.daily_usage_usd + $1 <= us.daily_limit_usd)
 			AND (us.plan_id IS NULL OR us.weekly_limit_usd IS NULL OR us.weekly_usage_usd + $1 <= us.weekly_limit_usd)
@@ -923,4 +941,17 @@ func execAccountQuotaIncrement(ctx context.Context, tx *sql.Tx, query string, ac
 		return nil, err
 	}
 	return state, nil
+}
+
+func (r *usageBillingRepository) RecordUnsettledUsage(ctx context.Context, cmd *service.UsageBillingCommand, reason string) error {
+	original := *cmd
+	original.Normalize()
+	quote, err := json.Marshal(&original)
+	if err != nil {
+		return err
+	}
+	_, err = r.db.ExecContext(ctx, `INSERT INTO usage_billing_shortfalls
+        (request_id,api_key_id,user_id,reason,quote) VALUES ($1,$2,$3,$4,$5::jsonb)
+        ON CONFLICT (request_id,api_key_id) DO NOTHING`, cmd.RequestID, cmd.APIKeyID, cmd.UserID, reason, string(quote))
+	return err
 }

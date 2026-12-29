@@ -212,32 +212,10 @@ func TestPrepDeductBalanceRequiresForceWhenBalanceIsInsufficient(t *testing.T) {
 func TestExecuteRefundUsesActualAvailableBalanceDeduction(t *testing.T) {
 	ctx := context.Background()
 	client := newPaymentConfigServiceTestClient(t)
-	user, err := client.User.Create().
-		SetEmail("refund-execute-clamp@example.com").
-		SetPasswordHash("hash").
-		SetUsername("refund-execute-clamp").
-		Save(ctx)
+	order := createCompletedRefundableOrderForTest(t, ctx, client, "clamp")
+	user, err := client.User.Get(ctx, order.UserID)
 	require.NoError(t, err)
-	order, err := client.PaymentOrder.Create().
-		SetUserID(user.ID).
-		SetUserEmail(user.Email).
-		SetUserName(user.Username).
-		SetAmount(100).
-		SetPayAmount(100).
-		SetFeeRate(0).
-		SetRechargeCode("REFUND-EXECUTE-CLAMP").
-		SetOutTradeNo("refund_execute_clamp").
-		SetPaymentType(payment.TypeStripe).
-		SetPaymentTradeNo("").
-		SetOrderType(payment.OrderTypeBalance).
-		SetStatus(OrderStatusCompleted).
-		SetExpiresAt(time.Now().Add(time.Hour)).
-		SetPaidAt(time.Now()).
-		SetClientIP("127.0.0.1").
-		SetSrcHost("api.example.com").
-		Save(ctx)
-	require.NoError(t, err)
-
+	defer replacePaymentProviderFactoryForTest(t, &successRefundProviderTestDouble{})()
 	repo := &mockUserRepo{deductAvailableBalanceFn: func(_ context.Context, id int64, amount float64) (float64, error) {
 		require.Equal(t, user.ID, id)
 		require.Equal(t, 100.0, amount)
@@ -248,7 +226,7 @@ func TestExecuteRefundUsesActualAvailableBalanceDeduction(t *testing.T) {
 		Reason: "concurrent spend", Force: true, DeductionType: payment.DeductionTypeBalance, BalanceToDeduct: 100,
 	}
 
-	result, err := (&PaymentService{entClient: client, userRepo: repo}).ExecuteRefund(ctx, plan)
+	result, err := (&PaymentService{entClient: client, userRepo: repo, loadBalancer: &captureLoadBalancer{}}).ExecuteRefund(ctx, plan)
 	require.NoError(t, err)
 	require.True(t, result.Success)
 	require.Equal(t, 25.0, plan.BalanceToDeduct)
@@ -672,6 +650,9 @@ func TestQueryAndFinalizeRefundPassesPendingAuditTimeToProvider(t *testing.T) {
 	ctx := context.Background()
 	client := newPaymentConfigServiceTestClient(t)
 	order := createPendingRefundOrderForTest(t, ctx, client, "query-requested-at")
+	order, err := client.PaymentOrder.UpdateOneID(order.ID).
+		SetAmount(100).SetPayAmount(700).SetRefundAmount(50).Save(ctx)
+	require.NoError(t, err)
 	pendingAudit, err := client.PaymentAuditLog.Query().
 		Where(paymentauditlog.OrderIDEQ(strconv.FormatInt(order.ID, 10)), paymentauditlog.ActionEQ("REFUND_PENDING")).
 		Only(ctx)
@@ -685,6 +666,7 @@ func TestQueryAndFinalizeRefundPassesPendingAuditTimeToProvider(t *testing.T) {
 	_, err = svc.QueryAndFinalizeRefund(ctx, order.ID)
 	require.NoError(t, err)
 	require.Equal(t, "rf_test", prov.lastQuery.RefundID)
+	require.Equal(t, "350.00", prov.lastQuery.Amount)
 	require.True(t, pendingAudit.CreatedAt.Equal(prov.lastQuery.RequestedAt), "RequestedAt = %v, want %v", prov.lastQuery.RequestedAt, pendingAudit.CreatedAt)
 }
 

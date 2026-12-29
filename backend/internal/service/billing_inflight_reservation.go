@@ -255,40 +255,74 @@ func (s *BillingCacheService) ReserveInflightBalance(ctx context.Context, user *
 // 开关关闭 / 简易模式 / 订阅模式 / estimate <= 0 / 缓存不支持 / 余额读取失败 / Redis 执行失败。
 // 仅当 Redis 明确判定 缓存余额 - 在途合计 < estimate（且已有在途请求）时返回 ErrInsufficientBalance。
 func (s *BillingCacheService) ReserveInflight(ctx context.Context, user *User, group *Group, subscription *UserSubscription, estimate float64) (*InflightReservation, error) {
+	if group.AllowsBalanceFallback() && subscription == nil && user != nil && s.InflightReservationEnabled() && estimate > 0 {
+		balance, err := s.GetUserBalance(ctx, user.ID)
+		if err != nil {
+			return nil, ErrBillingServiceUnavailable.WithCause(err)
+		}
+		if balance < estimate {
+			return nil, ErrInsufficientBalance
+		}
+		res, err := s.reserveInflight(ctx, user, group, nil, estimate, true, false)
+		if err != nil {
+			return nil, err
+		}
+		return s.reserveUserPlatformQuota(ctx, res, user.ID, QuotaPlatform(ctx, &APIKey{Group: group}), estimate)
+	}
 	return s.reserveInflight(ctx, user, group, subscription, estimate, true, true)
 }
 
-// ReserveHybridSubscription checks capped subscription requests when the
-// wallet cannot provide fallback. Settlement still enforces the actual cost.
+// ReserveHybridSubscription reserves the selected source until the usage worker
+// finishes. A wallet reservation is required only if estimated quota is short.
 func (s *BillingCacheService) ReserveHybridSubscription(ctx context.Context, key *APIKey, subscription *UserSubscription, estimate func(subscriptionQuota bool) (float64, bool)) (*InflightReservation, error) {
 	if s.cfg != nil && s.cfg.RunMode == config.RunModeSimple {
 		return nil, nil
 	}
-	if subscription.DailyLimit(key.Group) == nil && subscription.WeeklyLimit(key.Group) == nil && subscription.MonthlyLimit(key.Group) == nil {
+	group := key.Group
+	if subscription.DailyLimit(group) == nil && subscription.WeeklyLimit(group) == nil && subscription.MonthlyLimit(group) == nil {
 		return nil, nil
 	}
-	balance, err := s.GetUserBalance(ctx, key.User.ID)
-	if err == nil && !s.balanceBelowEligibilityThreshold(balance) {
-		walletCost, priced := estimate(false)
-		if !priced || balance >= walletCost {
-			return nil, nil
-		}
-	}
-	// A wallet read error cannot authorize spending on the wallet. The
-	// subscription can still cover the request on its own.
 	amount, priced := estimate(true)
 	if !priced || amount < 0 || math.IsNaN(amount) || math.IsInf(amount, 0) {
-		return nil, ErrInsufficientBalance
+		if s.InflightReservationFailClosedOnUnpriced() {
+			return nil, ErrInsufficientBalance
+		}
+		if group.AllowsBalanceFallback() {
+			if err := s.checkBalanceEligibility(ctx, key.User.ID); err != nil {
+				return nil, err
+			}
+		}
+		return nil, nil
 	}
 	if amount == 0 {
 		return nil, nil
 	}
 	res, pending := s.reserveInflightScope(ctx, nil, key.User.ID, inflightSubscriptionScope(subscription.ID), amount)
-	if err := s.checkFixedChargeSubscription(ctx, key.User.ID, key.Group, subscription, amount+pending); err != nil {
-		res.Release()
+	err := s.checkFixedChargeSubscription(ctx, key.User.ID, group, subscription, amount+pending)
+	if err == nil {
+		return res, nil
+	}
+	res.Release()
+	if !group.AllowsBalanceFallback() || !isSubscriptionQuotaError(err) {
 		return nil, err
 	}
-	return res, nil
+
+	wallet, priced := estimate(false)
+	if !priced || wallet < 0 || math.IsNaN(wallet) || math.IsInf(wallet, 0) {
+		return nil, err
+	}
+	if wallet == 0 {
+		return nil, nil
+	}
+	balance, readErr := s.GetUserBalance(ctx, key.User.ID)
+	if readErr != nil || s.balanceBelowEligibilityThreshold(balance) || balance < wallet {
+		return nil, err
+	}
+	res, err = s.reserveInflight(ctx, key.User, group, nil, wallet, true, false)
+	if err != nil {
+		return nil, err
+	}
+	return s.reserveUserPlatformQuota(ctx, res, key.User.ID, QuotaPlatform(ctx, key), wallet)
 }
 
 // inflightSubscriptionScope / inflightAPIKeyScope 是订阅 / API Key 维度在途预留的 scope 名。
@@ -298,6 +332,19 @@ func inflightSubscriptionScope(subscriptionID int64) string {
 
 func inflightAPIKeyScope(apiKeyID int64) string {
 	return "apikey:" + strconv.FormatInt(apiKeyID, 10)
+}
+
+func (s *BillingCacheService) reserveUserPlatformQuota(ctx context.Context, res *InflightReservation, userID int64, platform string, amount float64) (*InflightReservation, error) {
+	if platform == "" || s.userPlatformQuotaRepo == nil {
+		return res, nil
+	}
+	scope := "platform:" + strconv.FormatInt(userID, 10) + ":" + platform
+	res, pending := s.reserveInflightScope(ctx, res, userID, scope, amount)
+	if err := s.checkUserPlatformQuotaAmount(ctx, userID, platform, amount+pending); err != nil {
+		res.Release()
+		return nil, err
+	}
+	return res, nil
 }
 
 // reserveInflightScope 在 scope 维度为 amount 登记在途预留并挂到 res 上（res 为 nil 时新建句柄），
@@ -403,10 +450,11 @@ const (
 
 // InflightEstimateRequest 单请求估算输入。
 type InflightEstimateRequest struct {
-	Model     string
-	BodyBytes int
-	MaxTokens int
-	Kind      InflightEstimateKind
+	Model                 string
+	BodyBytes             int
+	MaxTokens             int
+	OutputCapMayBeRemoved bool
+	Kind                  InflightEstimateKind
 	// Turns 多轮服务端循环（如 video_read）的最大推理轮次数；<=1 表示普通单轮。
 	Turns int
 	// ExtraTurnBodyBytes 后续轮次（turn >= 1）附加的帧/工具上下文预算字节数。
@@ -967,6 +1015,12 @@ func (s *OpenAIGatewayService) inflightEstimateDeps() inflightEstimateDeps {
 func (s *OpenAIGatewayService) EstimateInflightReservation(ctx context.Context, apiKey *APIKey, req InflightEstimateRequest) (float64, bool) {
 	if s == nil {
 		return 0, false
+	}
+	// OpenAI forwarding can remove the caller's output cap. A small
+	// client-supplied value must not reduce the default reservation.
+	if req.OutputCapMayBeRemoved && req.MaxTokens > 0 {
+		_, fallback := tokenCounts(inflightReservationCfg(s.cfg), 0, 0)
+		req.MaxTokens = max(req.MaxTokens, fallback)
 	}
 	return s.inflightEstimateDeps().estimate(ctx, apiKey, req)
 }

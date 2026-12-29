@@ -927,6 +927,18 @@ func (r *userRepository) UpdateBalance(ctx context.Context, id int64, amount flo
 	return nil
 }
 
+// RestoreRefundBalance reverses a held debit without counting a new recharge.
+func (r *userRepository) RestoreRefundBalance(ctx context.Context, id int64, amount float64) error {
+	n, err := clientFromContext(ctx, r.client).User.Update().Where(dbuser.IDEQ(id)).AddBalance(amount).Save(ctx)
+	if err != nil {
+		return err
+	}
+	if n == 0 {
+		return service.ErrUserNotFound
+	}
+	return nil
+}
+
 func (r *userRepository) ApplyRedeemBalanceAdjustment(ctx context.Context, id int64, delta float64) error {
 	const updateSQL = `
 		UPDATE users

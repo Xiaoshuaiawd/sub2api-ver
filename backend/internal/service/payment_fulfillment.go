@@ -107,11 +107,17 @@ func parseLegacyPaymentOrderID(orderID string, lookupErr error) (int64, bool) {
 func (s *PaymentService) confirmPayment(ctx context.Context, oid int64, tradeNo string, paid float64, pk string, metadata map[string]string) error {
 	o, err := s.entClient.PaymentOrder.Get(ctx, oid)
 	if err != nil {
-		slog.Error("order not found", "orderID", oid)
-		return nil
+		if dbent.IsNotFound(err) {
+			return fmt.Errorf("%w: order_id=%d", ErrOrderNotFound, oid)
+		}
+		return fmt.Errorf("load order for payment confirmation: %w", err)
 	}
 	instanceProviderKey := ""
-	if inst, instErr := s.getOrderProviderInstance(ctx, o); instErr == nil && inst != nil {
+	inst, instErr := s.getOrderProviderInstance(ctx, o)
+	if instErr != nil {
+		return fmt.Errorf("load payment provider instance: %w", instErr)
+	}
+	if inst != nil {
 		instanceProviderKey = inst.ProviderKey
 	}
 	expectedProviderKey := expectedNotificationProviderKeyForOrder(s.registry, o, instanceProviderKey)
@@ -195,24 +201,75 @@ func expectedNotificationProviderKey(registry *payment.Registry, orderPaymentTyp
 	return strings.TrimSpace(orderPaymentType)
 }
 
+const dailyLimitPaymentHold = "daily payment limit exceeded, awaiting review"
+
+func (s *PaymentService) paymentDailyLimit(ctx context.Context) (float64, error) {
+	if s.configService == nil || s.configService.settingRepo == nil {
+		return 0, nil
+	}
+	values, err := s.configService.settingRepo.GetMultiple(ctx, []string{SettingDailyRechargeLimit})
+	if err != nil {
+		return 0, fmt.Errorf("read daily recharge limit: %w", err)
+	}
+	return pcParseFloat(values[SettingDailyRechargeLimit], 0), nil
+}
+
 func (s *PaymentService) toPaid(ctx context.Context, o *dbent.PaymentOrder, tradeNo string, paid float64, pk string) error {
 	previousStatus := o.Status
+	limit, err := s.paymentDailyLimit(ctx)
+	if err != nil {
+		return err
+	}
+	tx, err := s.entClient.Tx(ctx)
+	if err != nil {
+		return fmt.Errorf("begin payment confirmation: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	held := false
+	if limit > 0 && o.PaymentType != payment.TypeWallet {
+		if err := lockOrderLimits(ctx, tx, o.UserID); err != nil {
+			return err
+		}
+		amount := dailyOrderAmount(o.OrderType, o.Amount, paid)
+		if err := s.checkDailyLimit(ctx, tx, o.UserID, o.ID, amount, limit); err != nil {
+			if infraerrors.Reason(err) != "DAILY_LIMIT_EXCEEDED" {
+				return err
+			}
+			held = true
+		}
+	}
+	// Preserve a verified payment even when a late callback exceeds today's
+	// limit. The order can be reviewed and retried after capacity is available.
 	now := time.Now()
-	// A verified success notification means the money has already moved, so
-	// an expired order is recovered no matter how long ago it expired, the
-	// same as a cancelled one. Gateways such as EasyPay keep the hosted
-	// cashier open after our local expiry, so late payments are normal.
-	c, err := s.entClient.PaymentOrder.Update().Where(
+	update := tx.PaymentOrder.Update().Where(
 		paymentorder.IDEQ(o.ID),
-		paymentorder.StatusIn(OrderStatusPending, OrderStatusCancelled, OrderStatusExpired),
-	).SetStatus(OrderStatusPaid).SetPayAmount(paid).SetPaymentTradeNo(tradeNo).SetPaidAt(now).ClearFailedAt().ClearFailedReason().Save(ctx)
+		paymentorder.Or(
+			paymentorder.StatusIn(OrderStatusPending, OrderStatusCancelled, OrderStatusExpired),
+			paymentorder.And(paymentorder.StatusEQ(OrderStatusFailed), paymentorder.PaidAtIsNil()),
+		),
+	).SetStatus(OrderStatusPaid).SetPayAmount(paid).SetPaymentTradeNo(tradeNo).SetPaidAt(now).ClearFailedAt()
+	if held {
+		update.SetFailedReason(dailyLimitPaymentHold)
+	} else {
+		update.ClearFailedReason()
+	}
+	c, err := update.Save(ctx)
 	if err != nil {
 		return fmt.Errorf("update to PAID: %w", err)
 	}
 	if c == 0 {
+		_ = tx.Rollback()
 		return s.alreadyProcessed(ctx, o)
 	}
-	if previousStatus == OrderStatusCancelled || previousStatus == OrderStatusExpired {
+	if held {
+		if err := createPaymentAuditLogTx(ctx, tx.Client(), o.ID, "DAILY_LIMIT_HOLD", map[string]any{"paidAmount": paid, "tradeNo": tradeNo, "limit": limit}); err != nil {
+			return err
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("commit payment confirmation: %w", err)
+	}
+	if previousStatus != OrderStatusPending {
 		slog.Info("order recovered from webhook payment success",
 			"orderID", o.ID,
 			"previousStatus", previousStatus,
@@ -227,12 +284,18 @@ func (s *PaymentService) toPaid(ctx context.Context, o *dbent.PaymentOrder, trad
 		})
 	}
 	s.writeAuditLog(ctx, o.ID, "ORDER_PAID", pk, map[string]any{"tradeNo": tradeNo, "paidAmount": paid})
+	if held {
+		return nil
+	}
 	return s.executeFulfillment(ctx, o.ID)
 }
 
 func (s *PaymentService) alreadyProcessed(ctx context.Context, o *dbent.PaymentOrder) error {
 	cur, err := s.entClient.PaymentOrder.Get(ctx, o.ID)
 	if err != nil {
+		return fmt.Errorf("reload order after payment confirmation: %w", err)
+	}
+	if cur.Status == OrderStatusPaid && psStringValue(cur.FailedReason) == dailyLimitPaymentHold {
 		return nil
 	}
 	switch cur.Status {
@@ -326,7 +389,8 @@ func (s *PaymentService) acquirePaymentFulfillmentLease(ctx context.Context, o *
 		Where(
 			paymentorder.IDEQ(o.ID),
 			paymentorder.Or(
-				paymentorder.StatusIn(OrderStatusPaid, OrderStatusFailed),
+				paymentorder.StatusEQ(OrderStatusPaid),
+				paymentorder.And(paymentorder.StatusEQ(OrderStatusFailed), paymentorder.PaidAtNotNil()),
 				paymentorder.And(
 					paymentorder.StatusEQ(OrderStatusRecharging),
 					paymentorder.UpdatedAtLTE(staleBefore),
@@ -631,6 +695,18 @@ func (s *PaymentService) doSub(ctx context.Context, o *dbent.PaymentOrder, lease
 	return s.markCompleted(ctx, o, lease, "SUBSCRIPTION_SUCCESS")
 }
 
+// Both wallet purchases and provider payments can replace overlapping bundles.
+// Acquire this lock before the wallet row to keep the lock order consistent.
+func lockPaidSubscriptions(txCtx context.Context, txClient *dbent.Client, userID int64) error {
+	if paymentAuditDialect(txClient) == dialect.Postgres {
+		if _, err := txClient.ExecContext(txCtx, `SELECT pg_advisory_xact_lock(hashtextextended('paid-subscription:' || $1::text, 0))`, userID); err != nil {
+			return fmt.Errorf("lock paid subscriptions for user: %w", err)
+		}
+	}
+
+	return nil
+}
+
 func (s *PaymentService) ensurePaymentSubscriptionAssigned(ctx context.Context, o *dbent.PaymentOrder, lease *paymentFulfillmentLease, groupIDs []int64, days int) error {
 	if s.subscriptionSvc == nil {
 		return errors.New("subscription service is unavailable")
@@ -645,12 +721,8 @@ func (s *PaymentService) ensurePaymentSubscriptionAssigned(ctx context.Context, 
 
 	txCtx := dbent.NewTxContext(ctx, tx)
 	txClient := tx.Client()
-	if paymentAuditDialect(txClient) == dialect.Postgres {
-		// Purchases for distinct orders can overlap in their group bundles.
-		// Serialize their lookup and assignment without locking the wallet row.
-		if _, err := txClient.ExecContext(txCtx, `SELECT pg_advisory_xact_lock(hashtextextended('paid-subscription:' || $1::text, 0))`, o.UserID); err != nil {
-			return fmt.Errorf("lock paid subscriptions for user: %w", err)
-		}
+	if err := lockPaidSubscriptions(txCtx, txClient, o.UserID); err != nil {
+		return err
 	}
 	audit, err := findPaymentSubscriptionAssignmentAudit(txCtx, txClient, o.ID)
 	if err != nil {
@@ -696,7 +768,16 @@ func (s *PaymentService) ensurePaymentSubscriptionAssigned(ctx context.Context, 
 			if !o.SubscriptionLimitsSnapshot {
 				planID = nil
 			}
-			assigned, _, err := s.subscriptionSvc.assignOrRenewPaidSubscription(txCtx, &AssignSubscriptionInput{
+			if planID != nil && renewalMode == SubscriptionRenewalModeRestart {
+				previous, err := s.subscriptionSvc.findOverlappingSubscription(txCtx, o.UserID, groupID, groupIDs)
+				if err != nil {
+					return fmt.Errorf("load previous subscription groups: %w", err)
+				}
+				if previous != nil {
+					affectedGroupIDs = append(affectedGroupIDs, previous.AccessibleGroupIDs()...)
+				}
+			}
+			assigned, _, err := s.subscriptionSvc.assignOrderSubscription(txCtx, o.ID, &AssignSubscriptionInput{
 				UserID:          o.UserID,
 				GroupID:         groupID,
 				GroupIDs:        groupIDs,
@@ -707,7 +788,7 @@ func (s *PaymentService) ensurePaymentSubscriptionAssigned(ctx context.Context, 
 				ValidityDays:    days,
 				AssignedBy:      0,
 				Notes:           orderNote,
-			}, renewalMode, true)
+			}, renewalMode)
 			if err != nil {
 				return fmt.Errorf("assign subscription: %w", err)
 			}
@@ -1079,6 +1160,34 @@ func (s *PaymentService) RetryFulfillment(ctx context.Context, oid int64) error 
 	}
 	if !isSupportedPaymentOrderType(o.OrderType) {
 		return infraerrors.BadRequest("INVALID_ORDER_TYPE", "unsupported order type")
+	}
+	if o.Status == OrderStatusPaid && psStringValue(o.FailedReason) == dailyLimitPaymentHold {
+		limit, err := s.paymentDailyLimit(ctx)
+		if err != nil {
+			return err
+		}
+		tx, err := s.entClient.Tx(ctx)
+		if err != nil {
+			return err
+		}
+		defer func() { _ = tx.Rollback() }()
+		if err := lockOrderLimits(ctx, tx, o.UserID); err != nil {
+			return err
+		}
+		amount := dailyOrderAmount(o.OrderType, o.Amount, o.PayAmount)
+		if err := s.checkDailyLimit(ctx, tx, o.UserID, o.ID, amount, limit); err != nil {
+			return err
+		}
+		released, err := tx.PaymentOrder.Update().Where(paymentorder.IDEQ(o.ID), paymentorder.StatusEQ(OrderStatusPaid), paymentorder.FailedReasonEQ(dailyLimitPaymentHold)).ClearFailedReason().Save(ctx)
+		if err != nil {
+			return err
+		}
+		if released != 1 {
+			return infraerrors.Conflict("CONFLICT", "order status changed")
+		}
+		if err := tx.Commit(); err != nil {
+			return err
+		}
 	}
 	s.writeAuditLog(ctx, oid, "RECHARGE_RETRY", "admin", map[string]any{"detail": "admin manual retry"})
 	return s.executeFulfillment(ctx, oid)

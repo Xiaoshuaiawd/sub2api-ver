@@ -32,6 +32,7 @@ const translate = vi.hoisted(() => vi.fn((key: string) => key))
 const appStoreState = vi.hoisted(() => ({
   setPublicSettings: (_value: Record<string, unknown> | undefined) => {},
 }))
+const purchaseSubscriptions = vi.hoisted(() => [] as { id: number, group_id: number }[])
 const authBalance = vi.hoisted(() => ({ value: 0 }))
 
 vi.mock('vue-router', async () => {
@@ -75,7 +76,7 @@ vi.mock('@/stores/payment', () => ({
 
 vi.mock('@/stores/subscriptions', () => ({
   useSubscriptionStore: () => ({
-    activeSubscriptions: [],
+    activeSubscriptions: purchaseSubscriptions,
     fetchActiveSubscriptions,
   }),
 }))
@@ -402,6 +403,47 @@ describe('PaymentView wallet subscription purchase', () => {
     expect(routerPush).toHaveBeenCalledWith({ path: '/payment/result', query: { order_id: '91' } })
     expect(refreshUser).toHaveBeenCalled()
     expect(fetchActiveSubscriptions).toHaveBeenCalled()
+  })
+
+  it('requires confirmation of the refreshed wallet price before retrying', async () => {
+    const wrapper = await mountSubscriptionPlanList(1, 200)
+    const plan = { ...checkoutInfoWithPlansFixture().data.plans[0], id: 1 }
+    wrapper.getComponent(SubscriptionPlanCard).vm.$emit('select', plan)
+    await flushPromises()
+    wrapper.getComponent(PaymentMethodSelector).vm.$emit('select', 'wallet')
+    await flushPromises()
+    createOrder.mockRejectedValueOnce({ reason: 'PLAN_PRICE_CHANGED' })
+    getCheckoutInfo.mockResolvedValueOnce(checkoutInfoFixture({ plans: [{ ...plan, price: 148 }] }))
+    const confirm = () => wrapper.findAll('button').find(button => button.text().includes('payment.walletPay'))!
+    await confirm().trigger('click')
+    await flushPromises()
+    expect(createOrder).toHaveBeenCalledTimes(1)
+    expect(createOrder.mock.calls[0][0].amount).toBe(128)
+    expect(wrapper.text()).toContain('payment.walletPriceChanged')
+    expect(confirm().text()).toContain('148')
+    await confirm().trigger('click')
+    await flushPromises()
+    expect(createOrder.mock.calls[1][0].amount).toBe(148)
+    expect(createOrder.mock.calls[1][0].idempotency_key).not.toBe(createOrder.mock.calls[0][0].idempotency_key)
+  })
+
+  it('keeps the requested restart when a mobile subscription falls back to QR', async () => {
+    purchaseSubscriptions.push({ id: 1, group_id: 3 })
+    try {
+      const wrapper = await mountSubscriptionPlanList(1)
+      const plan = { ...checkoutInfoWithPlansFixture().data.plans[0], id: 1 }
+      wrapper.getComponent(SubscriptionPlanCard).vm.$emit('select', plan)
+      await flushPromises()
+      await wrapper.get('select').setValue('restart')
+      createOrder.mockRejectedValueOnce({ reason: 'WECHAT_H5_NOT_AUTHORIZED' })
+        .mockResolvedValueOnce({ order_id: 7, payment_type: 'wxpay', qr_code: 'wx-qr', pay_amount: 128, amount: 128 })
+      await wrapper.findAll('button').find(button => button.text().includes('payment.createOrder'))!.trigger('click')
+      await flushPromises()
+      expect(createOrder).toHaveBeenNthCalledWith(1, expect.objectContaining({ renewal_mode: 'restart' }))
+      expect(createOrder).toHaveBeenNthCalledWith(2, expect.objectContaining({ renewal_mode: 'restart', is_mobile: false }))
+    } finally {
+      purchaseSubscriptions.length = 0
+    }
   })
 
   it('disables wallet payment when the balance cannot cover the plan', async () => {
@@ -847,6 +889,9 @@ describe('PaymentView WeChat JSAPI flow', () => {
       wechat_resume: '1',
       wechat_resume_token: 'resume-token-h5',
       payment_type: 'wxpay_direct',
+      order_type: 'subscription',
+      plan_id: '7',
+      renewal_mode: 'restart',
     }
     createOrder
       .mockRejectedValueOnce({ reason: 'WECHAT_H5_NOT_AUTHORIZED' })
@@ -877,10 +922,13 @@ describe('PaymentView WeChat JSAPI flow', () => {
       is_mobile: true,
       wechat_resume_token: 'resume-token-h5',
     }))
+    expect(createOrder.mock.calls[0][0].renewal_mode).toBeUndefined()
     expect(createOrder).toHaveBeenNthCalledWith(2, expect.objectContaining({
       payment_type: 'wxpay',
       is_mobile: false,
       payment_source: 'hosted_redirect',
+      plan_id: 7,
+      renewal_mode: 'restart',
     }))
     expect(showWarning).toHaveBeenCalledWith('payment.errors.mobilePaymentFallbackToQr')
     expect(showError).not.toHaveBeenCalled()

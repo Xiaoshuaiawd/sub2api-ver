@@ -498,6 +498,7 @@ export default {
     walletBalance: '可用余额',
     walletPay: '余额支付',
     walletDeductionHint: '按套餐的 USD 标价扣除站内余额，不收取支付渠道手续费。',
+    walletPriceChanged: '套餐价格已变更，请核对新价格后重新确认付款。',
     walletInsufficient: '余额不足，请先充值后再购买此套餐。',
     walletRecharge: '前往充值',
     renewNow: '续费',

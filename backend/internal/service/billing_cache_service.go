@@ -132,6 +132,8 @@ type BillingCacheService struct {
 	stopped            atomic.Bool
 	balanceLoadSF      singleflight.Group
 	quotaLoadSF        singleflight.Group
+	fallbackMu         sync.Mutex
+	fallbackPending    map[UserPlatformQuotaKey]float64
 	// 丢弃日志节流计数器（减少高负载下日志噪音）
 	cacheWriteDropFullCount     uint64
 	cacheWriteDropFullLastLog   int64
@@ -878,6 +880,10 @@ func (s *BillingCacheService) CheckBillingEligibility(ctx context.Context, user 
 // 返回的句柄可能为 nil（未登记任何预留）；调用方须在 handler 结束时调用 HandlerDone，预留在计费任务落库后释放。
 // 须在 CheckBillingEligibility 通过后调用；简易模式不校验。
 func (s *BillingCacheService) ReserveFixedCharge(ctx context.Context, user *User, apiKey *APIKey, group *Group, subscription *UserSubscription, amount float64) (*InflightReservation, error) {
+	return s.ReserveFixedChargeWithFallback(ctx, user, apiKey, group, subscription, amount, nil)
+}
+
+func (s *BillingCacheService) ReserveFixedChargeWithFallback(ctx context.Context, user *User, apiKey *APIKey, group *Group, subscription *UserSubscription, amount float64, walletQuote func() float64) (*InflightReservation, error) {
 	if user == nil || amount <= 0 || math.IsNaN(amount) || math.IsInf(amount, 0) {
 		return nil, nil
 	}
@@ -885,28 +891,49 @@ func (s *BillingCacheService) ReserveFixedCharge(ctx context.Context, user *User
 		return nil, nil
 	}
 	subscriptionBill := group != nil && group.IsSubscriptionType() && subscription != nil
-	if !subscriptionBill {
-		balance, err := s.GetUserBalance(ctx, user.ID)
+	var res *InflightReservation
+	var err error
+	var apiKeyPending float64
+	if subscriptionBill {
+		var pending float64
+		res, pending = s.reserveInflightScope(ctx, nil, user.ID, inflightSubscriptionScope(subscription.ID), amount)
+		err = s.checkFixedChargeSubscription(ctx, user.ID, group, subscription, amount+pending)
 		if err != nil {
-			return nil, ErrBillingServiceUnavailable.WithCause(err)
+			res.Release()
+			if !group.AllowsBalanceFallback() || !isSubscriptionQuotaError(err) {
+				return nil, err
+			}
+			subscriptionBill = false
+			subscription = nil
+			res = nil
+			if walletQuote != nil {
+				amount = walletQuote()
+			}
+		}
+	}
+	if !subscriptionBill {
+		if amount <= 0 {
+			return nil, nil
+		}
+		balance, readErr := s.GetUserBalance(ctx, user.ID)
+		if readErr != nil {
+			return nil, ErrBillingServiceUnavailable.WithCause(readErr)
 		}
 		if balance < amount {
 			return nil, ErrInsufficientBalance
 		}
-	}
-	res, err := s.reserveInflight(ctx, user, group, subscription, amount, false, false)
-	if err != nil {
-		return nil, err
-	}
-	var subscriptionPending, apiKeyPending float64
-	if subscriptionBill {
-		res, subscriptionPending = s.reserveInflightScope(ctx, res, user.ID, inflightSubscriptionScope(subscription.ID), amount)
+		res, err = s.reserveInflight(ctx, user, group, subscription, amount, false, false)
+		if err != nil {
+			return nil, err
+		}
+
+		res, err = s.reserveUserPlatformQuota(ctx, res, user.ID, QuotaPlatform(ctx, apiKey), amount)
+		if err != nil {
+			return nil, err
+		}
 	}
 	if apiKey != nil && (apiKey.Quota > 0 || apiKey.HasRateLimits()) {
 		res, apiKeyPending = s.reserveInflightScope(ctx, res, user.ID, inflightAPIKeyScope(apiKey.ID), amount)
-	}
-	if subscriptionBill {
-		err = s.checkFixedChargeSubscription(ctx, user.ID, group, subscription, amount+subscriptionPending)
 	}
 	if err == nil && apiKey != nil {
 		err = s.checkFixedChargeAPIKey(ctx, apiKey, amount+apiKeyPending)
@@ -1312,6 +1339,31 @@ func circuitStateString(state billingCircuitBreakerState) string {
 	}
 }
 
+// For repositories without transactional quota support, count concurrent
+// fallback candidates until the usage worker finishes updating the cache.
+func (s *BillingCacheService) reserveFallbackQuota(ctx context.Context, cmd *UsageBillingCommand) func() {
+	key := UserPlatformQuotaKey{UserID: cmd.UserID, Platform: cmd.QuotaPlatform}
+	amount := cmd.HybridBalanceCostUSD
+	s.fallbackMu.Lock()
+	if s.fallbackPending == nil {
+		s.fallbackPending = make(map[UserPlatformQuotaKey]float64)
+	}
+	pending := QuantizeUsageBillingAmount(s.fallbackPending[key] + amount)
+	s.fallbackPending[key] = pending
+	s.fallbackMu.Unlock()
+	cmd.BalanceFallbackError = s.checkUserPlatformQuotaAmount(ctx, key.UserID, key.Platform, pending)
+	return func() {
+		s.fallbackMu.Lock()
+		defer s.fallbackMu.Unlock()
+		remaining := QuantizeUsageBillingAmount(s.fallbackPending[key] - amount)
+		if remaining <= 0 {
+			delete(s.fallbackPending, key)
+		} else {
+			s.fallbackPending[key] = remaining
+		}
+	}
+}
+
 // checkUserPlatformQuotaEligibility 在 standard 模式下检查 user × platform 日/周/月 quota。
 // 返回 nil = 允许；返回 ErrUserPlatform{Daily/Weekly/Monthly}QuotaExhausted = 拒绝（带 window_resets_at metadata）。
 // checkUserPlatformQuotaEligibility 检查用户在指定平台的 USD 配额。
@@ -1326,8 +1378,17 @@ func (s *BillingCacheService) checkUserPlatformQuotaEligibility(
 	userID int64,
 	platform string,
 ) error {
+	return s.checkUserPlatformQuotaAmount(ctx, userID, platform, 0)
+}
+
+// checkUserPlatformQuotaAmount includes the candidate wallet charge and other
+// in-flight requests, without persisting an estimate as actual usage.
+func (s *BillingCacheService) checkUserPlatformQuotaAmount(ctx context.Context, userID int64, platform string, pending float64) error {
 	if platform == "" || s.userPlatformQuotaRepo == nil {
 		return nil
+	}
+	exhausted := func(used, limit float64) bool {
+		return used >= limit || QuantizeUsageBillingAmount(used+pending) > limit
 	}
 
 	// cache 未配置（如简化部署 / 单测路径）→ 直接走 DB 查询，避免 nil panic。
@@ -1409,13 +1470,13 @@ func (s *BillingCacheService) checkUserPlatformQuotaEligibility(
 			}
 			setCancel()
 		}
-		if entry.DailyLimitUSD != nil && dailyUsage >= *entry.DailyLimitUSD {
+		if entry.DailyLimitUSD != nil && exhausted(dailyUsage, *entry.DailyLimitUSD) {
 			return withWindowResetsMetadata(ErrUserPlatformDailyQuotaExhausted, nextDailyReset(now))
 		}
-		if entry.WeeklyLimitUSD != nil && weeklyUsage >= *entry.WeeklyLimitUSD {
+		if entry.WeeklyLimitUSD != nil && exhausted(weeklyUsage, *entry.WeeklyLimitUSD) {
 			return withWindowResetsMetadata(ErrUserPlatformWeeklyQuotaExhausted, nextWeeklyReset(now))
 		}
-		if entry.MonthlyLimitUSD != nil && monthlyUsage >= *entry.MonthlyLimitUSD {
+		if entry.MonthlyLimitUSD != nil && exhausted(monthlyUsage, *entry.MonthlyLimitUSD) {
 			return withWindowResetsMetadata(ErrUserPlatformMonthlyQuotaExhausted, nextMonthlyResetFrom(entry.MonthlyWindowStart, now))
 		}
 		return nil
@@ -1496,13 +1557,13 @@ func (s *BillingCacheService) checkUserPlatformQuotaEligibility(
 
 	// Redis 故障时 fail-open：不回填，直接用 DB 数据做一次性检查
 	if cacheErr != nil {
-		if rec.DailyLimitUSD != nil && dailyUsage >= *rec.DailyLimitUSD {
+		if rec.DailyLimitUSD != nil && exhausted(dailyUsage, *rec.DailyLimitUSD) {
 			return withWindowResetsMetadata(ErrUserPlatformDailyQuotaExhausted, nextDailyReset(now))
 		}
-		if rec.WeeklyLimitUSD != nil && weeklyUsage >= *rec.WeeklyLimitUSD {
+		if rec.WeeklyLimitUSD != nil && exhausted(weeklyUsage, *rec.WeeklyLimitUSD) {
 			return withWindowResetsMetadata(ErrUserPlatformWeeklyQuotaExhausted, nextWeeklyReset(now))
 		}
-		if rec.MonthlyLimitUSD != nil && monthlyUsage >= *rec.MonthlyLimitUSD {
+		if rec.MonthlyLimitUSD != nil && exhausted(monthlyUsage, *rec.MonthlyLimitUSD) {
 			return withWindowResetsMetadata(ErrUserPlatformMonthlyQuotaExhausted, nextMonthlyResetFrom(rec.MonthlyWindowStart, now))
 		}
 		return nil
@@ -1533,13 +1594,13 @@ func (s *BillingCacheService) checkUserPlatformQuotaEligibility(
 		setCancel()
 	}
 
-	if rec.DailyLimitUSD != nil && dailyUsage >= *rec.DailyLimitUSD {
+	if rec.DailyLimitUSD != nil && exhausted(dailyUsage, *rec.DailyLimitUSD) {
 		return withWindowResetsMetadata(ErrUserPlatformDailyQuotaExhausted, nextDailyReset(now))
 	}
-	if rec.WeeklyLimitUSD != nil && weeklyUsage >= *rec.WeeklyLimitUSD {
+	if rec.WeeklyLimitUSD != nil && exhausted(weeklyUsage, *rec.WeeklyLimitUSD) {
 		return withWindowResetsMetadata(ErrUserPlatformWeeklyQuotaExhausted, nextWeeklyReset(now))
 	}
-	if rec.MonthlyLimitUSD != nil && monthlyUsage >= *rec.MonthlyLimitUSD {
+	if rec.MonthlyLimitUSD != nil && exhausted(monthlyUsage, *rec.MonthlyLimitUSD) {
 		return withWindowResetsMetadata(ErrUserPlatformMonthlyQuotaExhausted, nextMonthlyResetFrom(rec.MonthlyWindowStart, now))
 	}
 	return nil

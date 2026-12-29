@@ -10,8 +10,10 @@ import (
 	"strings"
 	"time"
 
+	"entgo.io/ent/dialect"
 	dbent "github.com/Wei-Shaw/sub2api/ent"
 	"github.com/Wei-Shaw/sub2api/ent/paymentorder"
+	"github.com/Wei-Shaw/sub2api/ent/subscriptionplan"
 	dbuser "github.com/Wei-Shaw/sub2api/ent/user"
 	"github.com/Wei-Shaw/sub2api/internal/payment"
 	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
@@ -93,29 +95,39 @@ func (s *PaymentService) createWalletSubscriptionOrder(ctx context.Context, req 
 	defer func() { _ = tx.Rollback() }()
 	txCtx := dbent.NewTxContext(ctx, tx)
 	txClient := tx.Client()
-	// Serialize purchases for this user before checking the idempotency key.
-	// A retry waiting on the lock sees the first committed order and cannot debit twice.
-	locked, err := txClient.User.Update().Where(dbuser.IDEQ(req.UserID), dbuser.StatusEQ(payment.EntityStatusActive)).AddBalance(0).Save(txCtx)
-	if err != nil {
-		return nil, fmt.Errorf("lock wallet balance: %w", err)
+	if err := lockPaidSubscriptions(txCtx, txClient, req.UserID); err != nil {
+		return nil, err
 	}
-	if locked != 1 {
-		return nil, infraerrors.Forbidden("USER_INACTIVE", "user account is disabled")
+	// SQLite needs a write lock before the idempotency lookup. Postgres
+	// already holds the advisory lock and must lock subscriptions before users.
+	if paymentAuditDialect(txClient) != dialect.Postgres {
+		locked, err := txClient.User.Update().Where(dbuser.IDEQ(req.UserID), dbuser.StatusEQ(payment.EntityStatusActive)).AddBalance(0).Save(txCtx)
+		if err != nil {
+			return nil, fmt.Errorf("lock wallet balance: %w", err)
+		}
+		if locked != 1 {
+			return nil, infraerrors.Forbidden("USER_INACTIVE", "user account is disabled")
+		}
 	}
 	if previous, err := s.existingWalletSubscriptionOrder(txCtx, txClient, tradeNo, req.UserID, req.PlanID, req.RenewalMode); previous != nil || err != nil {
 		return previous, err
 	}
-	if err := s.checkDailyLimit(txCtx, tx, req.UserID, plan.Price, cfg.DailyLimit); err != nil {
-		return nil, err
+	// A plan may have changed while waiting for a concurrent purchase.
+	// Keep the confirmed price stable until the debit and assignment commit.
+	priceQuery := txClient.SubscriptionPlan.Query().Where(subscriptionplan.IDEQ(plan.ID), subscriptionplan.ForSaleEQ(true))
+	if paymentAuditDialect(txClient) == dialect.Postgres {
+		priceQuery.ForShare()
 	}
-	deducted, err := txClient.User.Update().Where(dbuser.IDEQ(req.UserID), dbuser.BalanceGTE(plan.Price)).AddBalance(-plan.Price).Save(txCtx)
+	current, err := priceQuery.Only(txCtx)
+	if dbent.IsNotFound(err) {
+		return nil, infraerrors.NotFound("PLAN_NOT_AVAILABLE", "plan not found or not for sale")
+	}
 	if err != nil {
-		return nil, fmt.Errorf("deduct wallet balance: %w", err)
+		return nil, fmt.Errorf("check wallet subscription price: %w", err)
 	}
-	if deducted != 1 {
-		return nil, ErrInsufficientBalance
+	if req.Amount != plan.Price || req.Amount != current.Price || !current.UpdatedAt.Equal(plan.UpdatedAt) {
+		return nil, infraerrors.Conflict("PLAN_PRICE_CHANGED", "plan changed, please confirm the current price")
 	}
-
 	groupIDs := plan.GroupIds
 	if len(groupIDs) == 0 {
 		groupIDs = []int64{plan.GroupID}
@@ -151,15 +163,23 @@ func (s *PaymentService) createWalletSubscriptionOrder(ctx context.Context, req 
 	if err != nil {
 		return nil, fmt.Errorf("create wallet purchase order: %w", err)
 	}
-	assigned, _, err := s.subscriptionSvc.assignOrRenewPaidSubscription(txCtx, &AssignSubscriptionInput{
+	assigned, _, err := s.subscriptionSvc.assignOrderSubscription(txCtx, order.ID, &AssignSubscriptionInput{
 		UserID: req.UserID, GroupID: groupIDs[0], GroupIDs: groupIDs,
 		PlanID: &plan.ID, DailyLimitUSD: plan.DailyLimitUsd,
 		WeeklyLimitUSD: plan.WeeklyLimitUsd, MonthlyLimitUSD: plan.MonthlyLimitUsd,
 		ValidityDays: days, AssignedBy: 0, Notes: paymentSubscriptionOrderNote(order.ID),
-	}, SubscriptionRenewalMode(req.RenewalMode), true)
+	}, SubscriptionRenewalMode(req.RenewalMode))
 	if err != nil {
 		return nil, fmt.Errorf("assign wallet subscription: %w", err)
 	}
+	deducted, err := txClient.User.Update().Where(dbuser.IDEQ(req.UserID), dbuser.StatusEQ(payment.EntityStatusActive), dbuser.BalanceGTE(plan.Price)).AddBalance(-plan.Price).Save(txCtx)
+	if err != nil {
+		return nil, fmt.Errorf("deduct wallet balance: %w", err)
+	}
+	if deducted != 1 {
+		return nil, ErrInsufficientBalance
+	}
+
 	order, err = txClient.PaymentOrder.UpdateOneID(order.ID).SetSubscriptionID(assigned.ID).Save(txCtx)
 	if err != nil {
 		return nil, fmt.Errorf("link wallet subscription: %w", err)

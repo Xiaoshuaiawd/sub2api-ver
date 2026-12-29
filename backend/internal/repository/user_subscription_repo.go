@@ -2,6 +2,7 @@ package repository
 
 import (
 	"context"
+	"entgo.io/ent/dialect"
 	"entgo.io/ent/dialect/sql"
 	"entgo.io/ent/dialect/sql/sqljson"
 	"fmt"
@@ -22,9 +23,19 @@ type userSubscriptionRepository struct {
 }
 
 func subscriptionGroupPredicate(groupID int64) predicate.UserSubscription {
-	return usersubscription.Or(usersubscription.GroupIDEQ(groupID), func(selector *sql.Selector) {
-		selector.Where(sqljson.ValueContains(usersubscription.FieldGroupIds, []int64{groupID}))
-	})
+	return usersubscription.And(
+		usersubscription.Or(usersubscription.GroupIDEQ(groupID), func(selector *sql.Selector) {
+			selector.Where(sqljson.ValueContains(usersubscription.FieldGroupIds, []int64{groupID}))
+		}),
+		func(selector *sql.Selector) {
+			if selector.Dialect() == dialect.Postgres {
+				selector.Where(sql.P(func(b *sql.Builder) {
+					b.WriteString("COALESCE((").Ident(selector.C(usersubscription.FieldGroupExpiresAt)).
+						WriteString(" ->> ").Arg(fmt.Sprint(groupID)).WriteString("::text)::timestamptz, 'infinity'::timestamptz) > NOW()")
+				}))
+			}
+		},
+	)
 }
 
 func NewUserSubscriptionRepository(client *dbent.Client) service.UserSubscriptionRepository {
@@ -40,7 +51,8 @@ func (r *userSubscriptionRepository) Create(ctx context.Context, sub *service.Us
 	builder := client.UserSubscription.Create().
 		SetUserID(sub.UserID).
 		SetGroupID(sub.GroupID).
-		SetGroupIds(sub.AccessibleGroupIDs()).
+		SetGroupIds(sub.AllGroupIDs()).
+		SetGroupExpiresAt(sub.GroupExpiresAt).
 		SetNillablePlanID(sub.PlanID).
 		SetNillableDailyLimitUsd(sub.DailyLimitUSD).
 		SetNillableWeeklyLimitUsd(sub.WeeklyLimitUSD).
@@ -158,6 +170,13 @@ func (r *userSubscriptionRepository) GetActiveByUserIDAndGroupID(ctx context.Con
 	for _, row := range rows {
 		candidates = append(candidates, *userSubscriptionEntityToService(row))
 	}
+	eligible := candidates[:0]
+	for _, c := range candidates {
+		if c.CanUseGroup(groupID) {
+			eligible = append(eligible, c)
+		}
+	}
+	candidates = eligible
 	selected, ok := service.SelectActiveSubscriptionCandidate(userID, groupID, candidates)
 	if !ok {
 		return nil, service.ErrSubscriptionNotFound
@@ -174,7 +193,8 @@ func (r *userSubscriptionRepository) Update(ctx context.Context, sub *service.Us
 	builder := client.UserSubscription.UpdateOneID(sub.ID).
 		SetUserID(sub.UserID).
 		SetGroupID(sub.GroupID).
-		SetGroupIds(sub.AccessibleGroupIDs()).
+		SetGroupIds(sub.AllGroupIDs()).
+		SetGroupExpiresAt(sub.GroupExpiresAt).
 		SetStartsAt(sub.StartsAt).
 		SetExpiresAt(sub.ExpiresAt).
 		SetStatus(sub.Status).
@@ -715,6 +735,7 @@ func userSubscriptionEntityToServiceWithStatusMapping(m *dbent.UserSubscription,
 		UserID:                 m.UserID,
 		GroupID:                m.GroupID,
 		GroupIDs:               m.GroupIds,
+		GroupExpiresAt:         m.GroupExpiresAt,
 		PlanID:                 m.PlanID,
 		DailyLimitUSD:          m.DailyLimitUsd,
 		WeeklyLimitUSD:         m.WeeklyLimitUsd,

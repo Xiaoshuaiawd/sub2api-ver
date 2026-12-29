@@ -94,7 +94,7 @@ func (h *PaymentWebhookHandler) handleNotify(c *gin.Context, providerKey string)
 			c.String(http.StatusBadRequest, "verify failed")
 			return
 		}
-		writeSuccessResponse(c, providerKey)
+		c.String(http.StatusServiceUnavailable, "provider lookup failed")
 		return
 	}
 

@@ -162,7 +162,7 @@ func reserveInflightBalanceCtx(
 		return ctx, inflightNoop, nil
 	}
 	if apiKey.Group != nil && apiKey.Group.IsSubscriptionType() && subscription != nil {
-		if !apiKey.Group.AllowsBalanceFallback() || req.Model == "" {
+		if req.Model == "" || (!apiKey.Group.AllowsBalanceFallback() && (!billing.InflightReservationEnabled() || subscription.PlanID == nil)) {
 			return ctx, inflightNoop, nil
 		}
 		res, err := billing.ReserveHybridSubscription(ctx, apiKey, subscription, func(subscriptionQuota bool) (float64, bool) {

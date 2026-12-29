@@ -1565,3 +1565,63 @@ func (c *subscriptionInvalidationTestCache) PublishSubscriptionCacheInvalidation
 func (*subscriptionInvalidationTestCache) SubscribeSubscriptionCacheInvalidation(context.Context, func(string)) error {
 	return nil
 }
+
+func TestRestartInvalidatesPreviousBundleOnAnotherPrimaryGroup(t *testing.T) {
+	ctx := context.Background()
+	client := newPaymentConfigServiceTestClient(t)
+	ensurePaymentAuditOrderActionUniqueIndex(t, ctx, client)
+	order := createPaymentFulfillmentSubscriptionOrder(t, ctx, client, OrderStatusPaid, time.Now())
+	order = client.PaymentOrder.UpdateOneID(order.ID).SetSubscriptionLimitsSnapshot(true).SetSubscriptionRenewalMode(string(SubscriptionRenewalModeRestart)).SaveX(ctx)
+	repo := newSubscriptionUserSubRepoStub()
+	previous := seededExhaustedPlan1(99)
+	previous.UserID, previous.GroupID, previous.GroupIDs = order.UserID, 9, []int64{9, 7, 11}
+	repo.seed(previous)
+	groups := &subscriptionGroupRepoStub{groups: map[int64]*Group{7: {ID: 7, Status: StatusActive, SubscriptionType: SubscriptionTypeSubscription}}}
+	cache := &subscriptionInvalidationTestCache{}
+	subSvc := NewSubscriptionService(groups, repo, &BillingCacheService{cache: cache}, nil, nil)
+	t.Cleanup(subSvc.Stop)
+	svc := &PaymentService{entClient: client, groupRepo: groups, subscriptionSvc: subSvc}
+	require.NoError(t, svc.ExecuteSubscriptionFulfillment(ctx, order.ID))
+	require.ElementsMatch(t, []int64{7, 9, 11}, cache.groups)
+}
+
+func TestPaymentNotificationRecoversFailedPlacement(t *testing.T) {
+	ctx := context.Background()
+	client := newPaymentConfigServiceTestClient(t)
+	ensurePaymentAuditOrderActionUniqueIndex(t, ctx, client)
+	order := createPaymentFulfillmentSubscriptionOrder(t, ctx, client, OrderStatusFailed, time.Now())
+	order = client.PaymentOrder.UpdateOneID(order.ID).ClearPaidAt().SetFailedAt(time.Now()).SetFailedReason("placement failed").SetSubscriptionLimitsSnapshot(true).SaveX(ctx)
+	repo := newSubscriptionUserSubRepoStub()
+	groups := &subscriptionGroupRepoStub{groups: map[int64]*Group{7: {ID: 7, Status: StatusActive, SubscriptionType: SubscriptionTypeSubscription}}}
+	subSvc := NewSubscriptionService(groups, repo, nil, nil, nil)
+	t.Cleanup(subSvc.Stop)
+	svc := &PaymentService{entClient: client, groupRepo: groups, subscriptionSvc: subSvc}
+	require.NoError(t, svc.HandlePaymentNotification(ctx, &payment.PaymentNotification{TradeNo: "actual-trade", OrderID: order.OutTradeNo, Amount: order.PayAmount, Status: payment.NotificationStatusSuccess}, payment.TypeAlipay))
+	updated := client.PaymentOrder.GetX(ctx, order.ID)
+	require.Equal(t, OrderStatusCompleted, updated.Status)
+	require.NotNil(t, updated.PaidAt)
+	require.Equal(t, "actual-trade", updated.PaymentTradeNo)
+}
+
+func TestPaymentNotificationDoesNotAcknowledgeReadFailure(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	svc := &PaymentService{entClient: newPaymentConfigServiceTestClient(t)}
+	require.ErrorIs(t, svc.confirmPayment(ctx, 1, "trade", 10, payment.TypeStripe, nil), context.Canceled)
+}
+
+func TestPlacementFailureCannotOverwritePayment(t *testing.T) {
+	ctx := context.Background()
+	client := newPaymentConfigServiceTestClient(t)
+	svc := &PaymentService{entClient: client}
+	order := createPaymentFulfillmentSubscriptionOrder(t, ctx, client, OrderStatusPending, time.Now())
+	client.PaymentOrder.UpdateOneID(order.ID).ClearPaidAt().ExecX(ctx)
+	svc.markPlacementFailed(ctx, order.ID)
+	failed := client.PaymentOrder.GetX(ctx, order.ID)
+	require.Equal(t, OrderStatusFailed, failed.Status)
+	require.NotNil(t, failed.FailedAt)
+	require.NotNil(t, failed.FailedReason)
+	client.PaymentOrder.UpdateOneID(order.ID).SetStatus(OrderStatusCompleted).SetPaidAt(time.Now()).ClearFailedAt().ClearFailedReason().ExecX(ctx)
+	svc.markPlacementFailed(ctx, order.ID)
+	require.Equal(t, OrderStatusCompleted, client.PaymentOrder.GetX(ctx, order.ID).Status)
+}

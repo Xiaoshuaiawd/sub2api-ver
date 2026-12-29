@@ -491,3 +491,14 @@ func TestReleaseUsageBillingBatchImageBalance_SkipsWhenHoldNeverReserved(t *test
 	require.NoError(t, tx.Commit())
 	require.NoError(t, mock.ExpectationsWereMet())
 }
+
+func TestHybridWalletSettlementHonorsPlatformQuota(t *testing.T) {
+	cmd := &service.UsageBillingCommand{
+		HybridGroupID: 7, HybridSubscriptionCostUSD: 1, HybridBalanceCostUSD: 2,
+		BalanceFallbackError: service.ErrUserPlatformDailyQuotaExhausted,
+	}
+	result := &service.UsageBillingApplyResult{}
+	err := settleHybridFunding(context.Background(), nil, cmd, result)
+	require.ErrorIs(t, err, service.ErrUserPlatformDailyQuotaExhausted)
+	require.Zero(t, cmd.BalanceCost)
+}

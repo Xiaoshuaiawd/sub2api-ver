@@ -32,6 +32,8 @@ type UserSubscription struct {
 	GroupID int64 `json:"group_id,omitempty"`
 	// GroupIds holds the value of the "group_ids" field.
 	GroupIds []int64 `json:"group_ids,omitempty"`
+	// GroupExpiresAt holds the value of the "group_expires_at" field.
+	GroupExpiresAt map[int64]time.Time `json:"group_expires_at,omitempty"`
 	// PlanID holds the value of the "plan_id" field.
 	PlanID *int64 `json:"plan_id,omitempty"`
 	// DailyLimitUsd holds the value of the "daily_limit_usd" field.
@@ -140,7 +142,7 @@ func (*UserSubscription) scanValues(columns []string) ([]any, error) {
 	values := make([]any, len(columns))
 	for i := range columns {
 		switch columns[i] {
-		case usersubscription.FieldGroupIds:
+		case usersubscription.FieldGroupIds, usersubscription.FieldGroupExpiresAt:
 			values[i] = new([]byte)
 		case usersubscription.FieldDailyLimitUsd, usersubscription.FieldWeeklyLimitUsd, usersubscription.FieldMonthlyLimitUsd, usersubscription.FieldPendingDailyLimitUsd, usersubscription.FieldPendingWeeklyLimitUsd, usersubscription.FieldPendingMonthlyLimitUsd, usersubscription.FieldDailyUsageUsd, usersubscription.FieldWeeklyUsageUsd, usersubscription.FieldMonthlyUsageUsd:
 			values[i] = new(sql.NullFloat64)
@@ -208,6 +210,14 @@ func (_m *UserSubscription) assignValues(columns []string, values []any) error {
 			} else if value != nil && len(*value) > 0 {
 				if err := json.Unmarshal(*value, &_m.GroupIds); err != nil {
 					return fmt.Errorf("unmarshal field group_ids: %w", err)
+				}
+			}
+		case usersubscription.FieldGroupExpiresAt:
+			if value, ok := values[i].(*[]byte); !ok {
+				return fmt.Errorf("unexpected type %T for field group_expires_at", values[i])
+			} else if value != nil && len(*value) > 0 {
+				if err := json.Unmarshal(*value, &_m.GroupExpiresAt); err != nil {
+					return fmt.Errorf("unmarshal field group_expires_at: %w", err)
 				}
 			}
 		case usersubscription.FieldPlanID:
@@ -418,6 +428,9 @@ func (_m *UserSubscription) String() string {
 	builder.WriteString(", ")
 	builder.WriteString("group_ids=")
 	builder.WriteString(fmt.Sprintf("%v", _m.GroupIds))
+	builder.WriteString(", ")
+	builder.WriteString("group_expires_at=")
+	builder.WriteString(fmt.Sprintf("%v", _m.GroupExpiresAt))
 	builder.WriteString(", ")
 	if v := _m.PlanID; v != nil {
 		builder.WriteString("plan_id=")

@@ -309,3 +309,15 @@ func deliverUsageBillingLaneResult(req *usageBillingLaneRequest, res *UsageBilli
 	}
 	req.done <- UsageBillingBatchOutcome{Result: res, Err: err}
 }
+
+func (c *UsageBillingLaneCombiner) RecordUnsettledUsage(ctx context.Context, cmd *UsageBillingCommand, reason string) error {
+	if recorder, ok := c.repo.(UsageBillingUnsettledRecorder); ok {
+		return recorder.RecordUnsettledUsage(ctx, cmd, reason)
+	}
+	return errors.New("unsettled usage recorder unavailable")
+}
+
+func (c *UsageBillingLaneCombiner) SettlesPlatformQuota() bool {
+	repo, ok := c.repo.(TransactionalPlatformQuota)
+	return ok && repo.SettlesPlatformQuota()
+}

@@ -85,6 +85,12 @@ func (_c *UserSubscriptionCreate) SetGroupIds(v []int64) *UserSubscriptionCreate
 	return _c
 }
 
+// SetGroupExpiresAt sets the "group_expires_at" field.
+func (_c *UserSubscriptionCreate) SetGroupExpiresAt(v map[int64]time.Time) *UserSubscriptionCreate {
+	_c.mutation.SetGroupExpiresAt(v)
+	return _c
+}
+
 // SetPlanID sets the "plan_id" field.
 func (_c *UserSubscriptionCreate) SetPlanID(v int64) *UserSubscriptionCreate {
 	_c.mutation.SetPlanID(v)
@@ -448,6 +454,10 @@ func (_c *UserSubscriptionCreate) defaults() error {
 		v := usersubscription.DefaultGroupIds
 		_c.mutation.SetGroupIds(v)
 	}
+	if _, ok := _c.mutation.GroupExpiresAt(); !ok {
+		v := usersubscription.DefaultGroupExpiresAt
+		_c.mutation.SetGroupExpiresAt(v)
+	}
 	if _, ok := _c.mutation.Status(); !ok {
 		v := usersubscription.DefaultStatus
 		_c.mutation.SetStatus(v)
@@ -490,6 +500,9 @@ func (_c *UserSubscriptionCreate) check() error {
 	}
 	if _, ok := _c.mutation.GroupIds(); !ok {
 		return &ValidationError{Name: "group_ids", err: errors.New(`ent: missing required field "UserSubscription.group_ids"`)}
+	}
+	if _, ok := _c.mutation.GroupExpiresAt(); !ok {
+		return &ValidationError{Name: "group_expires_at", err: errors.New(`ent: missing required field "UserSubscription.group_expires_at"`)}
 	}
 	if _, ok := _c.mutation.StartsAt(); !ok {
 		return &ValidationError{Name: "starts_at", err: errors.New(`ent: missing required field "UserSubscription.starts_at"`)}
@@ -565,6 +578,10 @@ func (_c *UserSubscriptionCreate) createSpec() (*UserSubscription, *sqlgraph.Cre
 	if value, ok := _c.mutation.GroupIds(); ok {
 		_spec.SetField(usersubscription.FieldGroupIds, field.TypeJSON, value)
 		_node.GroupIds = value
+	}
+	if value, ok := _c.mutation.GroupExpiresAt(); ok {
+		_spec.SetField(usersubscription.FieldGroupExpiresAt, field.TypeJSON, value)
+		_node.GroupExpiresAt = value
 	}
 	if value, ok := _c.mutation.PlanID(); ok {
 		_spec.SetField(usersubscription.FieldPlanID, field.TypeInt64, value)
@@ -824,6 +841,18 @@ func (u *UserSubscriptionUpsert) SetGroupIds(v []int64) *UserSubscriptionUpsert 
 // UpdateGroupIds sets the "group_ids" field to the value that was provided on create.
 func (u *UserSubscriptionUpsert) UpdateGroupIds() *UserSubscriptionUpsert {
 	u.SetExcluded(usersubscription.FieldGroupIds)
+	return u
+}
+
+// SetGroupExpiresAt sets the "group_expires_at" field.
+func (u *UserSubscriptionUpsert) SetGroupExpiresAt(v map[int64]time.Time) *UserSubscriptionUpsert {
+	u.Set(usersubscription.FieldGroupExpiresAt, v)
+	return u
+}
+
+// UpdateGroupExpiresAt sets the "group_expires_at" field to the value that was provided on create.
+func (u *UserSubscriptionUpsert) UpdateGroupExpiresAt() *UserSubscriptionUpsert {
+	u.SetExcluded(usersubscription.FieldGroupExpiresAt)
 	return u
 }
 
@@ -1330,6 +1359,20 @@ func (u *UserSubscriptionUpsertOne) SetGroupIds(v []int64) *UserSubscriptionUpse
 func (u *UserSubscriptionUpsertOne) UpdateGroupIds() *UserSubscriptionUpsertOne {
 	return u.Update(func(s *UserSubscriptionUpsert) {
 		s.UpdateGroupIds()
+	})
+}
+
+// SetGroupExpiresAt sets the "group_expires_at" field.
+func (u *UserSubscriptionUpsertOne) SetGroupExpiresAt(v map[int64]time.Time) *UserSubscriptionUpsertOne {
+	return u.Update(func(s *UserSubscriptionUpsert) {
+		s.SetGroupExpiresAt(v)
+	})
+}
+
+// UpdateGroupExpiresAt sets the "group_expires_at" field to the value that was provided on create.
+func (u *UserSubscriptionUpsertOne) UpdateGroupExpiresAt() *UserSubscriptionUpsertOne {
+	return u.Update(func(s *UserSubscriptionUpsert) {
+		s.UpdateGroupExpiresAt()
 	})
 }
 
@@ -2066,6 +2109,20 @@ func (u *UserSubscriptionUpsertBulk) SetGroupIds(v []int64) *UserSubscriptionUps
 func (u *UserSubscriptionUpsertBulk) UpdateGroupIds() *UserSubscriptionUpsertBulk {
 	return u.Update(func(s *UserSubscriptionUpsert) {
 		s.UpdateGroupIds()
+	})
+}
+
+// SetGroupExpiresAt sets the "group_expires_at" field.
+func (u *UserSubscriptionUpsertBulk) SetGroupExpiresAt(v map[int64]time.Time) *UserSubscriptionUpsertBulk {
+	return u.Update(func(s *UserSubscriptionUpsert) {
+		s.SetGroupExpiresAt(v)
+	})
+}
+
+// UpdateGroupExpiresAt sets the "group_expires_at" field to the value that was provided on create.
+func (u *UserSubscriptionUpsertBulk) UpdateGroupExpiresAt() *UserSubscriptionUpsertBulk {
+	return u.Update(func(s *UserSubscriptionUpsert) {
+		s.UpdateGroupExpiresAt()
 	})
 }
 

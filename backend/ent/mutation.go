@@ -57007,6 +57007,7 @@ type UserSubscriptionMutation struct {
 	deleted_at                   *time.Time
 	group_ids                    *[]int64
 	appendgroup_ids              []int64
+	group_expires_at             *map[int64]time.Time
 	plan_id                      *int64
 	addplan_id                   *int64
 	daily_limit_usd              *float64
@@ -57392,6 +57393,42 @@ func (m *UserSubscriptionMutation) AppendedGroupIds() ([]int64, bool) {
 func (m *UserSubscriptionMutation) ResetGroupIds() {
 	m.group_ids = nil
 	m.appendgroup_ids = nil
+}
+
+// SetGroupExpiresAt sets the "group_expires_at" field.
+func (m *UserSubscriptionMutation) SetGroupExpiresAt(value map[int64]time.Time) {
+	m.group_expires_at = &value
+}
+
+// GroupExpiresAt returns the value of the "group_expires_at" field in the mutation.
+func (m *UserSubscriptionMutation) GroupExpiresAt() (r map[int64]time.Time, exists bool) {
+	v := m.group_expires_at
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldGroupExpiresAt returns the old "group_expires_at" field's value of the UserSubscription entity.
+// If the UserSubscription object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *UserSubscriptionMutation) OldGroupExpiresAt(ctx context.Context) (v map[int64]time.Time, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldGroupExpiresAt is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldGroupExpiresAt requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldGroupExpiresAt: %w", err)
+	}
+	return oldValue.GroupExpiresAt, nil
+}
+
+// ResetGroupExpiresAt resets all changes to the "group_expires_at" field.
+func (m *UserSubscriptionMutation) ResetGroupExpiresAt() {
+	m.group_expires_at = nil
 }
 
 // SetPlanID sets the "plan_id" field.
@@ -58693,7 +58730,7 @@ func (m *UserSubscriptionMutation) Type() string {
 // order to get all numeric fields that were incremented/decremented, call
 // AddedFields().
 func (m *UserSubscriptionMutation) Fields() []string {
-	fields := make([]string, 0, 26)
+	fields := make([]string, 0, 27)
 	if m.created_at != nil {
 		fields = append(fields, usersubscription.FieldCreatedAt)
 	}
@@ -58711,6 +58748,9 @@ func (m *UserSubscriptionMutation) Fields() []string {
 	}
 	if m.group_ids != nil {
 		fields = append(fields, usersubscription.FieldGroupIds)
+	}
+	if m.group_expires_at != nil {
+		fields = append(fields, usersubscription.FieldGroupExpiresAt)
 	}
 	if m.plan_id != nil {
 		fields = append(fields, usersubscription.FieldPlanID)
@@ -58792,6 +58832,8 @@ func (m *UserSubscriptionMutation) Field(name string) (ent.Value, bool) {
 		return m.GroupID()
 	case usersubscription.FieldGroupIds:
 		return m.GroupIds()
+	case usersubscription.FieldGroupExpiresAt:
+		return m.GroupExpiresAt()
 	case usersubscription.FieldPlanID:
 		return m.PlanID()
 	case usersubscription.FieldDailyLimitUsd:
@@ -58853,6 +58895,8 @@ func (m *UserSubscriptionMutation) OldField(ctx context.Context, name string) (e
 		return m.OldGroupID(ctx)
 	case usersubscription.FieldGroupIds:
 		return m.OldGroupIds(ctx)
+	case usersubscription.FieldGroupExpiresAt:
+		return m.OldGroupExpiresAt(ctx)
 	case usersubscription.FieldPlanID:
 		return m.OldPlanID(ctx)
 	case usersubscription.FieldDailyLimitUsd:
@@ -58943,6 +58987,13 @@ func (m *UserSubscriptionMutation) SetField(name string, value ent.Value) error 
 			return fmt.Errorf("unexpected type %T for field %s", value, name)
 		}
 		m.SetGroupIds(v)
+		return nil
+	case usersubscription.FieldGroupExpiresAt:
+		v, ok := value.(map[int64]time.Time)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetGroupExpiresAt(v)
 		return nil
 	case usersubscription.FieldPlanID:
 		v, ok := value.(int64)
@@ -59372,6 +59423,9 @@ func (m *UserSubscriptionMutation) ResetField(name string) error {
 		return nil
 	case usersubscription.FieldGroupIds:
 		m.ResetGroupIds()
+		return nil
+	case usersubscription.FieldGroupExpiresAt:
+		m.ResetGroupExpiresAt()
 		return nil
 	case usersubscription.FieldPlanID:
 		m.ResetPlanID()

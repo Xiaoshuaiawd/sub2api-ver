@@ -121,6 +121,7 @@ type usageLogBestEffortRequest struct {
 }
 
 type usageLogInsertPrepared struct {
+	actualCost     float64
 	createdAt      time.Time
 	requestID      string
 	rateMultiplier float64
@@ -193,7 +194,7 @@ func (r *usageLogRepository) CreateBestEffort(ctx context.Context, log *service.
 		apiKeyID: log.APIKeyID,
 		resultCh: make(chan error, 1),
 	}
-	if key, ok := r.bestEffortRecentKey(req.prepared.requestID, req.apiKeyID); ok {
+	if key, ok := r.bestEffortRecentKey(req.prepared.requestID, req.apiKeyID); ok && req.prepared.actualCost > 0 {
 		if _, exists := r.bestEffortRecent.Get(key); exists {
 			return nil
 		}
@@ -305,6 +306,9 @@ func (r *usageLogRepository) createSingle(ctx context.Context, sqlq sqlExecutor,
 
 	if err := scanSingleRow(ctx, sqlq, query, prepared.args, &log.ID, &log.CreatedAt); err != nil {
 		if errors.Is(err, sql.ErrNoRows) && prepared.requestID != "" {
+			if err := reconcileUsageLog(ctx, sqlq, log); err != nil {
+				return false, err
+			}
 			selectQuery := "SELECT id, created_at FROM usage_logs WHERE request_id = $1 AND api_key_id = $2"
 			if err := scanSingleRow(ctx, sqlq, selectQuery, []any{prepared.requestID, log.APIKeyID}, &log.ID, &log.CreatedAt); err != nil {
 				return false, err
@@ -538,6 +542,14 @@ func (r *usageLogRepository) flushCreateBatch(db *sql.DB, batch []usageLogCreate
 					}
 					continue
 				}
+				if !insertedMap[key] || (len(reqs) > 1 && preparedByKey[key].actualCost <= 0) {
+					if err := repairBatchDuplicate(db, reqs); err != nil {
+						for _, req := range reqs {
+							completeUsageLogCreateRequest(req, usageLogCreateResult{err: err})
+						}
+						continue
+					}
+				}
 				for idx, req := range reqs {
 					req.log.ID = state.ID
 					req.log.CreatedAt = state.CreatedAt
@@ -594,11 +606,16 @@ func (r *usageLogRepository) flushBestEffortBatch(db *sql.DB, batch []usageLogBe
 			}
 			groupsByKey[key] = group
 			groupOrder = append(groupOrder, group)
-			preparedList = append(preparedList, prepared)
+		}
+		if exists && group.prepared.actualCost <= 0 && prepared.actualCost > 0 {
+			group.prepared = prepared
 		}
 		group.reqs = append(group.reqs, req)
 	}
 
+	for _, group := range groupOrder {
+		preparedList = append(preparedList, group.prepared)
+	}
 	if len(preparedList) == 0 {
 		for _, req := range batch {
 			sendUsageLogBestEffortResult(req.resultCh, nil)
@@ -616,7 +633,7 @@ func (r *usageLogRepository) flushBestEffortBatch(db *sql.DB, batch []usageLogBe
 			singleErr := execUsageLogInsertNoResult(ctx, db, group.prepared)
 			if singleErr != nil {
 				logger.LegacyPrintf("repository.usage_log", "best-effort single fallback insert failed: %v", singleErr)
-			} else if group.prepared.requestID != "" && r != nil && r.bestEffortRecent != nil {
+			} else if group.prepared.actualCost > 0 && group.prepared.requestID != "" && r != nil && r.bestEffortRecent != nil {
 				r.bestEffortRecent.SetDefault(group.key, struct{}{})
 			}
 			for _, req := range group.reqs {
@@ -626,7 +643,7 @@ func (r *usageLogRepository) flushBestEffortBatch(db *sql.DB, batch []usageLogBe
 		return
 	}
 	for _, group := range groupOrder {
-		if group.prepared.requestID != "" && r != nil && r.bestEffortRecent != nil {
+		if group.prepared.actualCost > 0 && group.prepared.requestID != "" && r != nil && r.bestEffortRecent != nil {
 			r.bestEffortRecent.SetDefault(group.key, struct{}{})
 		}
 		for _, req := range group.reqs {
@@ -954,6 +971,53 @@ func buildUsageLogBatchInsertQuery(keys []string, preparedByKey map[string]usage
 	return query.String(), args
 }
 
+func repairBatchDuplicate(db *sql.DB, reqs []usageLogCreateRequest) error {
+	for _, req := range reqs {
+		if req.prepared.actualCost > 0 {
+			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+			defer cancel()
+			return reconcileUsageLog(ctx, db, req.log)
+		}
+	}
+	return nil
+}
+
+// Only a committed retry of the same failed charge may replace a zero-cost
+// log. Replays of already charged requests and legitimate free calls stay immutable.
+const usageLogSettledShortfall = `usage_logs.actual_cost = 0
+    AND EXISTS (
+        SELECT 1 FROM usage_billing_shortfalls s
+        WHERE s.request_id = usage_logs.request_id AND s.api_key_id = usage_logs.api_key_id
+          AND s.user_id = usage_logs.user_id
+          AND EXISTS (
+              SELECT 1 FROM usage_billing_dedup d
+              WHERE d.request_id = s.request_id AND d.api_key_id = s.api_key_id
+                AND d.request_fingerprint = s.quote->>'RequestFingerprint'
+              UNION ALL
+              SELECT 1 FROM usage_billing_dedup_archive d
+              WHERE d.request_id = s.request_id AND d.api_key_id = s.api_key_id
+                AND d.request_fingerprint = s.quote->>'RequestFingerprint'
+          )
+    )`
+
+const usageLogSettlementConflict = `ON CONFLICT (request_id, api_key_id) DO UPDATE SET
+    actual_cost = EXCLUDED.actual_cost, billing_type = EXCLUDED.billing_type,
+    subscription_id = EXCLUDED.subscription_id, rate_multiplier = EXCLUDED.rate_multiplier
+    WHERE EXCLUDED.actual_cost > 0 AND EXCLUDED.user_id = usage_logs.user_id AND ` + usageLogSettledShortfall
+
+// Create must report inserted=false for a repaired row, since some callers
+// charge the user only when a new log was inserted.
+func reconcileUsageLog(ctx context.Context, sqlq sqlExecutor, log *service.UsageLog) error {
+	if log.ActualCost <= 0 {
+		return nil
+	}
+	_, err := sqlq.ExecContext(ctx, `UPDATE usage_logs
+        SET actual_cost=$1, billing_type=$2, subscription_id=$3, rate_multiplier=$4
+        WHERE request_id=$5 AND api_key_id=$6 AND user_id=$7 AND `+usageLogSettledShortfall,
+		log.ActualCost, log.BillingType, log.SubscriptionID, log.RateMultiplier, log.RequestID, log.APIKeyID, log.UserID)
+	return err
+}
+
 func buildUsageLogBestEffortInsertQuery(preparedList []usageLogInsertPrepared) (string, []any) {
 	var query strings.Builder
 	_, _ = query.WriteString(`
@@ -1181,7 +1245,7 @@ func buildUsageLogBestEffortInsertQuery(preparedList []usageLogInsertPrepared) (
 			cache_creation_12h_tokens,
 			created_at
 		FROM input
-		ON CONFLICT (request_id, api_key_id) DO NOTHING
+		` + usageLogSettlementConflict + `
 	`)
 
 	return query.String(), args
@@ -1262,7 +1326,7 @@ func execUsageLogInsertNoResult(ctx context.Context, sqlq sqlExecutor, prepared 
 			$20, $21, $22, $23, $24, $25,
 			$26, $27, $28, $29, $30, $31, $32, $33, $34, $35, $36, $37, $38, $39, $40, $41, $42, $43, $44, $45, $46, $47, $48, $49, $50, $51, $52, $53, $54, $55, $56, $57, $58, $59, $60, $61, $62, $63, $64
 		)
-		ON CONFLICT (request_id, api_key_id) DO NOTHING
+		`+usageLogSettlementConflict+`
 	`, prepared.args...)
 	return err
 }
@@ -1318,6 +1382,7 @@ func prepareUsageLogInsert(log *service.UsageLog) usageLogInsertPrepared {
 	}
 
 	return usageLogInsertPrepared{
+		actualCost:     log.ActualCost,
 		createdAt:      createdAt,
 		requestID:      requestID,
 		rateMultiplier: rateMultiplier,

@@ -77,7 +77,7 @@ func (r *usageBillingRepository) ApplyBatch(ctx context.Context, cmds []*service
 		}
 	}
 
-	if err := applyUsageBillingBatchSubscriptions(ctx, tx, cmds, applied); err != nil {
+	if err := applyUsageBillingBatchSubscriptions(ctx, tx, cmds, applied, outcomes); err != nil {
 		return nil, err
 	}
 	if err := applyUsageBillingBatchBalance(ctx, tx, userID, cmds, applied, outcomes); err != nil {
@@ -327,33 +327,50 @@ func groupUsageBillingAmounts(cmds []*service.UsageBillingCommand, applied []boo
 	return groups, ids
 }
 
-func applyUsageBillingBatchSubscriptions(ctx context.Context, tx *sql.Tx, cmds []*service.UsageBillingCommand, applied []bool) error {
-	type subEntry struct {
-		sum     decimal.Decimal
-		groupID int64
-		indexes []int
+func applyUsageBillingBatchSubscriptions(ctx context.Context, tx *sql.Tx, cmds []*service.UsageBillingCommand, applied []bool, outcomes []service.UsageBillingBatchOutcome) error {
+	type fundingKey struct {
+		subscriptionID int64
+		groupID        int64
 	}
-	entries := map[int64]*subEntry{}
-	var ids []int64
+	entries := make(map[fundingKey]*usageBillingAmountGroup)
+	var keys []fundingKey
 	for i, cmd := range cmds {
-		if !applied[i] || cmd.SubscriptionID == nil {
+		if !applied[i] || cmd.SubscriptionID == nil || cmd.SubscriptionCost <= 0 {
 			continue
 		}
-		id := *cmd.SubscriptionID
-		e, ok := entries[id]
-		if !ok {
-			e = &subEntry{groupID: cmd.SubscriptionGroupID}
-			entries[id] = e
-			ids = append(ids, id)
+		key := fundingKey{*cmd.SubscriptionID, cmd.SubscriptionGroupID}
+		entry := entries[key]
+		if entry == nil {
+			entry = &usageBillingAmountGroup{}
+			entries[key] = entry
+			keys = append(keys, key)
 		}
-		e.sum = e.sum.Add(usageBillingAmount(cmd.SubscriptionCost))
-		e.indexes = append(e.indexes, i)
+		entry.sum = entry.sum.Add(usageBillingAmount(cmd.SubscriptionCost))
+		entry.indexes = append(entry.indexes, i)
 	}
-	sort.Slice(ids, func(a, b int) bool { return ids[a] < ids[b] })
-	for _, id := range ids {
-		e := entries[id]
-		if err := incrementUsageBillingSubscription(ctx, tx, id, e.sum.InexactFloat64(), e.groupID); err != nil {
+	sort.Slice(keys, func(i, j int) bool {
+		if keys[i].subscriptionID != keys[j].subscriptionID {
+			return keys[i].subscriptionID < keys[j].subscriptionID
+		}
+		return keys[i].groupID < keys[j].groupID
+	})
+	var cachedID int64
+	var cacheGroups []int64
+	for _, key := range keys {
+		entry := entries[key]
+		if err := incrementUsageBillingSubscription(ctx, tx, key.subscriptionID, entry.sum.InexactFloat64(), key.groupID); err != nil {
 			return err
+		}
+		if cachedID != key.subscriptionID {
+			var err error
+			cacheGroups, err = usageBillingSubscriptionGroupIDs(ctx, tx, key.subscriptionID)
+			if err != nil {
+				return err
+			}
+			cachedID = key.subscriptionID
+		}
+		for _, i := range entry.indexes {
+			outcomes[i].Result.SubscriptionCacheGroupIDs = cacheGroups
 		}
 	}
 	return nil

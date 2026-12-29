@@ -2,6 +2,7 @@ package repository
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
 	"strings"
@@ -11,6 +12,7 @@ import (
 	"github.com/Wei-Shaw/sub2api/ent/userplatformquota"
 	"github.com/Wei-Shaw/sub2api/internal/domain"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/timezone"
+	"github.com/Wei-Shaw/sub2api/internal/service"
 )
 
 // UserPlatformQuotaRecord 是 repository 层的传输结构体，
@@ -210,6 +212,49 @@ func (r *userPlatformQuotaRepository) IncrementUsageWithReset(ctx context.Contex
 			Save(txCtx)
 		return e
 	})
+}
+
+// A hybrid request can switch funding at settlement. Lock and increment the
+// authoritative counters in the same transaction as the wallet debit, so
+// concurrent fallbacks cannot spend the same remaining allowance.
+func chargeHybridPlatformQuota(ctx context.Context, tx *sql.Tx, userID int64, platform string, amount float64) error {
+	var q UserPlatformQuotaRecord
+	err := tx.QueryRowContext(ctx, `
+        SELECT daily_limit_usd, weekly_limit_usd, monthly_limit_usd,
+               daily_usage_usd, weekly_usage_usd, monthly_usage_usd,
+               daily_window_start, weekly_window_start, monthly_window_start
+        FROM user_platform_quotas
+        WHERE user_id=$1 AND platform=$2 AND deleted_at IS NULL
+        FOR UPDATE`, userID, platform).Scan(
+		&q.DailyLimitUSD, &q.WeeklyLimitUSD, &q.MonthlyLimitUSD,
+		&q.DailyUsageUSD, &q.WeeklyUsageUSD, &q.MonthlyUsageUSD,
+		&q.DailyWindowStart, &q.WeeklyWindowStart, &q.MonthlyWindowStart)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	now := time.Now().UTC()
+	day, week := timezone.StartOfDay(now), timezone.StartOfWeek(now)
+	daily := service.QuantizeUsageBillingAmount(maybeReset(q.DailyUsageUSD, q.DailyWindowStart, day, amount))
+	weekly := service.QuantizeUsageBillingAmount(maybeReset(q.WeeklyUsageUSD, q.WeeklyWindowStart, week, amount))
+	monthly, month := monthlyMaybeReset(q.MonthlyUsageUSD, q.MonthlyWindowStart, amount, now)
+	monthly = service.QuantizeUsageBillingAmount(monthly)
+	switch {
+	case q.DailyLimitUSD != nil && daily > *q.DailyLimitUSD:
+		return service.ErrUserPlatformDailyQuotaExhausted
+	case q.WeeklyLimitUSD != nil && weekly > *q.WeeklyLimitUSD:
+		return service.ErrUserPlatformWeeklyQuotaExhausted
+	case q.MonthlyLimitUSD != nil && monthly > *q.MonthlyLimitUSD:
+		return service.ErrUserPlatformMonthlyQuotaExhausted
+	}
+	_, err = tx.ExecContext(ctx, `
+        UPDATE user_platform_quotas
+        SET daily_usage_usd=$3, weekly_usage_usd=$4, monthly_usage_usd=$5,
+            daily_window_start=$6, weekly_window_start=$7, monthly_window_start=$8, updated_at=NOW()
+        WHERE user_id=$1 AND platform=$2 AND deleted_at IS NULL`, userID, platform, daily, weekly, monthly, day, week, month)
+	return err
 }
 
 // ResetExpiredWindow 无条件重置指定窗口（daily/weekly/monthly）的用量与起始时间。
@@ -427,7 +472,7 @@ func insertLimitsRow(ctx context.Context, client *dbent.Client, userID int64, re
 // batchRows 是 BatchSnapshotUsage 每批最大行数（8 参/行 × 6000 + 1 ≈ 48001 参,低于 Postgres 65535 上限）。
 const batchRows = 6000
 
-// BatchSnapshotUsage 用一条多行 UPDATE ... FROM (VALUES ...) 把整批 usage 以绝对值覆盖写入既有活跃行（非累加）。
+// BatchSnapshotUsage 用一条多行 UPDATE ... FROM (VALUES ...) 以窗口快照更新既有活跃行（非累加，同一窗口仅向上更新）。
 // 每批最多 batchRows 行；$1=now 共用；每行 8 个 per-row 参（user_id, platform, 3×usage, 3×window_start）。
 // 只命中 deleted_at IS NULL 的既有行：行不存在或已软删的 (user, platform) 直接跳过，不建行。
 //
@@ -451,16 +496,23 @@ func (r *userPlatformQuotaRepository) BatchSnapshotUsage(ctx context.Context, sn
 		batch := snapshots[start:end]
 
 		var sb strings.Builder
-		_, _ = sb.WriteString(
-			"UPDATE user_platform_quotas AS q SET" +
-				"  daily_usage_usd      = v.daily_usage_usd," +
-				"  weekly_usage_usd     = v.weekly_usage_usd," +
-				"  monthly_usage_usd    = v.monthly_usage_usd," +
-				"  daily_window_start   = v.daily_window_start," +
-				"  weekly_window_start  = v.weekly_window_start," +
-				"  monthly_window_start = v.monthly_window_start," +
-				"  updated_at           = $1" +
-				" FROM (VALUES ")
+		// A snapshot can be older than a committed hybrid debit. A window
+		// only advances, and usage in the same window never decreases.
+		_, _ = sb.WriteString(`UPDATE user_platform_quotas AS q SET
+            daily_usage_usd = CASE WHEN q.daily_window_start > v.daily_window_start THEN q.daily_usage_usd
+                WHEN q.daily_window_start = v.daily_window_start THEN GREATEST(q.daily_usage_usd,v.daily_usage_usd)
+                ELSE v.daily_usage_usd END,
+            weekly_usage_usd = CASE WHEN q.weekly_window_start > v.weekly_window_start THEN q.weekly_usage_usd
+                WHEN q.weekly_window_start = v.weekly_window_start THEN GREATEST(q.weekly_usage_usd,v.weekly_usage_usd)
+                ELSE v.weekly_usage_usd END,
+            monthly_usage_usd = CASE WHEN q.monthly_window_start > v.monthly_window_start THEN q.monthly_usage_usd
+                WHEN q.monthly_window_start = v.monthly_window_start THEN GREATEST(q.monthly_usage_usd,v.monthly_usage_usd)
+                ELSE v.monthly_usage_usd END,
+            daily_window_start = GREATEST(q.daily_window_start, v.daily_window_start),
+            weekly_window_start = GREATEST(q.weekly_window_start, v.weekly_window_start),
+            monthly_window_start = GREATEST(q.monthly_window_start, v.monthly_window_start),
+            updated_at = $1
+            FROM (VALUES `)
 
 		// $1 = now（共用）；每行 8 个 per-row 参，从 $2 起连续编号。
 		// VALUES 里的占位符显式转型，避免 Postgres 对多行 VALUES 推断不出参数类型。

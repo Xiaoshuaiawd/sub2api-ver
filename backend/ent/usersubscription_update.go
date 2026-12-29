@@ -98,6 +98,12 @@ func (_u *UserSubscriptionUpdate) AppendGroupIds(v []int64) *UserSubscriptionUpd
 	return _u
 }
 
+// SetGroupExpiresAt sets the "group_expires_at" field.
+func (_u *UserSubscriptionUpdate) SetGroupExpiresAt(v map[int64]time.Time) *UserSubscriptionUpdate {
+	_u.mutation.SetGroupExpiresAt(v)
+	return _u
+}
+
 // SetPlanID sets the "plan_id" field.
 func (_u *UserSubscriptionUpdate) SetPlanID(v int64) *UserSubscriptionUpdate {
 	_u.mutation.ResetPlanID()
@@ -708,6 +714,9 @@ func (_u *UserSubscriptionUpdate) sqlSave(ctx context.Context) (_node int, err e
 			sqljson.Append(u, usersubscription.FieldGroupIds, value)
 		})
 	}
+	if value, ok := _u.mutation.GroupExpiresAt(); ok {
+		_spec.SetField(usersubscription.FieldGroupExpiresAt, field.TypeJSON, value)
+	}
 	if value, ok := _u.mutation.PlanID(); ok {
 		_spec.SetField(usersubscription.FieldPlanID, field.TypeInt64, value)
 	}
@@ -1049,6 +1058,12 @@ func (_u *UserSubscriptionUpdateOne) SetGroupIds(v []int64) *UserSubscriptionUpd
 // AppendGroupIds appends value to the "group_ids" field.
 func (_u *UserSubscriptionUpdateOne) AppendGroupIds(v []int64) *UserSubscriptionUpdateOne {
 	_u.mutation.AppendGroupIds(v)
+	return _u
+}
+
+// SetGroupExpiresAt sets the "group_expires_at" field.
+func (_u *UserSubscriptionUpdateOne) SetGroupExpiresAt(v map[int64]time.Time) *UserSubscriptionUpdateOne {
+	_u.mutation.SetGroupExpiresAt(v)
 	return _u
 }
 
@@ -1691,6 +1706,9 @@ func (_u *UserSubscriptionUpdateOne) sqlSave(ctx context.Context) (_node *UserSu
 		_spec.AddModifier(func(u *sql.UpdateBuilder) {
 			sqljson.Append(u, usersubscription.FieldGroupIds, value)
 		})
+	}
+	if value, ok := _u.mutation.GroupExpiresAt(); ok {
+		_spec.SetField(usersubscription.FieldGroupExpiresAt, field.TypeJSON, value)
 	}
 	if value, ok := _u.mutation.PlanID(); ok {
 		_spec.SetField(usersubscription.FieldPlanID, field.TypeInt64, value)

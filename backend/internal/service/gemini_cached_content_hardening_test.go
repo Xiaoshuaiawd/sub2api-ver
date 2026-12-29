@@ -456,6 +456,16 @@ func TestReserveFixedCharge(t *testing.T) {
 		require.NoError(t, reserve(svc, nil, nil, nil, 0))
 	})
 
+	t.Run("hybrid wallet covers exhausted subscription", func(t *testing.T) {
+		group := &Group{ID: 2, SubscriptionType: SubscriptionTypeSubscriptionBalance, DailyLimitUSD: func() *float64 { v := 5.0; return &v }()}
+		svc := reservingSvc(&fixedChargeCacheStub{balance: 2, sub: &SubscriptionCacheData{
+			SubscriptionID: 1, Status: SubscriptionStatusActive, ExpiresAt: time.Now().Add(time.Hour), DailyUsage: 4,
+		}}, nil, nil)
+		sub := &UserSubscription{ID: 1}
+		require.NoError(t, reserve(svc, nil, group, sub, 2))
+		require.ErrorIs(t, reserve(svc, nil, group, sub, 2.1), ErrInsufficientBalance)
+	})
+
 	t.Run("subscription windows must cover the amount", func(t *testing.T) {
 		daily := 5.0
 		group := &Group{ID: 2, SubscriptionType: SubscriptionTypeSubscription, DailyLimitUSD: &daily}

@@ -17,10 +17,13 @@ var ErrUsageBillingRequestConflict = errors.New("usage billing request fingerpri
 
 // UsageBillingCommand describes one billable request that must be applied at most once.
 type UsageBillingCommand struct {
-	RequestID          string
-	APIKeyID           int64
-	RequestFingerprint string
-	RequestPayloadHash string
+	// Evaluated before locking the subscription, enforced only on wallet fallback.
+	BalanceFallbackError error `json:"-"`
+	QuotaPlatform        string
+	RequestID            string
+	APIKeyID             int64
+	RequestFingerprint   string
+	RequestPayloadHash   string
 
 	UserID              int64
 	AccountID           int64
@@ -230,6 +233,7 @@ type UsageBillingApplyResult struct {
 	BillingType               int8
 	SubscriptionID            *int64
 	SubscriptionWindowReset   bool
+	PlatformQuotaSettled      bool
 	SubscriptionCacheGroupIDs []int64 `json:",omitempty"`
 	APIKeyQuotaExhausted      bool
 	NewBalance                *float64
@@ -304,4 +308,15 @@ type UsageBillingBatchRepository interface {
 	// ApplyBatch 在一个事务内结算同一用户的多条命令，各条结果与按 cmds 顺序逐条调用 Apply 一致，
 	// 返回值与 cmds 一一对应。返回 error 时没有任何命令生效；提交请求发出后连接中断时提交结果未知，与 Apply 相同。
 	ApplyBatch(ctx context.Context, cmds []*UsageBillingCommand) ([]UsageBillingBatchOutcome, error)
+}
+
+// TransactionalPlatformQuota indicates that a repository checks and records
+// platform usage inside the same transaction as a hybrid wallet debit.
+type TransactionalPlatformQuota interface {
+	SettlesPlatformQuota() bool
+}
+
+// UsageBillingUnsettledRecorder preserves uncollected charges without authorizing a debit.
+type UsageBillingUnsettledRecorder interface {
+	RecordUnsettledUsage(context.Context, *UsageBillingCommand, string) error
 }

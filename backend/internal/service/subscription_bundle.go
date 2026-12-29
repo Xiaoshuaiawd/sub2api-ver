@@ -2,6 +2,8 @@ package service
 
 import (
 	"fmt"
+	"slices"
+	"time"
 )
 
 // normalizePlanGroupIDs accepts the old single-group request and the new
@@ -31,6 +33,9 @@ func (s *UserSubscription) CanUseGroup(groupID int64) bool {
 	if s == nil || groupID <= 0 {
 		return false
 	}
+	if deadline, ok := s.GroupExpiresAt[groupID]; ok && !time.Now().Before(deadline) {
+		return false
+	}
 	if s.GroupID == groupID {
 		return true
 	}
@@ -43,6 +48,21 @@ func (s *UserSubscription) CanUseGroup(groupID int64) bool {
 }
 
 func (s *UserSubscription) AccessibleGroupIDs() []int64 {
+	ids := s.AllGroupIDs()
+	if len(s.GroupExpiresAt) == 0 {
+		return ids
+	}
+	allowed := make([]int64, 0, len(ids))
+	for _, id := range ids {
+		if s.CanUseGroup(id) {
+			allowed = append(allowed, id)
+		}
+	}
+	return allowed
+}
+
+// AllGroupIDs includes historical grants for cache invalidation and persistence.
+func (s *UserSubscription) AllGroupIDs() []int64 {
 	if s == nil {
 		return nil
 	}
@@ -188,16 +208,32 @@ func applySwitchedPlanBundle(sub, previous *UserSubscription, previousActive boo
 	if err != nil {
 		return err
 	}
+	sub.GroupExpiresAt = nil
 	if previous != nil {
+		// group_id is a stable storage key, not a perpetual grant. Only groups
+		// in this purchase receive the new term. Other grants retain the earlier
+		// cutoff even across several successive switches.
 		kept := []int64{previous.GroupID}
 		if previousActive {
-			kept = previous.AccessibleGroupIDs()
+			kept = append(kept, previous.AccessibleGroupIDs()...)
 		}
-		merged, err := normalizePlanGroupIDs(previous.GroupID, append(append([]int64{}, kept...), groupIDs...))
+		for _, id := range kept {
+			if slices.Contains(groupIDs, id) {
+				continue
+			}
+			until := previous.ExpiresAt
+			if prior, ok := previous.GroupExpiresAt[id]; ok && prior.Before(until) {
+				until = prior
+			}
+			if sub.GroupExpiresAt == nil {
+				sub.GroupExpiresAt = make(map[int64]time.Time)
+			}
+			sub.GroupExpiresAt[id] = until
+		}
+		groupIDs, err = normalizePlanGroupIDs(previous.GroupID, append(kept, groupIDs...))
 		if err != nil {
 			return err
 		}
-		groupIDs = merged
 	}
 	sub.GroupIDs = groupIDs
 	sub.PlanID = input.PlanID

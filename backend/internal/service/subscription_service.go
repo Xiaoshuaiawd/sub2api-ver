@@ -237,6 +237,7 @@ func (s *SubscriptionService) invalidateBundleCaches(sub *UserSubscription) erro
 
 // AssignSubscriptionInput 分配订阅输入
 type AssignSubscriptionInput struct {
+	capturePrevious func(*UserSubscription) error
 	UserID          int64
 	GroupID         int64
 	GroupIDs        []int64
@@ -356,6 +357,7 @@ func (s *SubscriptionService) assignOrRenewPaidSubscription(
 	if err != nil && !errors.Is(err, ErrSubscriptionNotFound) {
 		return nil, false, fmt.Errorf("load subscription for paid renewal: %w", err)
 	}
+	primary := existingSub
 	if input.PlanID != nil {
 		// Use the same precedence as billing across all purchased groups. An
 		// older primary row can otherwise be updated while a newer row still
@@ -371,7 +373,27 @@ func (s *SubscriptionService) assignOrRenewPaidSubscription(
 
 	validityDays := normalizeAssignValidityDays(input.ValidityDays)
 	if existingSub != nil {
+		if input.capturePrevious != nil {
+			if err := input.capturePrevious(existingSub); err != nil {
+				return nil, false, err
+			}
+		}
 		if mode == SubscriptionRenewalModeRestart {
+			// A previous expired primary row is invisible to the overlap search
+			// but still participates in the live (user,group) unique index.
+			if primary != nil && primary.ID != existingSub.ID {
+				if primary.IsActive() || primary.Status == SubscriptionStatusSuspended {
+					return nil, false, ErrSubscriptionAlreadyExists
+				}
+				if input.capturePrevious != nil {
+					if err := input.capturePrevious(primary); err != nil {
+						return nil, false, err
+					}
+				}
+				if err := s.userSubRepo.Delete(ctx, primary.ID); err != nil {
+					return nil, false, err
+				}
+			}
 			// A paid restart is a new subscription period: keep the old row as
 			// history (soft-deleted) and create a fresh row with a clean quota.
 			return s.createRestartedSubscription(ctx, existingSub, input, deferCacheInvalidation)
@@ -1009,7 +1031,7 @@ func (s *SubscriptionService) GetActiveSubscription(ctx context.Context, userID,
 	// L1 缓存命中：返回浅拷贝
 	if s.subCacheL1 != nil {
 		if v, ok := s.subCacheL1.Get(key); ok {
-			if sub, ok := v.(*UserSubscription); ok {
+			if sub, ok := v.(*UserSubscription); ok && sub.IsActive() && sub.CanUseGroup(groupID) {
 				cp := *sub
 				return &cp, nil
 			}
@@ -1310,6 +1332,9 @@ func (s *SubscriptionService) CheckUsageLimits(ctx context.Context, sub *UserSub
 // 仅做内存检查，不触发 DB 写入。调用方必须在放行请求前同步完成窗口维护。
 // 返回 needsMaintenance 表示是否需要执行窗口维护并回读数据库快照。
 func (s *SubscriptionService) ValidateAndCheckLimits(sub *UserSubscription, group *Group) (needsMaintenance bool, err error) {
+	if sub != nil && group != nil && group.ID > 0 && !sub.CanUseGroup(group.ID) && len(sub.GroupExpiresAt) > 0 {
+		return false, ErrSubscriptionNotFound
+	}
 	now := s.now()
 	// 1. 验证订阅状态
 	if sub.Status == SubscriptionStatusExpired {

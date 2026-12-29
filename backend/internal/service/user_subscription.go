@@ -13,6 +13,7 @@ type UserSubscription struct {
 	UserID          int64
 	GroupID         int64
 	GroupIDs        []int64
+	GroupExpiresAt  map[int64]time.Time
 	PlanID          *int64
 	DailyLimitUSD   *float64
 	WeeklyLimitUSD  *float64

@@ -474,6 +474,7 @@ export default {
     walletBalance: 'Available balance',
     walletPay: 'Pay with balance',
     walletDeductionHint: 'Your account balance is charged at the plan’s USD price, with no provider fee.',
+    walletPriceChanged: 'The plan price changed. Review the updated price and confirm again to pay.',
     walletInsufficient: 'Insufficient balance. Please top up before purchasing this plan.',
     walletRecharge: 'Top up balance',
     renewNow: 'Renew',

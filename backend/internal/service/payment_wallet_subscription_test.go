@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"strings"
 	"testing"
+	"time"
 
 	"entgo.io/ent/dialect"
 	entsql "entgo.io/ent/dialect/sql"
@@ -17,6 +18,7 @@ import (
 	"github.com/Wei-Shaw/sub2api/ent/paymentorder"
 	"github.com/Wei-Shaw/sub2api/ent/usersubscription"
 	"github.com/Wei-Shaw/sub2api/internal/payment"
+	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
 	"github.com/Wei-Shaw/sub2api/internal/repository"
 	"github.com/Wei-Shaw/sub2api/internal/service"
 	"github.com/google/uuid"
@@ -47,6 +49,7 @@ func (failingWalletSubscriptionRepo) Create(context.Context, *service.UserSubscr
 func (walletPaymentSettings) GetMultiple(_ context.Context, keys []string) (map[string]string, error) {
 	values := make(map[string]string, len(keys))
 	values[service.SettingPaymentEnabled] = "true"
+	values[service.SettingDailyRechargeLimit] = "100"
 	return values, nil
 }
 
@@ -83,7 +86,7 @@ func walletPaymentFixture(t *testing.T, balance, price float64, failAssignment .
 
 func TestWalletSubscriptionPurchaseIsAtomicAndIdempotent(t *testing.T) {
 	svc, client, userID, planID := walletPaymentFixture(t, 12, 5)
-	request := service.CreateOrderRequest{UserID: userID, OrderType: payment.OrderTypeSubscription, PaymentType: payment.TypeWallet, PlanID: planID, IdempotencyKey: uuid.NewString()}
+	request := service.CreateOrderRequest{UserID: userID, OrderType: payment.OrderTypeSubscription, PaymentType: payment.TypeWallet, PlanID: planID, Amount: 5, IdempotencyKey: uuid.NewString()}
 
 	first, err := svc.CreateOrder(context.Background(), request)
 	require.NoError(t, err)
@@ -113,7 +116,7 @@ func TestWalletSubscriptionPurchaseRejectsInsufficientBalanceWithoutOrder(t *tes
 	svc, client, userID, planID := walletPaymentFixture(t, 3, 5)
 	_, err := svc.CreateOrder(context.Background(), service.CreateOrderRequest{
 		UserID: userID, OrderType: payment.OrderTypeSubscription, PaymentType: payment.TypeWallet,
-		PlanID: planID, IdempotencyKey: uuid.NewString(),
+		PlanID: planID, Amount: 5, IdempotencyKey: uuid.NewString(),
 	})
 	require.ErrorIs(t, err, service.ErrInsufficientBalance)
 	require.Zero(t, client.PaymentOrder.Query().Where(paymentorder.UserIDEQ(userID)).CountX(context.Background()))
@@ -127,7 +130,7 @@ func TestWalletSubscriptionPurchaseRollsBackWhenAssignmentFails(t *testing.T) {
 	svc, client, userID, planID := walletPaymentFixture(t, 12, 5, true)
 	_, err := svc.CreateOrder(context.Background(), service.CreateOrderRequest{
 		UserID: userID, OrderType: payment.OrderTypeSubscription, PaymentType: payment.TypeWallet,
-		PlanID: planID, IdempotencyKey: uuid.NewString(),
+		PlanID: planID, Amount: 5, IdempotencyKey: uuid.NewString(),
 	})
 	require.ErrorContains(t, err, "subscription write failed")
 	user, err := client.User.Get(context.Background(), userID)
@@ -139,8 +142,8 @@ func TestWalletSubscriptionPurchaseRollsBackWhenAssignmentFails(t *testing.T) {
 func TestWalletSubscriptionPurchaseRejectsInvalidKeyAndWrongOrderType(t *testing.T) {
 	svc, client, userID, planID := walletPaymentFixture(t, 12, 5)
 	for _, request := range []service.CreateOrderRequest{
-		{UserID: userID, OrderType: payment.OrderTypeSubscription, PaymentType: payment.TypeWallet, PlanID: planID, IdempotencyKey: "not-a-uuid"},
-		{UserID: userID, OrderType: payment.OrderTypeBalance, PaymentType: payment.TypeWallet, PlanID: planID, IdempotencyKey: uuid.NewString()},
+		{UserID: userID, OrderType: payment.OrderTypeSubscription, PaymentType: payment.TypeWallet, PlanID: planID, Amount: 5, IdempotencyKey: "not-a-uuid"},
+		{UserID: userID, OrderType: payment.OrderTypeBalance, PaymentType: payment.TypeWallet, PlanID: planID, Amount: 5, IdempotencyKey: uuid.NewString()},
 	} {
 		_, err := svc.CreateOrder(context.Background(), request)
 		require.Error(t, err)
@@ -153,7 +156,7 @@ func TestWalletSubscriptionPurchaseRejectsInvalidKeyAndWrongOrderType(t *testing
 
 func TestWalletSubscriptionPurchaseRenewsExistingPlan(t *testing.T) {
 	svc, client, userID, planID := walletPaymentFixture(t, 12, 5)
-	request := service.CreateOrderRequest{UserID: userID, OrderType: payment.OrderTypeSubscription, PaymentType: payment.TypeWallet, PlanID: planID, IdempotencyKey: uuid.NewString()}
+	request := service.CreateOrderRequest{UserID: userID, OrderType: payment.OrderTypeSubscription, PaymentType: payment.TypeWallet, PlanID: planID, Amount: 5, IdempotencyKey: uuid.NewString()}
 	_, err := svc.CreateOrder(context.Background(), request)
 	require.NoError(t, err)
 	first, err := client.UserSubscription.Query().Where(usersubscription.UserIDEQ(userID)).Only(context.Background())
@@ -176,7 +179,7 @@ func TestWalletSubscriptionPurchaseRestartsWithFreshQuota(t *testing.T) {
 	ctx := context.Background()
 	request := service.CreateOrderRequest{
 		UserID: userID, OrderType: payment.OrderTypeSubscription, PaymentType: payment.TypeWallet,
-		PlanID: planID, IdempotencyKey: uuid.NewString(),
+		PlanID: planID, Amount: 5, IdempotencyKey: uuid.NewString(),
 	}
 	_, err := svc.CreateOrder(ctx, request)
 	require.NoError(t, err)
@@ -220,7 +223,7 @@ func TestWalletSubscriptionPurchaseKeepsSharedPlanGroups(t *testing.T) {
 
 	result, err := svc.CreateOrder(ctx, service.CreateOrderRequest{
 		UserID: userID, OrderType: payment.OrderTypeSubscription, PaymentType: payment.TypeWallet,
-		PlanID: planID, IdempotencyKey: uuid.NewString(),
+		PlanID: planID, Amount: 5, IdempotencyKey: uuid.NewString(),
 	})
 	require.NoError(t, err)
 	order, err := client.PaymentOrder.Get(ctx, result.OrderID)
@@ -229,4 +232,37 @@ func TestWalletSubscriptionPurchaseKeepsSharedPlanGroups(t *testing.T) {
 	sub, err := client.UserSubscription.Query().Where(usersubscription.UserIDEQ(userID)).Only(ctx)
 	require.NoError(t, err)
 	require.Equal(t, []int64{plan.GroupID, secondGroup.ID}, sub.GroupIds)
+}
+
+func TestWalletPurchaseRequiresConfirmedPrice(t *testing.T) {
+	ctx := context.Background()
+	svc, client, userID, planID := walletPaymentFixture(t, 20, 10)
+	req := service.CreateOrderRequest{UserID: userID, OrderType: payment.OrderTypeSubscription, PaymentType: payment.TypeWallet, PlanID: planID, IdempotencyKey: uuid.NewString()}
+	for _, amount := range []float64{0, 5, 10.01} {
+		req.Amount = amount
+		_, err := svc.CreateOrder(ctx, req)
+		require.Equal(t, "PLAN_PRICE_CHANGED", infraerrors.Reason(err))
+		require.Equal(t, 20.0, client.User.GetX(ctx, userID).Balance)
+		require.Zero(t, client.PaymentOrder.Query().Where(paymentorder.UserIDEQ(userID)).CountX(ctx))
+	}
+	req.Amount = 10
+	result, err := svc.CreateOrder(ctx, req)
+	require.NoError(t, err)
+	client.SubscriptionPlan.UpdateOneID(planID).SetPrice(11).ExecX(ctx)
+	retry, err := svc.CreateOrder(ctx, req)
+	require.NoError(t, err)
+	require.Equal(t, result.OrderID, retry.OrderID)
+	require.Equal(t, 10.0, client.User.GetX(ctx, userID).Balance)
+}
+
+func TestWalletPurchaseDoesNotUseRechargeLimit(t *testing.T) {
+	ctx := context.Background()
+	svc, client, userID, planID := walletPaymentFixture(t, 100, 5)
+	u := client.User.GetX(ctx, userID)
+	client.PaymentOrder.Create().SetUserID(userID).SetUserEmail(u.Email).SetUserName(u.Username).
+		SetAmount(100).SetPayAmount(100).SetFeeRate(0).SetRechargeCode("recharged").SetOutTradeNo("recharged").
+		SetPaymentTradeNo("recharged").SetPaymentType(payment.TypeStripe).SetOrderType(payment.OrderTypeBalance).SetStatus(service.OrderStatusCompleted).
+		SetPaidAt(time.Now()).SetExpiresAt(time.Now().Add(time.Hour)).SetClientIP("127.0.0.1").SetSrcHost("test").SaveX(ctx)
+	_, err := svc.CreateOrder(ctx, service.CreateOrderRequest{UserID: userID, OrderType: payment.OrderTypeSubscription, PaymentType: payment.TypeWallet, Amount: 5, PlanID: planID, IdempotencyKey: uuid.NewString()})
+	require.NoError(t, err)
 }

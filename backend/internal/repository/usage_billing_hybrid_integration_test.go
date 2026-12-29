@@ -12,6 +12,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
 
+	dbent "github.com/Wei-Shaw/sub2api/ent"
 	"github.com/Wei-Shaw/sub2api/internal/service"
 )
 
@@ -261,4 +262,168 @@ func TestUsageBillingRepositoryApply_HybridArchiveCleanupKeepsSettledSource(t *t
 	require.Equal(t, service.BillingTypeSubscription, replay.BillingType)
 	require.NotNil(t, replay.SubscriptionID)
 	require.Equal(t, subID, *replay.SubscriptionID)
+}
+
+func TestUsageBillingRepositoryApply_ExpiredBundleProducesUnsettledReceiptUntilPaid(t *testing.T) {
+	ctx := context.Background()
+	userID, keyID, subID := createHybridBillingFixture(t)
+	var groupID int64
+	require.NoError(t, integrationDB.QueryRowContext(ctx, `SELECT group_id FROM user_subscriptions WHERE id=$1`, subID).Scan(&groupID))
+	_, err := integrationDB.ExecContext(ctx, `UPDATE user_subscriptions SET group_expires_at=jsonb_build_object($2::text,NOW() - interval '1 hour') WHERE id=$1`, subID, fmt.Sprint(groupID))
+	require.NoError(t, err)
+	_, err = integrationDB.ExecContext(ctx, `UPDATE users SET balance=0 WHERE id=$1`, userID)
+	require.NoError(t, err)
+	subRepo := NewUserSubscriptionRepository(testEntClient(t))
+	_, err = subRepo.GetActiveByUserIDAndGroupID(ctx, userID, groupID)
+	require.ErrorIs(t, err, service.ErrSubscriptionNotFound)
+	repo := NewUsageBillingRepository(testEntClient(t), integrationDB)
+	requestID := uuid.NewString()
+	cmd := hybridBillingCommand(userID, keyID, subID, groupID, requestID, 0.5)
+	_, err = repo.Apply(ctx, cmd)
+	require.ErrorIs(t, err, service.ErrInsufficientBalance)
+	quoted := hybridBillingCommand(userID, keyID, subID, groupID, requestID, 0.5)
+	recorder := repo.(service.UsageBillingUnsettledRecorder)
+	require.NoError(t, recorder.RecordUnsettledUsage(ctx, quoted, err.Error()))
+	require.NoError(t, recorder.RecordUnsettledUsage(ctx, quoted, err.Error()))
+	count := func(table string) int {
+		var n int
+		require.NoError(t, integrationDB.QueryRowContext(ctx, "SELECT COUNT(*) FROM "+table+" WHERE request_id = $1", requestID).Scan(&n))
+		return n
+	}
+	require.Equal(t, 1, count("usage_billing_unsettled"))
+	_, err = integrationDB.ExecContext(ctx, `UPDATE users SET balance=5 WHERE id=$1`, userID)
+	require.NoError(t, err)
+	result, err := repo.Apply(ctx, hybridBillingCommand(userID, keyID, subID, groupID, requestID, 0.5))
+	require.NoError(t, err)
+	require.Equal(t, service.BillingTypeBalance, result.BillingType)
+	require.Equal(t, 0, count("usage_billing_unsettled"))
+	require.Equal(t, 1, count("usage_billing_shortfalls"))
+}
+
+func TestUnsettledRetryUpdatesUsageLog(t *testing.T) {
+	for _, path := range []string{"batch", "best_effort", "transaction"} {
+		t.Run(path, func(t *testing.T) {
+			verifyUnsettledRetryUsageLog(t, path)
+		})
+	}
+}
+
+func verifyUnsettledRetryUsageLog(t *testing.T, path string) {
+	t.Helper()
+	ctx := context.Background()
+	client := testEntClient(t)
+	userID, keyID, subID := createHybridBillingFixture(t)
+	var groupID int64
+	require.NoError(t, integrationDB.QueryRowContext(ctx, `SELECT group_id FROM user_subscriptions WHERE id=$1`, subID).Scan(&groupID))
+	account := mustCreateAccount(t, client, &service.Account{Name: "review-usage-" + uuid.NewString(), Platform: service.PlatformOpenAI, Type: service.AccountTypeAPIKey})
+	repo := NewUsageBillingRepository(client, integrationDB)
+	logs := NewUsageLogRepository(client, integrationDB)
+	id := uuid.NewString()
+	original := hybridBillingCommand(userID, keyID, subID, groupID, id, 2)
+	original.AccountID = account.ID
+	_, err := integrationDB.ExecContext(ctx, `UPDATE users SET balance=0 WHERE id=$1`, userID)
+	require.NoError(t, err)
+	attempt := *original
+	_, err = repo.Apply(ctx, &attempt)
+	require.ErrorIs(t, err, service.ErrInsufficientBalance)
+	require.NoError(t, repo.(service.UsageBillingUnsettledRecorder).RecordUnsettledUsage(ctx, original, err.Error()))
+	entry := &service.UsageLog{RequestID: id, APIKeyID: keyID, UserID: userID, AccountID: account.ID, Model: "gpt-test", ActualCost: 0, BillingType: service.BillingTypeSubscription, TotalCost: 2, RateMultiplier: 1, SubscriptionID: &subID}
+	write := func() {
+		switch path {
+		case "best_effort":
+			require.NoError(t, logs.(*usageLogRepository).CreateBestEffort(ctx, entry))
+		case "transaction":
+			tx, err := client.Tx(ctx)
+			require.NoError(t, err)
+			_, err = logs.Create(dbent.NewTxContext(ctx, tx), entry)
+			require.NoError(t, err)
+			require.NoError(t, tx.Commit())
+		default:
+			_, err := logs.Create(ctx, entry)
+			require.NoError(t, err)
+		}
+	}
+	write()
+	_, err = integrationDB.ExecContext(ctx, `UPDATE users SET balance=10 WHERE id=$1`, userID)
+	require.NoError(t, err)
+	retry := *original
+	charge, err := repo.Apply(ctx, &retry)
+	require.NoError(t, err)
+	require.True(t, charge.Applied)
+	require.Equal(t, 8.0, *charge.NewBalance)
+	var open int
+	require.NoError(t, integrationDB.QueryRowContext(ctx, `SELECT count(*) FROM usage_billing_unsettled WHERE request_id=$1`, id).Scan(&open))
+	require.Zero(t, open)
+	entry.ActualCost, entry.BillingType, entry.SubscriptionID = 2, service.BillingTypeBalance, nil
+	entry.RateMultiplier = 2
+	write()
+	var displayed, rate float64
+	var billingType int8
+	var subscriptionID *int64
+	require.NoError(t, integrationDB.QueryRowContext(ctx, `SELECT actual_cost, rate_multiplier, billing_type, subscription_id FROM usage_logs WHERE request_id=$1`, id).Scan(&displayed, &rate, &billingType, &subscriptionID))
+	require.Equal(t, 2.0, displayed, "usage log must reconcile when wallet debit commits")
+	require.Equal(t, service.BillingTypeBalance, billingType)
+	require.Nil(t, subscriptionID)
+	require.Equal(t, 2.0, rate)
+	entry.ActualCost = 9
+	write()
+	require.NoError(t, integrationDB.QueryRowContext(ctx, `SELECT actual_cost FROM usage_logs WHERE request_id=$1`, id).Scan(&displayed))
+	require.Equal(t, 2.0, displayed)
+}
+
+func TestUsageBillingRepositoryApply_HybridConcurrentPlatformCap(t *testing.T) {
+	ctx := context.Background()
+	client := testEntClient(t)
+	userID, keyID, subID := createHybridBillingFixture(t)
+	var groupID int64
+	require.NoError(t, integrationDB.QueryRowContext(ctx, `SELECT group_id FROM user_subscriptions WHERE id=$1`, subID).Scan(&groupID))
+	limit := 1.0
+	quota := NewUserPlatformQuotaRepository(client)
+	require.NoError(t, quota.BulkInsertInitial(ctx, []UserPlatformQuotaRecord{{UserID: userID, Platform: service.PlatformOpenAI, DailyLimitUSD: &limit}}))
+	repo := NewUsageBillingRepository(client, integrationDB)
+	cmd := func() *service.UsageBillingCommand {
+		c := hybridBillingCommand(userID, keyID, subID, groupID, uuid.NewString(), 0.75)
+		c.QuotaPlatform = service.PlatformOpenAI
+		return c
+	}
+	first, err := repo.Apply(ctx, cmd())
+	require.NoError(t, err)
+	require.Equal(t, service.BillingTypeSubscription, first.BillingType)
+	start := make(chan struct{})
+	done := make(chan error, 2)
+	for i := 0; i < 2; i++ {
+		go func() {
+			<-start
+			_, err := repo.Apply(ctx, cmd())
+			done <- err
+		}()
+	}
+	close(start)
+	successful := 0
+	for i := 0; i < 2; i++ {
+		if err := <-done; err == nil {
+			successful++
+		} else {
+			require.ErrorIs(t, err, service.ErrUserPlatformDailyQuotaExhausted)
+		}
+	}
+	require.Equal(t, 1, successful)
+	record, err := quota.GetByUserPlatform(ctx, userID, service.PlatformOpenAI)
+	require.NoError(t, err)
+	require.Equal(t, 0.75, record.DailyUsageUSD)
+	var balance float64
+	require.NoError(t, integrationDB.QueryRowContext(ctx, `SELECT balance FROM users WHERE id=$1`, userID).Scan(&balance))
+	require.Equal(t, 99.25, balance)
+	// Even a full wallet quota must not block a charge covered by a subscription.
+	eligible := cmd()
+	eligible.HybridCostUSD, eligible.SubscriptionCost = 0.25, 0.25
+	result, err := repo.Apply(ctx, eligible)
+	require.NoError(t, err)
+	require.Equal(t, service.BillingTypeSubscription, result.BillingType)
+	require.NoError(t, quota.BatchSnapshotUsage(ctx, []UserPlatformQuotaSnapshot{{
+		UserID: userID, Platform: service.PlatformOpenAI, DailyWindowStart: *record.DailyWindowStart, WeeklyWindowStart: *record.WeeklyWindowStart, MonthlyWindowStart: *record.MonthlyWindowStart,
+	}}, time.Now()))
+	record, err = quota.GetByUserPlatform(ctx, userID, service.PlatformOpenAI)
+	require.NoError(t, err)
+	require.Equal(t, 0.75, record.DailyUsageUSD)
 }

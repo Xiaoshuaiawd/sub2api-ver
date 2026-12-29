@@ -414,6 +414,7 @@ func buildUsageBillingCommand(requestID string, usageLog *UsageLog, p *postUsage
 	}
 	if p.APIKey.Group != nil && p.APIKey.Group.AllowsBalanceFallback() {
 		cmd.HybridGroupID = p.APIKey.Group.ID
+		cmd.QuotaPlatform = p.Platform
 		cmd.HybridCostUSD = p.Cost.ActualCost
 		if p.HybridSplitPricing {
 			cmd.HybridSplitPricing = true
@@ -471,9 +472,30 @@ func applyUsageBilling(ctx context.Context, requestID string, usageLog *UsageLog
 	}
 
 	applyCtx, cancelApply := detachedBillingContext(ctx)
+	original := *cmd
+	if cmd.HybridGroupID > 0 && cmd.HybridBalanceCostUSD > 0 && cmd.QuotaPlatform != "" && deps.billingCacheService != nil {
+		if quotaRepo, ok := repo.(TransactionalPlatformQuota); !ok || !quotaRepo.SettlesPlatformQuota() {
+			release := deps.billingCacheService.reserveFallbackQuota(applyCtx, cmd)
+			defer release()
+		}
+	}
 	result, err := repo.Apply(applyCtx, cmd)
 	cancelApply()
 	if err != nil {
+		if errors.Is(err, ErrInsufficientBalance) || errors.Is(err, ErrDailyLimitExceeded) ||
+			errors.Is(err, ErrWeeklyLimitExceeded) || errors.Is(err, ErrMonthlyLimitExceeded) ||
+			errors.Is(err, ErrSubscriptionNotFound) || errors.Is(err, ErrSubscriptionSuspended) ||
+			errors.Is(err, ErrUserPlatformDailyQuotaExhausted) || errors.Is(err, ErrUserPlatformWeeklyQuotaExhausted) ||
+			errors.Is(err, ErrUserPlatformMonthlyQuotaExhausted) || (cmd.BalanceFallbackError != nil && errors.Is(err, cmd.BalanceFallbackError)) {
+			if recorder, ok := repo.(UsageBillingUnsettledRecorder); ok {
+				receiptCtx, cancel := detachedBillingContext(ctx)
+				recordErr := recorder.RecordUnsettledUsage(receiptCtx, &original, err.Error())
+				cancel()
+				if recordErr != nil {
+					slog.Error("failed to record unsettled usage", "request_id", original.RequestID, "api_key_id", original.APIKeyID, "subscription_cost", original.SubscriptionCost, "wallet_cost", original.HybridBalanceCostUSD, "error", recordErr)
+				}
+			}
+		}
 		return false, err
 	}
 	if cmd.HybridGroupID > 0 {
@@ -592,7 +614,7 @@ func finalizePostUsageBilling(ctx context.Context, p *postUsageBillingParams, de
 	if !p.IsSubscriptionBill && p.Platform != "" && p.Cost.ActualCost > 0 && p.User != nil && deps.userPlatformQuotaRepo != nil && deps.billingCacheService != nil {
 		if deps.billingCacheService.HasUserPlatformQuotaLimit(ctx, p.User.ID, p.Platform) {
 			deps.billingCacheService.IncrementUserPlatformQuotaUsage(p.User.ID, p.Platform, p.Cost.ActualCost)
-			if deps.cfg == nil || !deps.cfg.Database.UserPlatformQuotaFlusherEnabled {
+			if (result == nil || !result.PlatformQuotaSettled) && (deps.cfg == nil || !deps.cfg.Database.UserPlatformQuotaFlusherEnabled) {
 				persistPostUsagePlatformQuota(ctx, deps.userPlatformQuotaRepo, p.User.ID, p.Platform, p.Cost.ActualCost)
 			}
 		}
@@ -1225,6 +1247,11 @@ func (s *GatewayService) QuoteUsageCost(ctx context.Context, input *RecordUsageI
 		user = input.APIKey.User
 	}
 	multiplier, imageMultiplier, pricingAt := s.recordUsageMultipliers(ctx, input.APIKey, user, input.PricingAt)
+	apiKey, subscription := input.APIKey, input.Subscription
+	if subscription != nil && apiKey.Group != nil && apiKey.Group.AllowsBalanceFallback() && apiKey.GroupID != nil {
+		base := s.ResolveUserGroupRateMultiplier(ctx, user.ID, *apiKey.GroupID, apiKey.Group.SubscriptionBillingRateMultiplier())
+		multiplier, imageMultiplier = computePeakAwareMultipliers(apiKey, base, pricingAt)
+	}
 	billingModel := s.recordUsageBillingModel(ctx, input.APIKey, input.Account, input.Result, input.ChannelUsageFields)
 	cost := s.calculateRecordUsageCost(ctx, input.Result, input.APIKey, billingModel, multiplier, imageMultiplier, pricingAt)
 	if cost == nil {

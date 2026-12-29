@@ -216,6 +216,9 @@
                   <option value="restart">{{ t('payment.renewalRestart') }}</option>
                 </select>
               </label>
+              <p v-if="walletPriceChanged && selectedMethod === 'wallet'" role="alert" class="text-sm text-amber-800 dark:text-amber-300">
+                {{ t('payment.walletPriceChanged') }}
+              </p>
               <button :class="['btn w-full py-3 text-base font-medium', paymentButtonClass]" :disabled="!canSubmitSubscription || submitting" @click="confirmSubscribe">
                 <span v-if="submitting" class="flex items-center justify-center gap-2">
                   <span class="h-4 w-4 animate-spin rounded-full border-2 border-white border-t-transparent"></span>
@@ -376,6 +379,7 @@ const amount = ref<number | null>(null)
 const selectedMethod = ref('')
 const selectedPlan = ref<SubscriptionPlan | null>(null)
 const renewalMode = ref<'extend' | 'restart'>('extend')
+const walletPriceChanged = ref(false)
 const walletPurchaseKey = ref('')
 const walletPurchasePlanID = ref<number | null>(null)
 const previewImage = ref('')
@@ -838,6 +842,9 @@ const selectedPlanOverlapsSubscription = computed(() => {
     (sub.group_ids ?? [sub.group_id]).some(groupID => planCoversGroup(plan, groupID)))
 })
 watch([selectedPlan, renewalMode], () => { walletPurchaseKey.value = '' })
+watch(selectedPlan, plan => {
+  if (!plan) walletPriceChanged.value = false
+})
 const renewalPlans = computed(() => {
   if (renewGroupId.value == null) return []
   return checkout.value.plans.filter(p => planCoversGroup(p, renewGroupId.value!))
@@ -900,6 +907,7 @@ async function createOrder(orderAmount: number, orderType: OrderType, planId?: n
   submitting.value = true
   errorMessage.value = ''
   errorHintMessage.value = ''
+  const requestedRenewalMode = orderType === 'subscription' ? renewalMode.value : undefined
   const requestType = normalizeVisibleMethod(options.paymentType || selectedMethod.value) || options.paymentType || selectedMethod.value
   try {
     const payload = buildCreateOrderPayload({
@@ -917,7 +925,7 @@ async function createOrder(orderAmount: number, orderType: OrderType, planId?: n
       payload.openid = options.openid
     }
     if (orderType === 'subscription' && !options.wechatResumeToken) {
-      payload.renewal_mode = renewalMode.value
+      payload.renewal_mode = requestedRenewalMode
     }
     if (options.wechatResumeToken) {
       payload.wechat_resume_token = options.wechatResumeToken
@@ -1030,6 +1038,7 @@ async function createOrder(orderAmount: number, orderType: OrderType, planId?: n
               orderType,
               planId,
               paymentType: visibleMethod,
+              renewalMode: requestedRenewalMode,
               attempted: options.mobileQrFallbackAttempted === true,
             },
           )
@@ -1048,6 +1057,7 @@ async function createOrder(orderAmount: number, orderType: OrderType, planId?: n
           orderType,
           planId,
           paymentType: visibleMethod,
+          renewalMode: requestedRenewalMode,
           attempted: options.mobileQrFallbackAttempted === true,
         })
         if (!fallbackApplied) {
@@ -1065,6 +1075,21 @@ async function createOrder(orderAmount: number, orderType: OrderType, planId?: n
     }
   } catch (err: unknown) {
     const apiErr = err as Record<string, unknown>
+    if (requestType === 'wallet' && apiErr.reason === 'PLAN_PRICE_CHANGED') {
+      if (selectedPlan.value?.id !== planId) return
+      selectedPlan.value = null
+      appStore.showError(t('payment.walletPriceChanged'))
+      const refreshed = await paymentAPI.getCheckoutInfo().catch(() => null)
+      if (refreshed) {
+        checkout.value = refreshed.data
+        const updatedPlan = refreshed.data.plans.find(plan => plan.id === planId)
+        if (!selectedPlan.value && activeTab.value === 'subscription' && updatedPlan) {
+          selectedPlan.value = updatedPlan
+          walletPriceChanged.value = true
+        }
+      }
+      return
+    }
     if (requestType === 'wallet' && apiErr.reason === 'INSUFFICIENT_BALANCE') {
       errorMessage.value = t('payment.walletInsufficient')
       errorHintMessage.value = ''
@@ -1081,6 +1106,7 @@ async function createOrder(orderAmount: number, orderType: OrderType, planId?: n
       orderType,
       planId,
       paymentType: requestType,
+      renewalMode: requestedRenewalMode,
       attempted: options.mobileQrFallbackAttempted === true,
     })) {
       return
@@ -1108,6 +1134,7 @@ interface MobileQrFallbackContext {
   orderType: OrderType
   planId?: number
   paymentType: string
+  renewalMode?: 'extend' | 'restart'
   attempted: boolean
 }
 
@@ -1160,6 +1187,7 @@ async function attemptMobileQrFallback(err: unknown, context: MobileQrFallbackCo
       isMobile: false,
       isWechatBrowser: false,
     })
+    if (context.renewalMode) payload.renewal_mode = context.renewalMode
     const result = await paymentStore.createOrder(payload) as CreateOrderResult & { resume_token?: string }
     const stripeMethod = visibleMethod === 'wxpay' ? 'wechat_pay' : 'alipay'
     const stripeRouteUrl = result.client_secret
@@ -1221,6 +1249,9 @@ async function resumeWechatPaymentFromQuery() {
   }
 
   selectedMethod.value = resume.paymentType
+  if (resume.orderType === 'subscription') {
+    renewalMode.value = route.query.renewal_mode === 'restart' ? 'restart' : 'extend'
+  }
   if (resume.orderType === 'balance' && resume.orderAmount > 0) {
     amount.value = resume.orderAmount
   }
@@ -1228,7 +1259,9 @@ async function resumeWechatPaymentFromQuery() {
     selectedPlan.value = checkout.value.plans.find(plan => plan.id === resume.planId) ?? null
   }
 
-  await router.replace({ path: route.path, query: stripWechatResumeQuery(route.query) })
+  const query = stripWechatResumeQuery(route.query)
+  delete query.renewal_mode
+  await router.replace({ path: route.path, query })
 
   if (resume.wechatResumeToken) {
     await createOrder(0, resume.orderType, resume.planId, {

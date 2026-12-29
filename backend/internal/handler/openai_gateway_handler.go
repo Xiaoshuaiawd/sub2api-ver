@@ -706,11 +706,12 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 
 	// 余额模式在途预留：防止并发请求在预检时看到同一份余额而集体透支。
 	var inflightEstimate service.InflightEstimateRequest
-	if h.billingCacheService != nil && h.billingCacheService.InflightReservationEnabled() {
+	if h.billingCacheService != nil && (h.billingCacheService.InflightReservationEnabled() || (subscription != nil && apiKey.Group.AllowsBalanceFallback())) {
 		if videoRead {
 			inflightEstimate = videoReadInflightEstimate(reqModel, body)
 		} else {
 			inflightEstimate = tokenInflightEstimate(reqModel, body)
+			inflightEstimate.OutputCapMayBeRemoved = true
 		}
 	}
 	inflightRelease, err := reserveInflightBalance(c, h.billingCacheService, h.gatewayService, apiKey, subscription, inflightEstimate)

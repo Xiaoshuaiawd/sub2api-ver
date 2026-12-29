@@ -27,6 +27,8 @@ const (
 	FieldGroupID = "group_id"
 	// FieldGroupIds holds the string denoting the group_ids field in the database.
 	FieldGroupIds = "group_ids"
+	// FieldGroupExpiresAt holds the string denoting the group_expires_at field in the database.
+	FieldGroupExpiresAt = "group_expires_at"
 	// FieldPlanID holds the string denoting the plan_id field in the database.
 	FieldPlanID = "plan_id"
 	// FieldDailyLimitUsd holds the string denoting the daily_limit_usd field in the database.
@@ -116,6 +118,7 @@ var Columns = []string{
 	FieldUserID,
 	FieldGroupID,
 	FieldGroupIds,
+	FieldGroupExpiresAt,
 	FieldPlanID,
 	FieldDailyLimitUsd,
 	FieldWeeklyLimitUsd,
@@ -164,6 +167,8 @@ var (
 	UpdateDefaultUpdatedAt func() time.Time
 	// DefaultGroupIds holds the default value on creation for the "group_ids" field.
 	DefaultGroupIds []int64
+	// DefaultGroupExpiresAt holds the default value on creation for the "group_expires_at" field.
+	DefaultGroupExpiresAt map[int64]time.Time
 	// DefaultStatus holds the default value on creation for the "status" field.
 	DefaultStatus string
 	// StatusValidator is a validator for the "status" field. It is called by the builders before save.

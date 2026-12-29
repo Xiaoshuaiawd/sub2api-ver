@@ -2516,26 +2516,30 @@ func init() {
 	usersubscriptionDescGroupIds := usersubscriptionFields[2].Descriptor()
 	// usersubscription.DefaultGroupIds holds the default value on creation for the group_ids field.
 	usersubscription.DefaultGroupIds = usersubscriptionDescGroupIds.Default.([]int64)
+	// usersubscriptionDescGroupExpiresAt is the schema descriptor for group_expires_at field.
+	usersubscriptionDescGroupExpiresAt := usersubscriptionFields[3].Descriptor()
+	// usersubscription.DefaultGroupExpiresAt holds the default value on creation for the group_expires_at field.
+	usersubscription.DefaultGroupExpiresAt = usersubscriptionDescGroupExpiresAt.Default.(map[int64]time.Time)
 	// usersubscriptionDescStatus is the schema descriptor for status field.
-	usersubscriptionDescStatus := usersubscriptionFields[13].Descriptor()
+	usersubscriptionDescStatus := usersubscriptionFields[14].Descriptor()
 	// usersubscription.DefaultStatus holds the default value on creation for the status field.
 	usersubscription.DefaultStatus = usersubscriptionDescStatus.Default.(string)
 	// usersubscription.StatusValidator is a validator for the "status" field. It is called by the builders before save.
 	usersubscription.StatusValidator = usersubscriptionDescStatus.Validators[0].(func(string) error)
 	// usersubscriptionDescDailyUsageUsd is the schema descriptor for daily_usage_usd field.
-	usersubscriptionDescDailyUsageUsd := usersubscriptionFields[17].Descriptor()
+	usersubscriptionDescDailyUsageUsd := usersubscriptionFields[18].Descriptor()
 	// usersubscription.DefaultDailyUsageUsd holds the default value on creation for the daily_usage_usd field.
 	usersubscription.DefaultDailyUsageUsd = usersubscriptionDescDailyUsageUsd.Default.(float64)
 	// usersubscriptionDescWeeklyUsageUsd is the schema descriptor for weekly_usage_usd field.
-	usersubscriptionDescWeeklyUsageUsd := usersubscriptionFields[18].Descriptor()
+	usersubscriptionDescWeeklyUsageUsd := usersubscriptionFields[19].Descriptor()
 	// usersubscription.DefaultWeeklyUsageUsd holds the default value on creation for the weekly_usage_usd field.
 	usersubscription.DefaultWeeklyUsageUsd = usersubscriptionDescWeeklyUsageUsd.Default.(float64)
 	// usersubscriptionDescMonthlyUsageUsd is the schema descriptor for monthly_usage_usd field.
-	usersubscriptionDescMonthlyUsageUsd := usersubscriptionFields[19].Descriptor()
+	usersubscriptionDescMonthlyUsageUsd := usersubscriptionFields[20].Descriptor()
 	// usersubscription.DefaultMonthlyUsageUsd holds the default value on creation for the monthly_usage_usd field.
 	usersubscription.DefaultMonthlyUsageUsd = usersubscriptionDescMonthlyUsageUsd.Default.(float64)
 	// usersubscriptionDescAssignedAt is the schema descriptor for assigned_at field.
-	usersubscriptionDescAssignedAt := usersubscriptionFields[21].Descriptor()
+	usersubscriptionDescAssignedAt := usersubscriptionFields[22].Descriptor()
 	// usersubscription.DefaultAssignedAt holds the default value on creation for the assigned_at field.
 	usersubscription.DefaultAssignedAt = usersubscriptionDescAssignedAt.Default.(func() time.Time)
 }

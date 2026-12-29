@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"net/url"
 	"strings"
 	"testing"
 	"time"
@@ -9,6 +10,7 @@ import (
 	dbent "github.com/Wei-Shaw/sub2api/ent"
 	"github.com/Wei-Shaw/sub2api/internal/payment"
 	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
+	"github.com/stretchr/testify/require"
 )
 
 func TestShouldUseAlipayMobilePrecreate(t *testing.T) {
@@ -548,4 +550,95 @@ func newWeChatPaymentOAuthTestService(values map[string]string) *PaymentService 
 			encryptionKey: []byte("0123456789abcdef0123456789abcdef"),
 		},
 	}
+}
+
+func TestWeChatSubscriptionRedirectRetainsSelectionForQrFallback(t *testing.T) {
+	start, err := buildWeChatPaymentOAuthStartURL(CreateOrderRequest{
+		SrcURL:    "https://example.com/purchase?tab=subscription",
+		OrderType: payment.OrderTypeSubscription, PlanID: 7, RenewalMode: string(SubscriptionRenewalModeRestart), PaymentType: payment.TypeWxpay,
+	}, "snsapi_base")
+	if err != nil {
+		t.Fatal(err)
+	}
+	parsed, err := url.Parse(start)
+	if err != nil {
+		t.Fatal(err)
+	}
+	redirect, err := url.Parse(parsed.Query().Get("redirect"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if redirect.Path != "/purchase" || redirect.Query().Get("tab") != "subscription" || redirect.Query().Get("plan_id") != "7" || redirect.Query().Get("renewal_mode") != "restart" {
+		t.Fatalf("unexpected subscription resume target %s", redirect)
+	}
+}
+
+func TestPendingRechargesCountTowardsDailyLimit(t *testing.T) {
+	ctx := context.Background()
+	client := newPaymentConfigServiceTestClient(t)
+	order := createCompletedRefundableOrderForTest(t, ctx, client, "review-daily-limit-setup")
+	// Only seed a user. There are no paid orders for this day's limit.
+	client.PaymentOrder.DeleteOneID(order.ID).ExecX(ctx)
+	svc := &PaymentService{entClient: client}
+	user := &User{ID: order.UserID, Email: order.UserEmail, Username: order.UserName}
+	req := CreateOrderRequest{UserID: user.ID, PaymentType: payment.TypeStripe, OrderType: payment.OrderTypeBalance}
+	cfg := &PaymentConfig{DailyLimit: 100, MaxPendingOrders: 3}
+	first, err := svc.createOrderInTx(ctx, req, user, nil, cfg, 60, 60, 0, 60, 0, nil)
+	require.NoError(t, err)
+	second, err := svc.createOrderInTx(ctx, req, user, nil, cfg, 60, 60, 0, 60, 0, nil)
+	require.Nil(t, second)
+	require.Equal(t, "DAILY_LIMIT_EXCEEDED", infraerrors.Reason(err))
+	client.PaymentOrder.UpdateOneID(first.ID).SetExpiresAt(time.Now().Add(-time.Minute)).ExecX(ctx)
+	_, err = svc.createOrderInTx(ctx, req, user, nil, cfg, 60, 60, 0, 60, 0, nil)
+	require.NoError(t, err)
+}
+
+func TestLateRechargeOverDailyLimitIsRecordedWithoutCredit(t *testing.T) {
+	ctx := context.Background()
+	client := newPaymentConfigServiceTestClient(t)
+	previous := createCompletedRefundableOrderForTest(t, ctx, client, "late-recharge")
+	svc := &PaymentService{entClient: client, configService: NewPaymentConfigService(client, &paymentConfigSettingRepoStub{values: map[string]string{SettingDailyRechargeLimit: "100"}}, nil)}
+	redeem := &paymentFulfillmentRedeemRepo{}
+	svc.redeemService = NewRedeemService(redeem, &mockUserRepo{}, nil, &paymentFulfillmentRedeemCacheStub{}, nil, client, nil, nil)
+	user := &User{ID: previous.UserID, Email: previous.UserEmail, Username: previous.UserName}
+	req := CreateOrderRequest{UserID: user.ID, PaymentType: payment.TypeStripe, OrderType: payment.OrderTypeBalance}
+	late, err := svc.createOrderInTx(ctx, req, user, nil, &PaymentConfig{}, 60, 60, 0, 60, 0, nil)
+	require.NoError(t, err)
+	late = client.PaymentOrder.UpdateOneID(late.ID).SetStatus(OrderStatusExpired).SaveX(ctx)
+	require.NoError(t, svc.toPaid(ctx, late, "late-trade", 60, payment.TypeStripe))
+	received := client.PaymentOrder.GetX(ctx, late.ID)
+	require.Zero(t, redeem.createCalls)
+	require.Equal(t, OrderStatusPaid, received.Status)
+	require.NotNil(t, received.PaidAt)
+	require.Equal(t, "late-trade", received.PaymentTradeNo)
+	require.NoError(t, svc.toPaid(ctx, late, "late-trade", 60, payment.TypeStripe))
+	require.Equal(t, OrderStatusPaid, client.PaymentOrder.GetX(ctx, late.ID).Status)
+	require.Equal(t, "DAILY_LIMIT_EXCEEDED", infraerrors.Reason(svc.RetryFulfillment(ctx, late.ID)))
+	require.Zero(t, redeem.createCalls)
+}
+
+func TestLateRechargeDoesNotDisplaceLiveReservation(t *testing.T) {
+	ctx := context.Background()
+	client := newPaymentConfigServiceTestClient(t)
+	previous := createCompletedRefundableOrderForTest(t, ctx, client, "recharge-reservation")
+	client.PaymentOrder.DeleteOneID(previous.ID).ExecX(ctx)
+	svc := &PaymentService{entClient: client, configService: NewPaymentConfigService(client, &paymentConfigSettingRepoStub{values: map[string]string{SettingDailyRechargeLimit: "100"}}, nil)}
+	redeem := &paymentFulfillmentRedeemRepo{}
+	svc.redeemService = NewRedeemService(redeem, &mockUserRepo{}, nil, &paymentFulfillmentRedeemCacheStub{}, nil, client, nil, nil)
+	user := &User{ID: previous.UserID, Email: previous.UserEmail, Username: previous.UserName}
+	req := CreateOrderRequest{UserID: user.ID, PaymentType: payment.TypeStripe, OrderType: payment.OrderTypeBalance}
+	create := func() *dbent.PaymentOrder {
+		order, err := svc.createOrderInTx(ctx, req, user, nil, &PaymentConfig{DailyLimit: 100}, 60, 60, 0, 60, 0, nil)
+		require.NoError(t, err)
+		return order
+	}
+	late := create()
+	late = client.PaymentOrder.UpdateOneID(late.ID).SetStatus(OrderStatusExpired).SaveX(ctx)
+	live := create()
+	require.NoError(t, svc.toPaid(ctx, late, "late-1", 60, payment.TypeStripe))
+	require.Zero(t, redeem.createCalls)
+	require.NoError(t, svc.toPaid(ctx, live, "live-1", 60, payment.TypeStripe))
+	require.Equal(t, 1, redeem.createCalls)
+	require.Equal(t, OrderStatusCompleted, client.PaymentOrder.GetX(ctx, live.ID).Status)
+	require.Equal(t, OrderStatusPaid, client.PaymentOrder.GetX(ctx, late.ID).Status)
 }

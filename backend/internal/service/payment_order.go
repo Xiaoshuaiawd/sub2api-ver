@@ -11,6 +11,8 @@ import (
 	"strings"
 	"time"
 
+	"entgo.io/ent/dialect"
+
 	dbent "github.com/Wei-Shaw/sub2api/ent"
 	"github.com/Wei-Shaw/sub2api/ent/paymentorder"
 	"github.com/Wei-Shaw/sub2api/internal/payment"
@@ -123,12 +125,22 @@ func (s *PaymentService) CreateOrder(ctx context.Context, req CreateOrderRequest
 	}
 	resp, err := s.invokeProvider(ctx, order, req, cfg, limitAmount, payAmountStr, payAmount, plan, sel)
 	if err != nil {
-		_, _ = s.entClient.PaymentOrder.UpdateOneID(order.ID).
-			SetStatus(OrderStatusFailed).
-			Save(ctx)
+		s.markPlacementFailed(ctx, order.ID)
 		return nil, err
 	}
 	return resp, nil
+}
+
+// A verified callback can win the race against a provider timeout.
+func (s *PaymentService) markPlacementFailed(ctx context.Context, orderID int64) {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer cancel()
+	err := s.entClient.PaymentOrder.Update().
+		Where(paymentorder.IDEQ(orderID), paymentorder.StatusEQ(OrderStatusPending), paymentorder.PaidAtIsNil()).
+		SetStatus(OrderStatusFailed).SetFailedAt(time.Now()).SetFailedReason("payment placement failed").Exec(ctx)
+	if err != nil {
+		slog.Error("mark payment placement failed", "orderID", orderID, "error", err)
+	}
 }
 
 func (s *PaymentService) validateOrderInput(ctx context.Context, req CreateOrderRequest, cfg *PaymentConfig) (*dbent.SubscriptionPlan, error) {
@@ -183,10 +195,14 @@ func (s *PaymentService) createOrderInTx(ctx context.Context, req CreateOrderReq
 		return nil, fmt.Errorf("begin transaction: %w", err)
 	}
 	defer func() { _ = tx.Rollback() }()
+	if err := lockOrderLimits(ctx, tx, req.UserID); err != nil {
+		return nil, err
+	}
 	if err := s.checkPendingLimit(ctx, tx, req.UserID, cfg.MaxPendingOrders); err != nil {
 		return nil, err
 	}
-	if err := s.checkDailyLimit(ctx, tx, req.UserID, limitAmount, cfg.DailyLimit); err != nil {
+	dailyAmount := dailyOrderAmount(req.OrderType, limitAmount, payAmount)
+	if err := s.checkDailyLimit(ctx, tx, req.UserID, 0, dailyAmount, cfg.DailyLimit); err != nil {
 		return nil, err
 	}
 	tm := cfg.OrderTimeoutMin
@@ -360,26 +376,53 @@ func paymentOrderSnapshotWxpayAppID(sel *payment.InstanceSelection, req CreateOr
 	return strings.TrimSpace(sel.Config["appId"])
 }
 
-func (s *PaymentService) checkDailyLimit(ctx context.Context, tx *dbent.Tx, userID int64, amount, limit float64) error {
+// Serialize admission and payment confirmation for this user, including
+// the first order of the day when there is no existing order to lock.
+func lockOrderLimits(ctx context.Context, tx *dbent.Tx, userID int64) error {
+	client := tx.Client()
+	if paymentAuditDialect(client) == dialect.Postgres {
+		_, err := client.ExecContext(ctx, `SELECT pg_advisory_xact_lock(hashtextextended('order-limits:' || $1::text, 0))`, userID)
+		return err
+	}
+	return tx.User.UpdateOneID(userID).AddBalance(0).Exec(ctx)
+}
+
+func dailyOrderAmount(orderType string, amount, payAmount float64) float64 {
+	if orderType == payment.OrderTypeBalance {
+		return payAmount
+	}
+	return amount
+}
+
+func (s *PaymentService) checkDailyLimit(ctx context.Context, tx *dbent.Tx, userID, excludeOrderID int64, amount, limit float64) error {
 	if limit <= 0 {
 		return nil
 	}
-	ts := psStartOfDayUTC(time.Now())
-	orders, err := tx.PaymentOrder.Query().Where(paymentorder.UserIDEQ(userID), paymentorder.StatusIn(OrderStatusPaid, OrderStatusRecharging, OrderStatusCompleted), paymentorder.PaidAtGTE(ts)).All(ctx)
+	now := time.Now()
+	orders, err := tx.PaymentOrder.Query().Where(
+		paymentorder.UserIDEQ(userID),
+		paymentorder.IDNEQ(excludeOrderID),
+		paymentorder.PaymentTypeNEQ(payment.TypeWallet),
+		paymentorder.Or(
+			paymentorder.And(
+				paymentorder.PaidAtGTE(psStartOfDayUTC(now)),
+				paymentorder.Or(paymentorder.FailedReasonIsNil(), paymentorder.FailedReasonNEQ(dailyLimitPaymentHold)),
+			),
+			paymentorder.And(paymentorder.StatusEQ(OrderStatusPending), paymentorder.ExpiresAtGT(now)),
+		),
+	).All(ctx)
 	if err != nil {
 		return fmt.Errorf("query daily usage: %w", err)
 	}
-	var used float64
+	used := decimal.Zero
 	for _, o := range orders {
-		if o.OrderType == payment.OrderTypeBalance {
-			used += o.PayAmount
-			continue
-		}
-		used += o.Amount
+		charge := dailyOrderAmount(o.OrderType, o.Amount, o.PayAmount)
+		used = used.Add(decimal.NewFromFloat(charge))
 	}
-	if used+amount > limit {
+	remaining := decimal.NewFromFloat(limit).Sub(used)
+	if decimal.NewFromFloat(amount).GreaterThan(remaining) {
 		return infraerrors.TooManyRequests("DAILY_LIMIT_EXCEEDED", "daily_limit_exceeded").
-			WithMetadata(map[string]string{"remaining": fmt.Sprintf("%.2f", math.Max(0, limit-used))})
+			WithMetadata(map[string]string{"remaining": decimal.Max(decimal.Zero, remaining).StringFixed(2)})
 	}
 	return nil
 }
@@ -496,7 +539,7 @@ func (s *PaymentService) invokeProvider(ctx context.Context, order *dbent.Paymen
 		return nil, classifyCreatePaymentError(req, sel.ProviderKey, err)
 	}
 	sanitizeCreatePaymentResponseDetails(pr)
-	_, err = s.entClient.PaymentOrder.UpdateOneID(order.ID).
+	_, err = s.entClient.PaymentOrder.Update().Where(paymentorder.IDEQ(order.ID), paymentorder.StatusEQ(OrderStatusPending)).
 		SetNillablePaymentTradeNo(psNilIfEmpty(pr.TradeNo)).
 		SetNillablePayURL(psNilIfEmpty(pr.PayURL)).
 		SetNillableQrCode(psNilIfEmpty(pr.QRCode)).
@@ -817,6 +860,20 @@ func buildWeChatPaymentOAuthStartURL(req CreateOrderRequest, scope string) (stri
 		q.Set("scope", scope)
 	}
 	if redirectTo := paymentRedirectPathFromURL(req.SrcURL); redirectTo != "" {
+		// The signed token controls the resumed order. Also carry the plan
+		// selection through the browser for a separate desktop QR retry.
+		if req.OrderType == payment.OrderTypeSubscription && req.PlanID > 0 && req.RenewalMode != "" {
+			redirect, err := url.Parse(redirectTo)
+			if err != nil {
+				return "", fmt.Errorf("parse subscription redirect: %w", err)
+			}
+			params := redirect.Query()
+			params.Set("order_type", req.OrderType)
+			params.Set("plan_id", q.Get("plan_id"))
+			params.Set("renewal_mode", req.RenewalMode)
+			redirect.RawQuery = params.Encode()
+			redirectTo = redirect.String()
+		}
 		q.Set("redirect", redirectTo)
 	}
 	u.RawQuery = q.Encode()

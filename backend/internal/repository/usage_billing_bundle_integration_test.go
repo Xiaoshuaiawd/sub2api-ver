@@ -110,3 +110,23 @@ func TestUsageBillingRepositoryApply_ConcurrentGroupsCannotExceedSharedCap(t *te
 	require.NoError(t, integrationDB.QueryRowContext(ctx, `SELECT daily_usage_usd FROM user_subscriptions WHERE id=$1`, sub.ID).Scan(&usage))
 	require.InDelta(t, 0.6, usage, 1e-8)
 }
+
+func TestUsageBillingRepositoryApplyBatch_ChecksEverySharedGroup(t *testing.T) {
+	ctx := context.Background()
+	client := testEntClient(t)
+	user := mustCreateUser(t, client, &service.User{Email: "bundle-batch-" + uuid.NewString() + "@example.com", PasswordHash: "hash"})
+	first := mustCreateGroup(t, client, &service.Group{Name: "bundle-batch-a-" + uuid.NewString(), Platform: service.PlatformOpenAI, SubscriptionType: service.SubscriptionTypeSubscription})
+	second := mustCreateGroup(t, client, &service.Group{Name: "bundle-batch-b-" + uuid.NewString(), Platform: service.PlatformOpenAI, SubscriptionType: service.SubscriptionTypeSubscription})
+	now := time.Now()
+	sub := mustCreateSubscription(t, client, &service.UserSubscription{UserID: user.ID, GroupID: first.ID, GroupIDs: []int64{first.ID, second.ID}, GroupExpiresAt: map[int64]time.Time{second.ID: now.Add(-time.Minute)}, StartsAt: now.Add(-time.Hour), ExpiresAt: now.Add(time.Hour), Status: service.SubscriptionStatusActive})
+	key := mustCreateApiKey(t, client, &service.APIKey{UserID: user.ID, GroupID: &first.ID, Key: "sk-bundle-batch-" + uuid.NewString(), Name: "bundle-batch"})
+	command := func(groupID int64) *service.UsageBillingCommand {
+		return &service.UsageBillingCommand{RequestID: uuid.NewString(), UserID: user.ID, APIKeyID: key.ID, SubscriptionID: &sub.ID, SubscriptionGroupID: groupID, SubscriptionCost: 0.25}
+	}
+	repo := NewUsageBillingRepository(client, integrationDB)
+	_, err := repo.ApplyBatch(ctx, []*service.UsageBillingCommand{command(first.ID), command(second.ID)})
+	require.ErrorIs(t, err, service.ErrSubscriptionNotFound)
+	var usage float64
+	require.NoError(t, integrationDB.QueryRowContext(ctx, `SELECT daily_usage_usd FROM user_subscriptions WHERE id=$1`, sub.ID).Scan(&usage))
+	require.Zero(t, usage)
+}

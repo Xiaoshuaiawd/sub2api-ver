@@ -179,9 +179,21 @@ func TestUsageBillingRepositoryApplyBatch_MatchesSequentialApply(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, outcomes, len(steps))
 
+	subscriptionGroup := func(subscriptionID int64) int64 {
+		var id int64
+		require.NoError(t, integrationDB.QueryRowContext(ctx, "SELECT group_id FROM user_subscriptions WHERE id = $1", subscriptionID).Scan(&id))
+		return id
+	}
+	seqGroup, batchGroup := subscriptionGroup(sequential.subscriptionID), subscriptionGroup(batched.subscriptionID)
 	for i := range steps {
 		require.NoError(t, outcomes[i].Err, "step %d", i)
-		require.Equal(t, seqResults[i], outcomes[i].Result, "step %d", i)
+		seqResult, batchResult := *seqResults[i], *outcomes[i].Result
+		if steps[i].subscription > 0 {
+			require.Equal(t, []int64{seqGroup}, seqResult.SubscriptionCacheGroupIDs)
+			require.Equal(t, []int64{batchGroup}, batchResult.SubscriptionCacheGroupIDs)
+			seqResult.SubscriptionCacheGroupIDs, batchResult.SubscriptionCacheGroupIDs = nil, nil
+		}
+		require.Equal(t, seqResult, batchResult, "step %d", i)
 	}
 
 	seqState := readBatchBillingState(t, ctx, sequential)

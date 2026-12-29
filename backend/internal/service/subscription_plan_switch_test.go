@@ -575,3 +575,63 @@ func TestPaidPlanSwitchExtendDowngradeKeepsGroupQuotaForGroupSubscription(t *tes
 	require.InDelta(t, 2.0, *sub.PendingDailyLimitUSD, 1e-9)
 	require.True(t, sub.CheckDailyLimit(nil, 0), "分组订阅降级后当窗仍可用")
 }
+
+func TestExtendBundleDoesNotCarryGroupPastExpiry(t *testing.T) {
+	subRepo := newSubscriptionUserSubRepoStub()
+	prior := seededExhaustedPlan1(1)
+	prior.GroupIDs = []int64{7, 9}
+	subRepo.seed(prior)
+	svc := newPlanSwitchService(t, subRepo, 7, 9)
+	plan2, daily2, weekly2, monthly2 := purchasedPlan2()
+
+	sub, _, err := svc.assignOrRenewPaidSubscription(context.Background(), &AssignSubscriptionInput{
+		UserID:          42,
+		GroupID:         7,
+		GroupIDs:        []int64{7},
+		PlanID:          plan2,
+		DailyLimitUSD:   daily2,
+		WeeklyLimitUSD:  weekly2,
+		MonthlyLimitUSD: monthly2,
+		ValidityDays:    30,
+		Notes:           "payment order note",
+	}, SubscriptionRenewalModeExtend, false)
+	require.NoError(t, err)
+	require.True(t, sub.CanUseGroup(9))
+	require.True(t, sub.ExpiresAt.After(prior.ExpiresAt))
+	require.Equal(t, prior.ExpiresAt, sub.GroupExpiresAt[9])
+	require.NotContains(t, sub.GroupExpiresAt, int64(7))
+	sub.GroupExpiresAt[9] = time.Now().Add(-time.Second)
+	require.False(t, sub.CanUseGroup(9))
+	require.Equal(t, []int64{7}, sub.AccessibleGroupIDs())
+}
+
+func TestRestartWithExpiredPrimaryAndActiveSharedGroup(t *testing.T) {
+	repo := newSubscriptionUserSubRepoStub()
+	old := seededExhaustedPlan1(11)
+	old.Status = SubscriptionStatusExpired
+	old.ExpiresAt = time.Now().Add(-time.Hour)
+	repo.seed(old)
+	active := seededExhaustedPlan1(12)
+	active.GroupID, active.GroupIDs = 9, []int64{9}
+	repo.seed(active)
+	svc := newPlanSwitchService(t, repo, 7, 9)
+	plan, daily, weekly, monthly := purchasedPlan2()
+	fresh, _, err := svc.assignOrRenewPaidSubscription(context.Background(), &AssignSubscriptionInput{
+		UserID: 42, GroupID: 7, GroupIDs: []int64{7, 9}, PlanID: plan, DailyLimitUSD: daily, WeeklyLimitUSD: weekly, MonthlyLimitUSD: monthly, ValidityDays: 30,
+	}, SubscriptionRenewalModeRestart, false)
+	require.NoError(t, err)
+	require.NotNil(t, repo.byID[11].DeletedAt)
+	require.NotNil(t, repo.byID[12].DeletedAt)
+	require.ElementsMatch(t, []int64{7, 9}, fresh.AccessibleGroupIDs())
+}
+
+func TestExtendBundleDoesNotReactivateExpiredPrimaryGroup(t *testing.T) {
+	now := time.Now()
+	deadline := now.Add(-time.Hour)
+	prior := &UserSubscription{GroupID: 7, GroupIDs: []int64{7, 9}, GroupExpiresAt: map[int64]time.Time{7: deadline}, ExpiresAt: now.Add(time.Hour)}
+	current := *prior
+	planID := int64(2)
+	require.NoError(t, applySwitchedPlanBundle(&current, prior, true, &AssignSubscriptionInput{GroupID: 9, GroupIDs: []int64{9}, PlanID: &planID}))
+	require.Equal(t, deadline, current.GroupExpiresAt[7])
+	require.Equal(t, []int64{9}, current.AccessibleGroupIDs())
+}
