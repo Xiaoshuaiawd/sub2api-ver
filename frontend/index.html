@@ -6,9 +6,158 @@
     <link rel="manifest" href="/manifest.webmanifest" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>Sub2API - AI API Gateway</title>
+    <style>
+      .app-startup {
+        --startup-background: #f8fafc;
+        --startup-wash: #eaf5f4;
+        --startup-text: #182534;
+        --startup-muted: #526373;
+        --startup-accent: #0c8376;
+        --startup-track: #dbe7e9;
+        position: fixed;
+        inset: 0;
+        display: grid;
+        place-items: center;
+        overflow: auto;
+        padding: 1.5rem;
+        background:
+          radial-gradient(ellipse 32rem 21rem at 50% 47%, var(--startup-wash), transparent 85%),
+          var(--startup-background);
+        color: var(--startup-text);
+        font: 500 0.875rem/1.5 system-ui, -apple-system, sans-serif;
+        text-align: center;
+      }
+
+      .app-startup__content {
+        display: grid;
+        justify-items: center;
+        width: min(100%, 30rem);
+      }
+
+      .app-startup__brand {
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        gap: clamp(0.75rem, 3vw, 1rem);
+        max-width: 100%;
+      }
+
+      .app-startup__logo {
+        flex-shrink: 0;
+        width: clamp(2.75rem, 11vw, 3.5rem);
+        height: auto;
+        aspect-ratio: 1;
+        object-fit: contain;
+        border-radius: 24%;
+      }
+
+      .app-startup__name {
+        min-width: 0;
+        overflow-wrap: anywhere;
+        font-size: clamp(1.8rem, 6vw, 2.75rem);
+        font-weight: 650;
+        line-height: 1.14;
+        letter-spacing: -0.035em;
+        text-align: start;
+      }
+
+      .app-startup__status {
+        display: grid;
+        justify-items: center;
+        gap: 0.85rem;
+        margin-top: 1.75rem;
+        color: var(--startup-muted);
+      }
+
+      .app-startup__rail {
+        width: 8rem;
+        height: 2px;
+        overflow: hidden;
+        border-radius: 999px;
+        background: var(--startup-track);
+      }
+
+      .app-startup__rail::after {
+        display: block;
+        width: 44%;
+        height: 100%;
+        border-radius: inherit;
+        background: linear-gradient(90deg, transparent, var(--startup-accent) 42%, var(--startup-accent) 62%, transparent);
+        content: "";
+        animation: app-startup-sweep 2.1s ease-in-out infinite alternate;
+      }
+
+      .app-startup__retry {
+        display: inline-flex;
+        min-height: 44px;
+        align-items: center;
+        margin-top: 0.25rem;
+        padding: 0 0.75rem;
+        visibility: hidden;
+        border-radius: 0.4rem;
+        color: var(--startup-accent);
+        text-decoration: underline;
+        text-underline-offset: 0.2em;
+        animation: app-startup-reveal 0s 15s forwards;
+      }
+
+      .app-startup__retry:hover {
+        color: var(--startup-text);
+      }
+
+      .app-startup__retry:focus-visible {
+        outline: 2px solid var(--startup-accent);
+        outline-offset: 2px;
+      }
+
+      @keyframes app-startup-sweep {
+        from { transform: translateX(0); }
+        to { transform: translateX(127%); }
+      }
+
+      @keyframes app-startup-reveal {
+        to { visibility: visible; }
+      }
+
+      @media (prefers-color-scheme: dark) {
+        .app-startup {
+          --startup-background: #0a101a;
+          --startup-wash: #132431;
+          --startup-text: #edf4f9;
+          --startup-muted: #a0b3c3;
+          --startup-accent: #6bceba;
+          --startup-track: #253945;
+        }
+      }
+
+      @media (prefers-reduced-motion: reduce) {
+        .app-startup__rail::after { animation: none; transform: translateX(64%); }
+      }
+    </style>
+    <noscript>
+      <style>
+        .app-startup__status, .app-startup__retry { display: none; }
+        .app-startup noscript { margin-top: 1rem; }
+      </style>
+    </noscript>
   </head>
   <body>
-    <div id="app"></div>
+    <div id="app">
+      <div class="app-startup">
+        <div class="app-startup__content">
+          <div class="app-startup__brand">
+            <img class="app-startup__logo" src="/logo.svg" width="56" height="56" alt="" decoding="async" />
+            <span class="app-startup__name">Sub2API</span>
+          </div>
+          <div class="app-startup__status" role="status">
+            <div class="app-startup__rail" aria-hidden="true"></div>
+            <span>正在加载页面…</span>
+          </div>
+          <a class="app-startup__retry" href="">刷新重试</a>
+          <noscript>请启用 JavaScript 后刷新页面。</noscript>
+        </div>
+      </div>
+    </div>
     <script type="module" src="/src/main.ts"></script>
   </body>
 </html>

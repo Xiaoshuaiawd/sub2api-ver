@@ -30,18 +30,18 @@ function injectBranding(html: string, config: { site_name?: string; site_logo?: 
   let brandedHtml = html
   const siteName = config.site_name?.trim()
   if (siteName) {
-    brandedHtml = brandedHtml.replace(
-      /<title>[^<]*<\/title>/i,
-      `<title>${escapeHtml(siteName)} - AI API Gateway</title>`,
-    )
+    const name = escapeHtml(siteName)
+    brandedHtml = brandedHtml
+      .replace(/<title>[^<]*<\/title>/i, () => `<title>${name} - AI API Gateway</title>`)
+      .replace('<span class="app-startup__name">Sub2API</span>', () => `<span class="app-startup__name">${name}</span>`)
   }
 
   const siteLogo = config.site_logo?.trim()
   if (siteLogo && isSafeImageUrl(siteLogo)) {
-    brandedHtml = brandedHtml.replace(
-      /<link\s+rel=["']icon["'][^>]*>/i,
-      `<link rel="icon" href="${escapeHtml(siteLogo)}" />`,
-    )
+    const logo = escapeHtml(siteLogo)
+    brandedHtml = brandedHtml
+      .replace(/<link\s+rel=["']icon["'][^>]*>/i, () => `<link rel="icon" href="${logo}" />`)
+      .replace('<img class="app-startup__logo" src="/logo.svg"', () => `<img class="app-startup__logo" src="${logo}"`)
   }
   return brandedHtml
 }

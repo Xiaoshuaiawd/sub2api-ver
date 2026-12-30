@@ -235,7 +235,7 @@ func (s *FrontendServer) injectSettings(settingsJSON []byte) []byte {
 	return result
 }
 
-// injectSiteFavicon replaces the static favicon with a configured, browser-safe image URL.
+// injectSiteFavicon applies the configured, browser-safe logo to the favicon and startup screen.
 func injectSiteFavicon(html, settingsJSON []byte) []byte {
 	var cfg struct {
 		SiteLogo string `json:"site_logo"`
@@ -258,13 +258,19 @@ func injectSiteFavicon(html, settingsJSON []byte) []byte {
 		return html
 	}
 	linkEnd := linkStart + linkEndOffset + 1
-	replacement := []byte(`<link rel="icon" href="` + htmlpkg.EscapeString(logoURL) + `" />`)
+	escapedLogo := htmlpkg.EscapeString(logoURL)
+	replacement := []byte(`<link rel="icon" href="` + escapedLogo + `" />`)
 
 	var buf bytes.Buffer
 	buf.Write(html[:linkStart])
 	buf.Write(replacement)
 	buf.Write(html[linkEnd:])
-	return buf.Bytes()
+	return bytes.Replace(
+		buf.Bytes(),
+		[]byte(`<img class="app-startup__logo" src="/logo.svg"`),
+		[]byte(`<img class="app-startup__logo" src="`+escapedLogo+`"`),
+		1,
+	)
 }
 
 func safeImageURL(value string) string {
@@ -286,8 +292,7 @@ func safeImageURL(value string) string {
 	return trimmed
 }
 
-// injectSiteTitle replaces the static <title> in HTML with the configured site name.
-// This ensures the browser tab shows the correct title before JS executes.
+// injectSiteTitle applies the configured site name to the title and startup screen.
 func injectSiteTitle(html, settingsJSON []byte) []byte {
 	var cfg struct {
 		SiteName string `json:"site_name"`
@@ -303,12 +308,18 @@ func injectSiteTitle(html, settingsJSON []byte) []byte {
 		return html
 	}
 
-	newTitle := []byte("<title>" + htmlpkg.EscapeString(cfg.SiteName) + " - AI API Gateway</title>")
+	escapedSiteName := htmlpkg.EscapeString(cfg.SiteName)
+	newTitle := []byte("<title>" + escapedSiteName + " - AI API Gateway</title>")
 	var buf bytes.Buffer
 	buf.Write(html[:titleStart])
 	buf.Write(newTitle)
 	buf.Write(html[titleEnd+len("</title>"):])
-	return buf.Bytes()
+	return bytes.Replace(
+		buf.Bytes(),
+		[]byte(`<span class="app-startup__name">Sub2API</span>`),
+		[]byte(`<span class="app-startup__name">`+escapedSiteName+`</span>`),
+		1,
+	)
 }
 
 // replaceNoncePlaceholder replaces the nonce placeholder with actual nonce value

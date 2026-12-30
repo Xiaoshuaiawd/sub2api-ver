@@ -25,12 +25,13 @@ func init() {
 
 func TestInjectSiteTitle(t *testing.T) {
 	t.Run("replaces_title_with_site_name", func(t *testing.T) {
-		html := []byte(`<html><head><title>Sub2API - AI API Gateway</title></head><body></body></html>`)
+		html := []byte(`<html><head><title>Sub2API - AI API Gateway</title></head><body><span class="app-startup__name">Sub2API</span></body></html>`)
 		settingsJSON := []byte(`{"site_name":"MyCustomSite"}`)
 
 		result := injectSiteTitle(html, settingsJSON)
 
 		assert.Contains(t, string(result), "<title>MyCustomSite - AI API Gateway</title>")
+		assert.Contains(t, string(result), `<span class="app-startup__name">MyCustomSite</span>`)
 		assert.NotContains(t, string(result), "Sub2API")
 	})
 
@@ -83,13 +84,14 @@ func TestInjectSiteTitle(t *testing.T) {
 	})
 
 	t.Run("escapes_html_in_site_name", func(t *testing.T) {
-		html := []byte(`<html><head><title>Sub2API - AI API Gateway</title></head><body></body></html>`)
+		html := []byte(`<html><head><title>Sub2API - AI API Gateway</title></head><body><span class="app-startup__name">Sub2API</span></body></html>`)
 		settingsJSON := []byte(`{"site_name":"</title><script>alert(1)</script><title>"}`)
 
 		result := injectSiteTitle(html, settingsJSON)
 
 		assert.NotContains(t, string(result), "<script>")
 		assert.Contains(t, string(result), "&lt;/title&gt;&lt;script&gt;alert(1)&lt;/script&gt;&lt;title&gt;")
+		assert.Contains(t, string(result), `<span class="app-startup__name">&lt;/title&gt;&lt;script&gt;alert(1)&lt;/script&gt;&lt;title&gt;</span>`)
 	})
 
 	t.Run("escapes_ampersand_in_site_name", func(t *testing.T) {
@@ -141,11 +143,12 @@ func TestInjectSiteFavicon(t *testing.T) {
 	})
 
 	t.Run("escapes_logo_url_for_html", func(t *testing.T) {
-		html := []byte(`<link rel="icon" href="/logo.png" />`)
+		html := []byte(`<link rel="icon" href="/logo.png" /><img class="app-startup__logo" src="/logo.svg" alt="" />`)
 
 		result := injectSiteFavicon(html, []byte(`{"site_logo":"https://example.com/logo.png?a=1&b=2"}`))
 
 		assert.Contains(t, string(result), `a=1&amp;b=2`)
+		assert.Contains(t, string(result), `<img class="app-startup__logo" src="https://example.com/logo.png?a=1&amp;b=2" alt="" />`)
 	})
 }
 
