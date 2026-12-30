@@ -46,6 +46,7 @@ const DataTableStub = {
     <div>
       <div v-for="row in data" :key="row.id">
         <slot name="cell-user" :row="row" />
+        <div data-test="subscription-usage"><slot name="cell-usage" :row="row" /></div>
       </div>
     </div>
   `
@@ -114,6 +115,56 @@ describe('admin subscription users', () => {
         Icon: true,
         Teleport: true
       }
+    }
+  })
+
+  it.each([
+    {
+      name: 'an unlimited subscription',
+      quota: {},
+      limits: ['admin.subscriptions.unlimited', 'admin.subscriptions.unlimited', 'admin.subscriptions.unlimited']
+    },
+    {
+      name: 'a shared plan with its own daily limit and unlimited weekly usage',
+      quota: {
+        plan_id: 7,
+        daily_limit_usd: 10,
+        monthly_limit_usd: 100,
+        group: { weekly_limit_usd: 20, monthly_limit_usd: 50 }
+      },
+      limits: ['$10.00', 'admin.subscriptions.unlimited', '$100.00']
+    },
+    {
+      name: 'a legacy subscription using the group limits',
+      quota: { group: { daily_limit_usd: 20, weekly_limit_usd: 30 } },
+      limits: ['$20.00', '$30.00', 'admin.subscriptions.unlimited']
+    }
+  ])('shows all three usage amounts for $name', async ({ quota, limits }) => {
+    listSubscriptions.mockResolvedValue({
+      items: [{
+        id: 9,
+        user_id: 42,
+        group_id: 3,
+        status: 'active',
+        daily_usage_usd: 0.00045,
+        weekly_usage_usd: 12.34,
+        monthly_usage_usd: 23.45,
+        ...quota
+      }],
+      total: 1,
+      pages: 1
+    })
+    const wrapper = mountView()
+    try {
+      await flushPromises()
+      const amounts = wrapper.get('[data-test="subscription-usage"]').findAll('.usage-amount')
+      expect(amounts.map((amount) => amount.text().replace(/\s+/g, ' '))).toEqual([
+        `$0.000450 / ${limits[0]}`,
+        `$12.34 / ${limits[1]}`,
+        `$23.45 / ${limits[2]}`
+      ])
+    } finally {
+      wrapper.unmount()
     }
   })
 
