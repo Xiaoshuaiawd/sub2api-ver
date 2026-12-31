@@ -1279,6 +1279,13 @@ func parseProviderDefaultGrantSettings(settings map[string]string, keys authSour
 		if err := json.Unmarshal([]byte(raw), &parsed); err != nil {
 			slog.Warn("[Setting] parseProviderDefaultGrantSettings: unmarshal auth source platform quotas failed", "source", keys.source, "error", err)
 		} else {
+			// Read only platforms this version supports so a settings round trip
+			// cannot resubmit retired platform IDs and fail write validation.
+			for platform := range parsed {
+				if !IsAllowedQuotaPlatform(platform) {
+					delete(parsed, platform)
+				}
+			}
 			result.PlatformQuotas = parsed
 		}
 	}

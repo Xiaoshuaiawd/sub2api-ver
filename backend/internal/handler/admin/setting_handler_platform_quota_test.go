@@ -215,3 +215,65 @@ func TestSettingHandler_AuthSourcePlatformQuotas_PutGetRoundTrip(t *testing.T) {
 	require.True(t, ok, "expected monthly to be float64")
 	require.Equal(t, float64(20), monthly, "expected openai monthly=20")
 }
+
+func TestUpdateRechargeBonusWithLegacyPlatformQuota(t *testing.T) {
+	const storedQuotas = `{"openai":{"daily":0,"monthly":20},"qwen":{"daily":5}}`
+	quotaKey := service.SettingKeyAuthSourcePlatformQuotas("email")
+	const quotaField = "auth_source_default_email_platform_quotas"
+	tiers := []service.RechargeBonusTier{
+		{MinAmount: 300, BonusPercent: 10},
+		{MinAmount: 600, BonusPercent: 15},
+		{MinAmount: 1200, BonusPercent: 18},
+		{MinAmount: 2000, BonusPercent: 22},
+	}
+	for _, roundTripQuotas := range []bool{true, false} {
+		name := "partial settings update"
+		if roundTripQuotas {
+			name = "admin settings form round trip"
+		}
+		t.Run(name, func(t *testing.T) {
+			h, repo := newStepUpSwitchTestHandler(t, map[string]string{quotaKey: storedQuotas})
+			h.paymentConfigService = service.NewPaymentConfigService(nil, repo, nil)
+
+			payload := map[string]any{
+				"payment_recharge_bonus_mode":  "bonus",
+				"payment_recharge_bonus_tiers": tiers,
+			}
+			if roundTripQuotas {
+				rec := httptest.NewRecorder()
+				c, _ := gin.CreateTestContext(rec)
+				c.Request = httptest.NewRequest(http.MethodGet, "/api/v1/admin/settings", nil)
+				h.GetSettings(c)
+				require.Equal(t, http.StatusOK, rec.Code)
+
+				var envelope struct {
+					Data map[string]json.RawMessage `json:"data"`
+				}
+				require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &envelope))
+				payload[quotaField] = envelope.Data[quotaField]
+			}
+
+			rec := doUpdateSettings(t, h, payload, nil)
+			require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+			require.Equal(t, "bonus", repo.values[service.SettingRechargeBonusMode])
+			var persistedTiers []service.RechargeBonusTier
+			require.NoError(t, json.Unmarshal([]byte(repo.values[service.SettingRechargeBonusTiers]), &persistedTiers))
+			require.Equal(t, tiers, persistedTiers)
+			if roundTripQuotas {
+				require.NotContains(t, repo.values[quotaKey], "qwen")
+			} else {
+				require.Equal(t, storedQuotas, repo.values[quotaKey])
+			}
+			var quotas map[string]*service.DefaultPlatformQuotaSetting
+			require.NoError(t, json.Unmarshal([]byte(repo.values[quotaKey]), &quotas))
+			zero, monthly := 0.0, 20.0
+			require.Equal(t, &service.DefaultPlatformQuotaSetting{
+				DailyLimitUSD: &zero, MonthlyLimitUSD: &monthly,
+			}, quotas["openai"])
+
+			rec = doUpdateSettings(t, h, map[string]any{quotaField: json.RawMessage(`{"qwen":{"daily":9}}`)}, nil)
+			require.Equal(t, http.StatusBadRequest, rec.Code)
+			require.Contains(t, rec.Body.String(), "INVALID_DEFAULT_PLATFORM_QUOTA")
+		})
+	}
+}
