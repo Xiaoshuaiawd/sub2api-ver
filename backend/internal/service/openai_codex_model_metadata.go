@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/url"
+	"slices"
 	"strings"
 	"time"
 
@@ -230,6 +231,7 @@ func groupCodexModelMetadata(
 	publicAlias := upstreamModel != modelID
 	candidates := make([]UpstreamModelMetadata, 0)
 	missingMetadata := false
+	allLocalAstraReasoning := true
 	audioInput := true
 	for i := range accounts {
 		account := &accounts[i]
@@ -256,6 +258,7 @@ func groupCodexModelMetadata(
 		}
 		metadata, ok := account.GetUpstreamModelMetadata(lookupModel)
 		audioInput = audioInput && accountCodexModelSupportsAudioInput(account, lookupModel, metadata.InputModalities)
+		metadata.CodexToolCapabilities = accountCodexToolCapabilities(account, lookupModel)
 		if !ok {
 			if explicitTargetsConflict {
 				return codexModelMetadataOverride{
@@ -265,7 +268,12 @@ func groupCodexModelMetadata(
 			}
 			missingMetadata = true
 		}
-		metadata.CodexToolCapabilities = accountCodexToolCapabilities(account, lookupModel)
+		target := resolveOpenAIAccountUpstreamModelForRequest(account, upstreamModel, false)
+		if isThirdPartyGPT63CodexModel(account, target) {
+			setLocalGPT63CodexReasoningMetadata(&metadata, account, target)
+		} else {
+			allLocalAstraReasoning = false
+		}
 		candidates = append(candidates, metadata)
 	}
 	if len(candidates) == 0 {
@@ -273,9 +281,14 @@ func groupCodexModelMetadata(
 	}
 	metadata := intersectUpstreamModelMetadata(modelID, candidates)
 	if missingMetadata {
-		metadata = codexModelMetadataOverride{UpstreamModelMetadata: UpstreamModelMetadata{
-			CodexToolCapabilities: metadata.CodexToolCapabilities,
-		}}
+		local := codexModelMetadataOverride{}
+		local.CodexToolCapabilities = metadata.CodexToolCapabilities
+		if allLocalAstraReasoning {
+			local.Reasoning = metadata.Reasoning
+			local.DefaultReasoningLevel = metadata.DefaultReasoningLevel
+			local.SupportedReasoningLevels = metadata.SupportedReasoningLevels
+		}
+		metadata = local
 	}
 	if publicAlias {
 		metadata.DisplayName = modelID
@@ -283,6 +296,35 @@ func groupCodexModelMetadata(
 	}
 	metadata.audioInput = audioInput
 	return metadata, true
+}
+
+func isThirdPartyGPT63CodexModel(account *Account, target string) bool {
+	return account != nil && account.IsOpenAIApiKey() &&
+		openai.GPT63ModelID(target) != "" && !isOfficialOpenAIModelsBaseURL(account.GetOpenAIBaseURL())
+}
+
+func applyLocalGPT63CodexReasoning(descriptor *configuredCodexModelDescriptor, account *Account, target string) {
+	if resolveUpstreamProtocol(account, APIProtocolResponses, target, nil) != APIProtocolResponses {
+		descriptor.SupportedReasoningLevels = slices.DeleteFunc(descriptor.SupportedReasoningLevels, func(level configuredCodexReasoningLevel) bool {
+			return level.Effort == "ultra" || level.Effort == "persistent"
+		})
+		descriptor.MultiAgentVersion = "disabled"
+	}
+}
+
+func setLocalGPT63CodexReasoningMetadata(metadata *UpstreamModelMetadata, account *Account, target string) {
+	descriptor := newConfiguredCodexModelDescriptor(target)
+	applyLocalGPT63CodexReasoning(&descriptor, account, target)
+	levels := make([]string, 0, len(descriptor.SupportedReasoningLevels))
+	for _, level := range descriptor.SupportedReasoningLevels {
+		levels = append(levels, level.Effort)
+	}
+	reasoning := true
+	metadata.Reasoning = &reasoning
+	metadata.DefaultReasoningLevel = *descriptor.DefaultReasoningLevel
+	metadata.SupportedReasoningLevels = levels
+	metadata.CodexToolCapabilities["multi_agent_reasoning_effort"], _ = json.Marshal(descriptor.MultiAgentReasoningEffort)
+	metadata.CodexToolCapabilities["multi_agent_version"], _ = json.Marshal(descriptor.MultiAgentVersion)
 }
 
 func accountCodexModelSupportsAudioInput(account *Account, modelID string, modalities []string) bool {

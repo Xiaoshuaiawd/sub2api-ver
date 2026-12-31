@@ -9,6 +9,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -797,6 +798,127 @@ func TestCodexModelsPinnedAccountsMergeUnionWithoutScheduler(t *testing.T) {
 	require.Equal(t, http.StatusOK, recorder.Code, recorder.Body.String())
 	require.Equal(t, []string{"model-a", "model-c"}, codexHandlerManifestSlugs(t, recorder))
 	require.Equal(t, []int64{2, 3}, upstream.accountIDs(), "固定账号模式不得调用调度器或非固定账号")
+}
+
+func TestCodexModelsUsesLocalAstraReasoningForThirdPartyAPIKeys(t *testing.T) {
+	const astra = "gpt-6.3-astra"
+	const alias = "my-astra"
+	fixedLevels := []string{"low", "medium", "high", "xhigh", "max"}
+	codexLevels := []string{"low", "medium", "high", "xhigh", "max", "ultra", "persistent"}
+	const noneOnly = `{"models":[{"slug":"gpt-6.3-astra","default_reasoning_level":"none","supported_reasoning_levels":[{"effort":"none"}]}]}`
+	for _, tc := range []struct {
+		name, upstreamBody, wantSlug, wantDefault string
+		pinned, chatOnly                          bool
+		syncedLevel                               string
+		wantLevels                                []string
+	}{
+		{
+			name: "pinned catalog with public alias", upstreamBody: noneOnly, pinned: true,
+			wantSlug: alias, wantDefault: "low", wantLevels: codexLevels,
+		},
+		{
+			name: "scheduled upstream catalog", upstreamBody: noneOnly,
+			wantSlug: astra, wantDefault: "low", wantLevels: codexLevels,
+		},
+		{
+			name: "pinned OpenAI list with synced none", upstreamBody: `{"data":[{"id":"gpt-6.3-astra"}]}`,
+			pinned: true, syncedLevel: "none", wantSlug: alias, wantDefault: "low", wantLevels: codexLevels,
+		},
+		{
+			name: "local catalog with synced valid level", syncedLevel: "high",
+			wantSlug: alias, wantDefault: "low", wantLevels: codexLevels,
+		},
+		{
+			name: "chat bridge uses fixed levels", upstreamBody: noneOnly, pinned: true, chatOnly: true,
+			wantSlug: alias, wantDefault: "low", wantLevels: fixedLevels,
+		},
+		{
+			name: "local chat bridge without synced metadata", chatOnly: true,
+			wantSlug: alias, wantDefault: "low", wantLevels: fixedLevels,
+		},
+		{
+			name: "replace upstream valid levels and preset settings", pinned: true,
+			upstreamBody: `{"models":[{"slug":"gpt-6.3-astra","default_reasoning_level":"high",
+				"supported_reasoning_levels":[{"effort":"high"},{"effort":"persistent"}],
+				"multi_agent_version":"disabled","multi_agent_reasoning_effort":"high",
+				"model_messages":{"persistent_turn_budget":{"budget_seconds":123}}}]}`,
+			wantSlug: alias, wantDefault: "low", wantLevels: codexLevels,
+		},
+		{
+			name: "keep none for other models", pinned: true,
+			upstreamBody: `{"models":[{"slug":"custom-model","default_reasoning_level":"none",
+				"supported_reasoning_levels":[{"effort":"none"}]}]}`,
+			wantSlug: "custom-model", wantDefault: "none", wantLevels: []string{"none"},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			account := newPinnedCodexAccount(1, service.StatusActive, true, false)
+			if tc.chatOnly {
+				account.Extra = map[string]any{"openai_responses_mode": "force_chat_completions"}
+			}
+			if tc.wantSlug == alias {
+				account.Credentials["model_mapping"] = map[string]any{alias: astra}
+			}
+			if tc.syncedLevel != "" {
+				reasoning := tc.syncedLevel != "none"
+				account.SetUpstreamModelMetadataSnapshot(service.UpstreamModelMetadataSnapshot{Models: map[string]service.UpstreamModelMetadata{
+					astra: {
+						ID: astra, Reasoning: &reasoning, DefaultReasoningLevel: tc.syncedLevel,
+						SupportedReasoningLevels: []string{tc.syncedLevel},
+						CodexToolCapabilities: map[string]json.RawMessage{
+							"multi_agent_version":          json.RawMessage(`"disabled"`),
+							"multi_agent_reasoning_effort": json.RawMessage(`"high"`),
+						},
+					},
+				}})
+			}
+			upstream := &codexModelsPinnedHTTPUpstream{bodies: map[int64]string{1: tc.upstreamBody}}
+			handler := newPinnedCodexTestHandler([]service.Account{account}, upstream, 3)
+			group := &service.Group{ID: 78, Platform: service.PlatformOpenAI}
+			if tc.pinned {
+				group.CodexModelsManifestConfig = service.GroupCodexModelsManifestConfig{Enabled: true, AccountIDs: []int64{1}}
+			}
+
+			recorder := performCodexModelsRequestForGroup(t, handler, group, "")
+			require.Equal(t, http.StatusOK, recorder.Code)
+			var manifest struct {
+				Models []struct {
+					Slug              string `json:"slug"`
+					Default           string `json:"default_reasoning_level"`
+					MultiAgentEffort  string `json:"multi_agent_reasoning_effort"`
+					MultiAgentVersion string `json:"multi_agent_version"`
+					Messages          struct {
+						PersistentTurnBudget struct {
+							BudgetSeconds int `json:"budget_seconds"`
+						} `json:"persistent_turn_budget"`
+					} `json:"model_messages"`
+					Levels []struct {
+						Effort string `json:"effort"`
+					} `json:"supported_reasoning_levels"`
+				} `json:"models"`
+			}
+			require.NoError(t, json.Unmarshal(recorder.Body.Bytes(), &manifest))
+			require.Len(t, manifest.Models, 1)
+			model := manifest.Models[0]
+			require.Equal(t, tc.wantSlug, model.Slug)
+			require.Equal(t, tc.wantDefault, model.Default)
+			var levels []string
+			for _, level := range model.Levels {
+				levels = append(levels, level.Effort)
+			}
+			require.Equal(t, tc.wantLevels, levels)
+			if slices.Contains(levels, "ultra") {
+				require.Equal(t, "xhigh", model.MultiAgentEffort)
+				require.Equal(t, "v2", model.MultiAgentVersion)
+			}
+			if slices.Contains(levels, "persistent") {
+				require.Equal(t, 86400, model.Messages.PersistentTurnBudget.BudgetSeconds)
+			}
+			etag := recorder.Header().Get("ETag")
+			require.Equal(t, service.CodexModelsManifestETag(recorder.Body.Bytes()), etag)
+			require.Equal(t, http.StatusNotModified, performCodexModelsRequestForGroup(t, handler, group, etag).Code)
+		})
+	}
 }
 
 func TestCodexModelsPinnedAccountsUseRateLimitedAccountAndSkipUnavailable(t *testing.T) {

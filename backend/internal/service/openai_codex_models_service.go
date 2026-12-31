@@ -2464,9 +2464,6 @@ func convertOpenAIModelListToCodexManifestForAccount(body []byte, account *Accou
 	return converted
 }
 
-// completeAPIKeyCodexModelsManifestMetadata fills fields omitted by standard
-// OpenAI-compatible /models endpoints. Existing provider metadata always wins;
-// only absent or null values are synthesized.
 // CompleteAPIKeyCodexModelsManifestForClient fills the complete ModelInfo
 // contract immediately before a group-specific API key manifest is returned.
 // The shared upstream cache remains independent from local group policy.
@@ -2669,6 +2666,11 @@ func completeAPIKeyCodexModelsManifestMetadata(body []byte, completeAll bool, ac
 			capabilityModel = account.GetMappedModel(slug)
 		}
 		descriptor := newConfiguredCodexModelDescriptor(slug)
+		// The upstream slug identifies the target before public aliases are projected.
+		localAstraReasoning := completeDescriptor && isThirdPartyGPT63CodexModel(account, slug)
+		if localAstraReasoning {
+			applyLocalGPT63CodexReasoning(&descriptor, account, slug)
+		}
 		// 别名按实际目标补齐模板，避免将 GPT-5.5 的默认提示词发给 Astra。
 		astra := openai.GPT63ModelID(capabilityModel) != ""
 		if capabilityModel != slug && (astra || openai.GPT63ModelID(slug) != "") {
@@ -2710,6 +2712,12 @@ func completeAPIKeyCodexModelsManifestMetadata(body []byte, completeAll bool, ac
 				return nil, fmt.Errorf("complete model %q: %w", slug, err)
 			}
 			modelChanged = merged || modelChanged
+		}
+		if localAstraReasoning {
+			if err := overwriteGPT63CodexManifestReasoning(model, defaults); err != nil {
+				return nil, fmt.Errorf("set local reasoning settings for model %q: %w", slug, err)
+			}
+			modelChanged = true
 		}
 		if forceOfficialImage {
 			audioModalities := declaredModalities
@@ -2769,6 +2777,30 @@ func completeAPIKeyCodexModelsManifestMetadata(body []byte, completeAll bool, ac
 		return nil, fmt.Errorf("encode JSON object: %w", err)
 	}
 	return completed, nil
+}
+
+func overwriteGPT63CodexManifestReasoning(model, local map[string]json.RawMessage) error {
+	for _, key := range []string{"supported_reasoning_levels", "default_reasoning_level", "multi_agent_reasoning_effort", "multi_agent_version"} {
+		model[key] = local[key]
+	}
+	var messages map[string]json.RawMessage
+	if err := json.Unmarshal(model["model_messages"], &messages); err != nil || messages == nil {
+		model["model_messages"] = local["model_messages"]
+		return nil
+	}
+	var localMessages map[string]json.RawMessage
+	if err := json.Unmarshal(local["model_messages"], &localMessages); err != nil {
+		return err
+	}
+	for _, key := range []string{"multi_agent", "persistent_instructions", "persistent_turn_budget"} {
+		messages[key] = localMessages[key]
+	}
+	encoded, err := json.Marshal(messages)
+	if err != nil {
+		return err
+	}
+	model["model_messages"] = encoded
+	return nil
 }
 
 // 只移除空模板或与旧默认值完全一致的模板，交给清单补全逻辑填入官方内容。
